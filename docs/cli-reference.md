@@ -2042,8 +2042,10 @@ covers the full flow.
   `--thinking` and `--wall-seconds` choose how the run executes.
 - `anvil continue RUN_ID` — Preview and confirm fresh work in an exact saved
   conversation (`--preview`, `--confirm`, optional `--task`).
-- `anvil run-status [RUN_ID]` — Inspect retained execution status without
-  changing task state.
+- `anvil run-status RUN_ID | --preview PREVIEW` — Inspect retained execution
+  status without changing task state. Requires either `RUN_ID` or
+  `--preview PREVIEW` (mutually exclusive; optional `--actor` applies only to
+  `--preview`).
 - `anvil run-capabilities` — Read the verified model choices, or dispatch a
   no-prompt refresh with `--refresh`.
 

@@ -39,6 +39,23 @@ else
 	exit 1
 fi
 
+# Read the recommended task id from `anvil next --json`, printing nothing when
+# the queue is empty or no task is present.
+next_task_id() {
+	json_python -c '
+import json, sys
+raw = sys.stdin.read().strip()
+if not raw:
+    sys.exit(0)
+payload = json.loads(raw)
+data = payload.get("data") if isinstance(payload, dict) else None
+task = data.get("task") if isinstance(data, dict) else None
+task_id = task.get("id") if isinstance(task, dict) else None
+if isinstance(task_id, str) and task_id:
+    print(task_id)
+'
+}
+
 # Read one field of the claim that `anvil claim --json` returned.
 claim_field() {
 	printf '%s' "$claimed" | json_python -c 'import json, sys; print(json.load(sys.stdin)["data"]["claim"][sys.argv[1]])' "$1"
@@ -105,7 +122,8 @@ while true; do
 	# --- per-task body: claim -> packet -> work -> capture proof -> submit -> apply ---
 
 	# 1. Claim the recommended task (single-winner lease + file-conflict check).
-	task="$(anvil next --json | sed -n 's/.*"id"[^"]*"\([^"]*\)".*/\1/p' | head -n1)"
+	next_out="$(anvil next --json)"
+	task="$(printf '%s' "$next_out" | next_task_id)"
 	[ -n "$task" ] || break
 	# Concurrency: another drainer may have claimed this task between `next` and
 	# here. Skip to the next task instead of aborting the whole loop (`set -e`
