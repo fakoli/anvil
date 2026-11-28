@@ -39,6 +39,39 @@ else
 	exit 1
 fi
 
+# Read the recommended task id from `anvil next --json`. Prints nothing and
+# exits 0 ONLY for a valid empty-queue envelope (`ok: true`, `data.task: null`).
+# Fails closed on corrupt JSON or unexpected envelopes instead of masking them
+# as a clean drain.
+next_task_id() {
+	json_python -c '
+import json, sys
+try:
+    payload = json.loads(sys.stdin.read())
+except json.JSONDecodeError as exc:
+    print(f"ci-drain.sh: invalid JSON from anvil next --json: {exc}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(payload, dict) or payload.get("ok") is not True:
+    print("ci-drain.sh: unexpected envelope from anvil next --json", file=sys.stderr)
+    sys.exit(1)
+data = payload.get("data")
+if not isinstance(data, dict) or "task" not in data:
+    print("ci-drain.sh: missing data.task in anvil next --json output", file=sys.stderr)
+    sys.exit(1)
+task = data["task"]
+if task is None:
+    sys.exit(0)
+if not isinstance(task, dict):
+    print("ci-drain.sh: invalid data.task in anvil next --json output", file=sys.stderr)
+    sys.exit(1)
+task_id = task.get("id")
+if not isinstance(task_id, str) or not task_id.strip():
+    print("ci-drain.sh: missing or invalid data.task.id in anvil next --json output", file=sys.stderr)
+    sys.exit(1)
+print(task_id)
+'
+}
+
 # Read one field of the claim that `anvil claim --json` returned.
 claim_field() {
 	printf '%s' "$claimed" | json_python -c 'import json, sys; print(json.load(sys.stdin)["data"]["claim"][sys.argv[1]])' "$1"
@@ -105,7 +138,14 @@ while true; do
 	# --- per-task body: claim -> packet -> work -> capture proof -> submit -> apply ---
 
 	# 1. Claim the recommended task (single-winner lease + file-conflict check).
-	task="$(anvil next --json | sed -n 's/.*"id"[^"]*"\([^"]*\)".*/\1/p' | head -n1)"
+	if next_out="$(anvil next --json)"; then
+		:
+	else
+		rc=$?
+		[ "$rc" -eq 3 ] && break
+		exit "$rc"
+	fi
+	task="$(printf '%s' "$next_out" | next_task_id)"
 	[ -n "$task" ] || break
 	# Concurrency: another drainer may have claimed this task between `next` and
 	# here. Skip to the next task instead of aborting the whole loop (`set -e`

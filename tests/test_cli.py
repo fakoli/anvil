@@ -7115,6 +7115,279 @@ class TestNextCommand:
             f"got exit {result.exit_code}"
         )
 
+    def test_ci_drain_extracts_task_id_when_claims_include_nested_id(
+        self, tmp_path: Path
+    ) -> None:
+        """ci-drain.sh must parse data.task.id via JSON, not greedy sed.
+
+        Regression: a single-line `anvil next --json` payload containing nested
+        `"id"` keys after `data.task.id` (such as `"claims": [{"id": ...}]`)
+        caused greedy `sed` to extract the trailing nested id instead of the
+        task id.
+        """
+        import shutil
+        import subprocess
+
+        shell = shutil.which("sh")
+        if shell is None:
+            pytest.skip("POSIX sh is not available on this platform")
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "packaging"
+            / "loops"
+            / "ci-drain.sh"
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        state_file = tmp_path / "next_calls"
+        claimed_log = tmp_path / "claimed_tasks.log"
+        next_payload = json.dumps(
+            {
+                "ok": True,
+                "command": "next",
+                "data": {
+                    "task": {
+                        "id": "T005",
+                        "title": "Run benchmark gate",
+                        "claims": [
+                            {
+                                "id": "candidate_benchmark_complete",
+                                "status": "active",
+                            }
+                        ],
+                    }
+                },
+            },
+            separators=(",", ":"),
+        )
+        stub = bin_dir / "anvil"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'state="{state_file}"\n'
+            f'claimed="{claimed_log}"\n'
+            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
+            '    if [ -f "$state" ]; then\n'
+            "        exit 3\n"
+            "    fi\n"
+            '    : > "$state"\n'
+            "    exit 0\n"
+            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            f"    printf '%s\\n' '{next_payload}'\n"
+            "    exit 0\n"
+            'elif [ "$1" = "claim" ]; then\n'
+            '    printf \'%s\\n\' "$2" >> "$claimed"\n'
+            '    printf \'%s\\n\' \'{"ok":false,"error":"lease_lost"}\'\n'
+            "    exit 1\n"
+            "fi\n"
+            'echo "unexpected stub call: $*" >&2\n'
+            "exit 99\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        proc = subprocess.run(
+            [shell, str(script)],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+        )
+        assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+        assert "queue drained" in proc.stdout
+        assert "Traceback" not in proc.stderr
+        assert claimed_log.read_text(encoding="utf-8").splitlines() == ["T005"]
+
+    def test_ci_drain_handles_null_next_json_as_clean_drain(
+        self, tmp_path: Path
+    ) -> None:
+        """ci-drain.sh stops cleanly with no traceback when next --json yields task: null."""
+        import shutil
+        import subprocess
+
+        shell = shutil.which("sh")
+        if shell is None:
+            pytest.skip("POSIX sh is not available on this platform")
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "packaging"
+            / "loops"
+            / "ci-drain.sh"
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        claimed_log = tmp_path / "claimed_tasks.log"
+        stub = bin_dir / "anvil"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'claimed="{claimed_log}"\n'
+            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
+            "    exit 0\n"
+            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            '    printf \'%s\\n\' \'{"ok":true,"command":"next","data":{"task":null}}\'\n'
+            "    exit 0\n"
+            'elif [ "$1" = "claim" ]; then\n'
+            '    printf \'%s\\n\' "$2" >> "$claimed"\n'
+            "    exit 99\n"
+            "fi\n"
+            'echo "unexpected stub call: $*" >&2\n'
+            "exit 99\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        proc = subprocess.run(
+            [shell, str(script)],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+        )
+        assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+        assert "queue drained" in proc.stdout
+        assert "Traceback" not in proc.stderr
+        assert not claimed_log.exists()
+
+    @pytest.mark.parametrize(
+        ("next_json_exit", "expected_exit", "expect_drained"),
+        [
+            (3, 0, True),
+            (1, 1, False),
+        ],
+    )
+    def test_ci_drain_next_json_exit_3_drains_and_real_error_propagates(
+        self,
+        tmp_path: Path,
+        next_json_exit: int,
+        expected_exit: int,
+        expect_drained: bool,
+    ) -> None:
+        """Race-to-empty exit 3 from next --json drains cleanly; real errors propagate."""
+        import shutil
+        import subprocess
+
+        shell = shutil.which("sh")
+        if shell is None:
+            pytest.skip("POSIX sh is not available on this platform")
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "packaging"
+            / "loops"
+            / "ci-drain.sh"
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        claimed_log = tmp_path / "claimed_tasks.log"
+        stub = bin_dir / "anvil"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'claimed="{claimed_log}"\n'
+            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
+            "    exit 0\n"
+            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            '    printf \'%s\\n\' \'{"ok":true,"command":"next","data":{"task":null}}\'\n'
+            f"    exit {next_json_exit}\n"
+            'elif [ "$1" = "claim" ]; then\n'
+            '    printf \'%s\\n\' "$2" >> "$claimed"\n'
+            "    exit 99\n"
+            "fi\n"
+            'echo "unexpected stub call: $*" >&2\n'
+            "exit 99\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        proc = subprocess.run(
+            [shell, str(script)],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+        )
+        assert proc.returncode == expected_exit, (
+            f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+        )
+        if expect_drained:
+            assert "queue drained" in proc.stdout
+        else:
+            assert "queue drained" not in proc.stdout
+        assert "Traceback" not in proc.stderr
+        assert not claimed_log.exists()
+
+    @pytest.mark.parametrize(
+        "malformed_output",
+        [
+            '{"ok":false,"error":"backend_error"}',
+            '{"ok":true,"data":{"task":{"id":123}}}',
+            '{"ok":true,"data":{"task":{"id":""}}}',
+            '{"ok":true,"data":{}}',
+            "[]",
+            "",
+            "{not json",
+        ],
+    )
+    def test_ci_drain_fails_closed_on_malformed_next_json(
+        self, tmp_path: Path, malformed_output: str
+    ) -> None:
+        """Corrupt or unexpected next --json payloads fail non-zero instead of draining."""
+        import shutil
+        import subprocess
+
+        shell = shutil.which("sh")
+        if shell is None:
+            pytest.skip("POSIX sh is not available on this platform")
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "packaging"
+            / "loops"
+            / "ci-drain.sh"
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        claimed_log = tmp_path / "claimed_tasks.log"
+        stub = bin_dir / "anvil"
+        stub.write_text(
+            "#!/bin/sh\n"
+            f'claimed="{claimed_log}"\n'
+            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
+            "    exit 0\n"
+            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            f"    printf '%s' '{malformed_output}'\n"
+            "    exit 0\n"
+            'elif [ "$1" = "claim" ]; then\n'
+            '    printf \'%s\\n\' "$2" >> "$claimed"\n'
+            "    exit 99\n"
+            "fi\n"
+            'echo "unexpected stub call: $*" >&2\n'
+            "exit 99\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        proc = subprocess.run(
+            [shell, str(script)],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+        )
+        assert proc.returncode != 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+        assert "queue drained" not in proc.stdout
+        assert "Traceback" not in proc.stderr
+        assert "ci-drain.sh:" in proc.stderr
+        assert not claimed_log.exists()
+
 
 # ---------------------------------------------------------------------------
 # Phase 4 — hook subcommands

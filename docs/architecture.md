@@ -279,9 +279,11 @@ Source: [`assets/diagrams/lifecycle.mmd`](https://github.com/fakoli/anvil/blob/m
 > resolves true; the default path approves regardless.
 
 All 12 statuses are defined in `TaskStatus`. `closed` marks a task closed
-without completion (`anvil task-action TASK close`, with a resolution such as
-`duplicate` or `wont_do`); the allowed transitions for the rest are
-the public functions in
+without completion (`anvil task-action TASK close --actor ACTOR --resolution
+RESOLUTION --reason REASON`, adding `--duplicate-of TARGET` when
+`--resolution` is `duplicate`; resolutions are `duplicate`, `cancelled`,
+`wont_do`, `obsolete`, or `cannot_reproduce`); the allowed transitions for the
+rest are the public functions in
 [`bin/src/anvil/state/transitions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/state/transitions.py).
 The module is pure (no I/O); each function returns a new `Task` via
 `model_copy(update=...)`.
