@@ -26,6 +26,7 @@ _PINNED = [
     "bin/pyproject.toml",
     "bin/src/anvil/__init__.py",
     "bin/uv.lock",
+    "packaging/antigravity/plugin.json",
     "packaging/codex/.codex-plugin/plugin.json",
     "packaging/codex/.agents/plugins/marketplace.json",
     "packaging/gemini/gemini-extension.json",

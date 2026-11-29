@@ -112,6 +112,7 @@ runner = CliRunner()
 # Top-level key each client's JSON envelope must carry.
 _TOP_KEY = {
     "claude-code": "mcpServers",
+    "antigravity": "mcpServers",
     "cursor": "mcpServers",
     "windsurf": "mcpServers",
     "cline": "mcpServers",

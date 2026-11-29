@@ -112,9 +112,10 @@ def _active_hook_identity() -> _EngineIdentity:
 
 def _probe_plugin_manifest() -> _InstallationProbe:
     """Read the packaged plugin version through a bounded closed parser."""
-    root_raw = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    root_raw = os.environ.get("CLAUDE_PLUGIN_ROOT") or os.environ.get("PLUGIN_ROOT")
     root = Path(root_raw) if root_raw else Path(__file__).resolve().parents[4]
-    manifest = root / ".claude-plugin" / "plugin.json"
+    candidates = (root / ".claude-plugin" / "plugin.json", root / "plugin.json")
+    manifest = next((p for p in candidates if p.is_file()), candidates[0])
     try:
         with manifest.open("rb") as stream:
             content = stream.read(_MAX_PLUGIN_MANIFEST_BYTES + 1)
@@ -616,10 +617,22 @@ def _read_hook_payload() -> dict[str, object]:
         return {}
 
 
+def _is_antigravity_payload(payload: dict[str, object]) -> bool:
+    """Detect Antigravity camelCase hook payloads vs Claude/Codex snake_case payloads."""
+    return any(
+        key in payload for key in ("conversationId", "toolCall", "workspacePaths")
+    )
+
+
 def _payload_cwd(payload: dict[str, object]) -> Path | None:
     cwd = payload.get("cwd")
     if isinstance(cwd, str) and cwd.strip():
         return Path(cwd)
+    workspaces = payload.get("workspacePaths")
+    if isinstance(workspaces, list):
+        for item in workspaces:
+            if isinstance(item, str) and item.strip():
+                return Path(item)
     return None
 
 
@@ -640,12 +653,37 @@ def _has_any_anvil_state(cwd: Path | None) -> bool:
 
 def _payload_tool_input(payload: dict[str, object]) -> dict[str, object]:
     tool_input = payload.get("tool_input")
-    return tool_input if isinstance(tool_input, dict) else {}
+    if isinstance(tool_input, dict):
+        return tool_input
+    tool_call = payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        args = tool_call.get("args")
+        if isinstance(args, dict):
+            return args
+    return {}
+
+
+def _payload_tool_name(payload: dict[str, object]) -> str:
+    tool_name = payload.get("tool_name")
+    if isinstance(tool_name, str) and tool_name.strip():
+        return tool_name
+    tool_call = payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        name = tool_call.get("name")
+        if isinstance(name, str) and name.strip():
+            return name
+    return "unknown"
 
 
 def _payload_file_path(payload: dict[str, object]) -> str:
     tool_input = _payload_tool_input(payload)
-    value = tool_input.get("path") or tool_input.get("notebook_path") or ""
+    value = (
+        tool_input.get("path")
+        or tool_input.get("notebook_path")
+        or tool_input.get("Path")
+        or tool_input.get("file_path")
+        or ""
+    )
     return str(value) if value is not None else ""
 
 
@@ -655,7 +693,7 @@ def _payload_actor(payload: dict[str, object], default: str = "unknown") -> str:
     # fallback for unpinned legacy installs.
     if any(name in os.environ for name in ("ANVIL_ACTOR", "ANVIL_GATE_ACTOR")):
         return resolve_actor()
-    value = payload.get("session_id")
+    value = payload.get("session_id") or payload.get("conversationId")
     actor = str(value).strip() if value is not None else ""
     return actor or default
 
@@ -744,7 +782,18 @@ def _status_hook_line(cwd: Path | None) -> tuple[str, int]:
     return stdout.getvalue().strip().splitlines()[0] if stdout.getvalue().strip() else "", code
 
 
-def _emit_session_start_context(text: str) -> None:
+def _emit_session_start_context(text: str, *, antigravity: bool = False) -> None:
+    if antigravity:
+        typer.echo(
+            json.dumps(
+                {
+                    "injectSteps": [
+                        {"systemMessage": {"systemMessage": text}},
+                    ]
+                }
+            )
+        )
+        return
     typer.echo(
         json.dumps(
             {
@@ -771,6 +820,7 @@ def _session_start_legacy_workspace_hint(cwd: Path | None) -> str:
 
 
 def _dispatch_detect_state(payload: dict[str, object], cwd: Path | None) -> None:
+    antigravity = _is_antigravity_payload(payload)
     language = _language_for_cwd(cwd)
     root = _project_cwd(cwd)
     legacy = (root / ".anvil").is_dir() or (root / "bin" / ".anvil").is_dir()
@@ -780,12 +830,14 @@ def _dispatch_detect_state(payload: dict[str, object], cwd: Path | None) -> None
         ("schema_mismatch ", "schema_probe_failed ")
     ):
         _emit_session_start_context(
-            _render_schema_mismatch_context(status_line, language)
+            _render_schema_mismatch_context(status_line, language),
+            antigravity=antigravity,
         )
         return
     if status_exit == 0 and status_line and status_line != "uninitialized":
         _emit_session_start_context(
-            _render_healthy_installation_context(status_line, language)
+            _render_healthy_installation_context(status_line, language),
+            antigravity=antigravity,
         )
         return
     if status_line == "uninitialized":
@@ -793,102 +845,125 @@ def _dispatch_detect_state(payload: dict[str, object], cwd: Path | None) -> None
             _emit_session_start_context(
                 "[anvil] Language: "
                 f"{language} | legacy in-repo .anvil found — run "
-                "`anvil migrate-workspace` to move it into the home workspace"
+                "`anvil migrate-workspace` to move it into the home workspace",
+                antigravity=antigravity,
             )
         else:
             _emit_session_start_context(
                 "[anvil] not initialized in this project — run `anvil init` to start"
-                + _session_start_legacy_workspace_hint(cwd)
+                + _session_start_legacy_workspace_hint(cwd),
+                antigravity=antigravity,
             )
         return
     reason = status_line or f"status check returned exit {status_exit}"
     _emit_session_start_context(
-        f"[anvil] Language: {language} | status check unavailable: {reason}"
+        f"[anvil] Language: {language} | status check unavailable: {reason}",
+        antigravity=antigravity,
     )
 
 
 def _dispatch_check_claim(payload: dict[str, object], cwd: Path | None) -> None:
-    if not _has_any_anvil_state(cwd):
-        return
-    file_path = _payload_file_path(payload)
-    if not file_path or _outside_project(file_path, cwd):
-        return
-    _run_hook_callable(
-        hook_check_claim,
-        file=file_path,
-        actor=_payload_actor(payload),
-        cwd=cwd,
-    )
-
-
-def _dispatch_record_file_change(payload: dict[str, object], cwd: Path | None) -> None:
-    if not _has_any_anvil_state(cwd):
-        return
-    file_path = _payload_file_path(payload)
-    if not file_path:
-        return
-    tool = str(payload.get("tool_name") or "unknown")
-    _run_hook_callable(
-        hook_record_file_change,
-        file=file_path,
-        tool=tool,
-        actor=_payload_actor(payload),
-        cwd=cwd,
-    )
-
-
-def _dispatch_capture_evidence(payload: dict[str, object], cwd: Path | None) -> None:
-    if not _has_any_anvil_state(cwd):
-        return
-    tool_input = _payload_tool_input(payload)
-    response_raw = payload.get("tool_response")
-    tool_response = response_raw if isinstance(response_raw, dict) else {}
-    command = str(tool_input.get("command") or "")
-    if not command or not any(pattern in command for pattern in _VERIFICATION_PATTERNS):
-        return
-    raw_exit_code = tool_response.get("exit_code")
-    # JSON exit status is an integer contract.  In particular, do not let
-    # ``int(0.5)`` turn malformed tool output into a passing observation.
-    if type(raw_exit_code) is not int:
-        return
-    exit_code = raw_exit_code
-
-    tmp_paths: list[Path] = []
+    antigravity = _is_antigravity_payload(payload)
     try:
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as out:
-            out.write(str(tool_response.get("stdout") or ""))
-            stdout_path = Path(out.name)
-        tmp_paths.append(stdout_path)
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as err:
-            err.write(str(tool_response.get("stderr") or ""))
-            stderr_path = Path(err.name)
-        tmp_paths.append(stderr_path)
+        if not _has_any_anvil_state(cwd):
+            return
+        file_path = _payload_file_path(payload)
+        if not file_path or _outside_project(file_path, cwd):
+            return
         _run_hook_callable(
-            hook_capture_evidence,
-            command=command,
-            exit_code=exit_code,
-            stdout_file=stdout_path,
-            stderr_file=stderr_path,
-            # Called programmatically (no Click context): every Typer Option
-            # must be passed explicitly. Omitting ``output_sha256`` leaked the
-            # OptionInfo sentinel into the digest check, which raised and was
-            # swallowed — the dispatcher path then recorded nothing at all.
-            output_sha256=None,
+            hook_check_claim,
+            file=file_path,
             actor=_payload_actor(payload),
             cwd=cwd,
         )
     finally:
-        for path in tmp_paths:
-            try:
-                path.unlink()
-            except OSError:
-                pass
+        if antigravity:
+            typer.echo(json.dumps({"decision": "allow"}))
 
 
-def _dispatch_heartbeat(_payload: dict[str, object], cwd: Path | None) -> None:
-    if not _has_any_anvil_state(cwd):
-        return
-    _run_hook_callable(hook_heartbeat, actor=None, cwd=cwd)
+def _dispatch_record_file_change(payload: dict[str, object], cwd: Path | None) -> None:
+    antigravity = _is_antigravity_payload(payload)
+    try:
+        if not _has_any_anvil_state(cwd):
+            return
+        file_path = _payload_file_path(payload)
+        if not file_path:
+            return
+        tool = _payload_tool_name(payload)
+        _run_hook_callable(
+            hook_record_file_change,
+            file=file_path,
+            tool=tool,
+            actor=_payload_actor(payload),
+            cwd=cwd,
+        )
+    finally:
+        if antigravity:
+            typer.echo("{}")
+
+
+def _dispatch_capture_evidence(payload: dict[str, object], cwd: Path | None) -> None:
+    antigravity = _is_antigravity_payload(payload)
+    try:
+        if not _has_any_anvil_state(cwd):
+            return
+        tool_input = _payload_tool_input(payload)
+        response_raw = payload.get("tool_response")
+        tool_response = response_raw if isinstance(response_raw, dict) else {}
+        command = str(tool_input.get("command") or tool_input.get("CommandLine") or "")
+        if not command or not any(pattern in command for pattern in _VERIFICATION_PATTERNS):
+            return
+        raw_exit_code = tool_response.get("exit_code")
+        # JSON exit status is an integer contract.  In particular, do not let
+        # ``int(0.5)`` turn malformed tool output into a passing observation.
+        if type(raw_exit_code) is not int:
+            return
+        exit_code = raw_exit_code
+
+        tmp_paths: list[Path] = []
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as out:
+                out.write(str(tool_response.get("stdout") or ""))
+                stdout_path = Path(out.name)
+            tmp_paths.append(stdout_path)
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as err:
+                err.write(str(tool_response.get("stderr") or ""))
+                stderr_path = Path(err.name)
+            tmp_paths.append(stderr_path)
+            _run_hook_callable(
+                hook_capture_evidence,
+                command=command,
+                exit_code=exit_code,
+                stdout_file=stdout_path,
+                stderr_file=stderr_path,
+                # Called programmatically (no Click context): every Typer Option
+                # must be passed explicitly. Omitting ``output_sha256`` leaked the
+                # OptionInfo sentinel into the digest check, which raised and was
+                # swallowed — the dispatcher path then recorded nothing at all.
+                output_sha256=None,
+                actor=_payload_actor(payload),
+                cwd=cwd,
+            )
+        finally:
+            for path in tmp_paths:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+    finally:
+        if antigravity:
+            typer.echo("{}")
+
+
+def _dispatch_heartbeat(payload: dict[str, object], cwd: Path | None) -> None:
+    antigravity = _is_antigravity_payload(payload)
+    try:
+        if not _has_any_anvil_state(cwd):
+            return
+        _run_hook_callable(hook_heartbeat, actor=None, cwd=cwd)
+    finally:
+        if antigravity:
+            typer.echo("{}")
 
 
 @hook_app.command("dispatch")

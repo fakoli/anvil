@@ -44,6 +44,7 @@ _OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 # table. Their CLIENTS row still records the top_key so the install merge works.
 CLIENTS: dict[str, tuple[str, dict, str]] = {
     "claude-code": ("mcpServers", {"type": "stdio"}, "json"),
+    "antigravity": ("mcpServers", {}, "json"),
     "cursor": ("mcpServers", {}, "json"),
     "windsurf": ("mcpServers", {}, "json"),
     "cline": ("mcpServers", {}, "json"),
@@ -63,6 +64,7 @@ CLIENTS: dict[str, tuple[str, dict, str]] = {
 
 _TARGET_FILE = {
     "claude-code": ".mcp.json (project root)",
+    "antigravity": "~/.gemini/config/mcp_config.json",
     "cursor": "~/.cursor/mcp.json (or .cursor/mcp.json in project)",
     "windsurf": "~/.codeium/windsurf/mcp_config.json",
     "cline": "Cline MCP settings (cline_mcp_settings.json)",
@@ -226,7 +228,7 @@ def build_config(client: str, *, use_uv_run: bool, root: str | None) -> str:
     # sensitive long-lived process. Prefer the shell-free source-checkout launcher
     # for Codex on every host; installed packages still emit the anvil-mcp console
     # script because there is no checkout bin/ to sync.
-    effective_uv_run = use_uv_run or client == "codex"
+    effective_uv_run = use_uv_run or client in ("codex", "antigravity")
     if client == "opencode":
         return _opencode_block(use_uv_run, root)
     if client == "continue":
