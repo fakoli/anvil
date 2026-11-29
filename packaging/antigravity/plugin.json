@@ -1,0 +1,18 @@
+{
+  "name": "anvil",
+  "displayName": "Anvil",
+  "version": "0.6.27",
+  "description": "Local-first, runtime-neutral project state for humans and AI coding agents \u2014 turn PRDs into lockable, evidence-backed work packets.",
+  "logo": "assets/logo-256.png",
+  "author": {
+    "name": "Fakoli",
+    "url": "https://github.com/fakoli"
+  },
+  "homepage": "https://github.com/fakoli/anvil",
+  "repository": "https://github.com/fakoli/anvil",
+  "suggestedPrompts": [
+    "Check Anvil project status and show the next ready task",
+    "Claim the next Anvil task and generate its work packet",
+    "Review completed Anvil task evidence before acceptance"
+  ]
+}

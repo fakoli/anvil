@@ -111,6 +111,17 @@ HARNESSES: dict[str, Harness] = {
         supports_automations=True,
         writes_instructions=True,
     ),
+    "antigravity": Harness(
+        "antigravity", None, None,
+        "home", "none", "AGENTS.md", "project",
+        note=(
+            "native install via the agy CLI (`agy plugin install`); the "
+            "packaging/antigravity plugin bundles anvil's MCP server, skills, "
+            "subagents, rules/AGENTS.md, and hooks."
+        ),
+        native_installer="antigravity",
+        writes_instructions=False,
+    ),
     "copilot": Harness(
         "copilot", "vscode", ".vscode/mcp.json",
         "project", "json", ".github/copilot-instructions.md", "project",
@@ -330,7 +341,12 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
 _ANVIL_MARKETPLACE = "fakoli/anvil"
 
 # Human-facing label per native installer (for output lines).
-_NATIVE_LABEL = {"codex": "Codex", "openclaw": "OpenClaw", "pi": "pi"}
+_NATIVE_LABEL = {
+    "antigravity": "Antigravity",
+    "codex": "Codex",
+    "openclaw": "OpenClaw",
+    "pi": "pi",
+}
 
 
 def _codex_install_commands(*, use_uv_run: bool, root: str | None) -> list[list[str]]:
@@ -582,9 +598,40 @@ def _pi_rollback_commands(
     return [["pi", "remove", "-l", spec]]
 
 
+_ANTIGRAVITY_LOCAL_PLUGIN_DIR = "packaging/antigravity"
+
+
+def _antigravity_local_plugin_dir() -> Path:
+    return Path(__file__).resolve().parents[4] / _ANTIGRAVITY_LOCAL_PLUGIN_DIR
+
+
+def _antigravity_install_guidance() -> str:
+    return (
+        "# antigravity: no local anvil checkout found — clone fakoli/anvil or set "
+        "ANVIL_ANTIGRAVITY_PLUGIN to the packaging/antigravity directory and rerun "
+        "`agy plugin install <dir>`."
+    )
+
+
+def _antigravity_install_commands() -> list[list[str]]:
+    env_dir = (os.environ.get("ANVIL_ANTIGRAVITY_PLUGIN") or "").strip()
+    if env_dir:
+        return [["agy", "plugin", "install", env_dir]]
+    local = _antigravity_local_plugin_dir()
+    if (local / "plugin.json").is_file():
+        return [["agy", "plugin", "install", str(local)]]
+    return []
+
+
+def _antigravity_rollback_commands() -> list[list[str]]:
+    return [["agy", "plugin", "uninstall", _SERVER_ID]]
+
+
 def _native_install_commands(
     installer: str, *, use_uv_run: bool, root: str | None
 ) -> list[list[str]]:
+    if installer == "antigravity":
+        return _antigravity_install_commands()
     if installer == "codex":
         return _codex_install_commands(use_uv_run=use_uv_run, root=root)
     if installer == "openclaw":
@@ -597,6 +644,8 @@ def _native_install_commands(
 def _native_rollback_commands(
     installer: str, root: str | None = None, record: dict[str, Any] | None = None
 ) -> list[list[str]]:
+    if installer == "antigravity":
+        return _antigravity_rollback_commands()
     if installer == "codex":
         return _codex_rollback_commands()
     if installer == "openclaw":
@@ -1164,6 +1213,15 @@ def install(
             fail(_COMMAND, msg, code="bad_request", exit_code=2)
         typer.echo(f"Error: {msg}", err=True)
         raise typer.Exit(code=2)
+    if h.native_installer == "antigravity" and (root is not None or use_uv_run):
+        msg = (
+            "antigravity installs the packaged plugin directly and does not support "
+            "--root or --uv-run; use `anvil mcp-config antigravity` for a custom MCP entry."
+        )
+        if json_output:
+            fail(_COMMAND, msg, code="bad_request", exit_code=2)
+        typer.echo(f"Error: {msg}", err=True)
+        raise typer.Exit(code=2)
 
     # Native harnesses (codex, openclaw, pi) install via their own CLI. pi's
     # delivery returns the resolved spec too — the manifest records exactly
@@ -1299,7 +1357,15 @@ def install(
                 "mcp": {"path": mcp["path"], "action": mcp["action"], "note": mcp["note"]},
                 "instruction": {"path": instr["path"], "action": instr["action"]},
                 "native": native_results,
-                **({"note": _pi_install_guidance()} if harness == "pi" and not native_cmds else {}),
+                **(
+                    {"note": _pi_install_guidance()}
+                    if harness == "pi" and not native_cmds
+                    else (
+                        {"note": _antigravity_install_guidance()}
+                        if harness == "antigravity" and not native_cmds
+                        else {}
+                    )
+                ),
                 # Only present when --automations actually installed something, so a
                 # caller can't confuse "none requested" with "installed and paused".
                 **(
@@ -1313,6 +1379,8 @@ def install(
 
     if harness == "pi" and not native_cmds:
         typer.echo(_pi_install_guidance(), err=True)
+    if harness == "antigravity" and not native_cmds:
+        typer.echo(_antigravity_install_guidance(), err=True)
     if native_cmds:
         label = _NATIVE_LABEL.get(h.native_installer or "", h.native_installer)
         cli_bin = native_cmds[0][0]

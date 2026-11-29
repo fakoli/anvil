@@ -14,7 +14,7 @@ PACKAGE="anvil-state"
 
 print_usage() {
     echo "Usage: install.sh <harness>"
-    echo "  harness: codex | cursor | windsurf | cline | vscode | zed | copilot |"
+    echo "  harness: codex | antigravity | cursor | windsurf | cline | vscode | zed | copilot |"
     echo "           gemini | opencode | roo | amp | continue | goose | openhands |"
     echo "           openclaw | pi | claude-code"
 }

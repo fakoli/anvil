@@ -1,0 +1,55 @@
+{
+  "anvil-state": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "anvil hook dispatch detect-state",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "anvil hook dispatch check-claim",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "anvil hook dispatch record-file-change",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "anvil hook dispatch heartbeat",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "anvil hook dispatch capture-evidence",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "anvil hook dispatch heartbeat",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
