@@ -914,6 +914,15 @@ def _dispatch_capture_evidence(payload: dict[str, object], cwd: Path | None) -> 
         if not command or not any(pattern in command for pattern in _VERIFICATION_PATTERNS):
             return
         raw_exit_code = tool_response.get("exit_code")
+        if raw_exit_code is None and antigravity:
+            error_text = payload.get("error")
+            if not error_text:
+                raw_exit_code = 0
+            elif isinstance(error_text, str):
+                match = re.search(r"exit status (\d+)", error_text)
+                raw_exit_code = int(match.group(1)) if match else 1
+            else:
+                raw_exit_code = 1
         # JSON exit status is an integer contract.  In particular, do not let
         # ``int(0.5)`` turn malformed tool output into a passing observation.
         if type(raw_exit_code) is not int:
@@ -927,7 +936,10 @@ def _dispatch_capture_evidence(payload: dict[str, object], cwd: Path | None) -> 
                 stdout_path = Path(out.name)
             tmp_paths.append(stdout_path)
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", delete=False) as err:
-                err.write(str(tool_response.get("stderr") or ""))
+                err_text = tool_response.get("stderr")
+                if err_text is None and antigravity and isinstance(payload.get("error"), str):
+                    err_text = payload.get("error")
+                err.write(str(err_text or ""))
                 stderr_path = Path(err.name)
             tmp_paths.append(stderr_path)
             _run_hook_callable(

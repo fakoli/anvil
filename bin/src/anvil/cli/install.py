@@ -1213,6 +1213,15 @@ def install(
             fail(_COMMAND, msg, code="bad_request", exit_code=2)
         typer.echo(f"Error: {msg}", err=True)
         raise typer.Exit(code=2)
+    if h.native_installer == "antigravity" and (root is not None or use_uv_run):
+        msg = (
+            "antigravity installs the packaged plugin directly and does not support "
+            "--root or --uv-run; use `anvil mcp-config antigravity` for a custom MCP entry."
+        )
+        if json_output:
+            fail(_COMMAND, msg, code="bad_request", exit_code=2)
+        typer.echo(f"Error: {msg}", err=True)
+        raise typer.Exit(code=2)
 
     # Native harnesses (codex, openclaw, pi) install via their own CLI. pi's
     # delivery returns the resolved spec too — the manifest records exactly

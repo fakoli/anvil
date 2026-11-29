@@ -159,6 +159,5 @@ the planning phase; the steady-state execution loop needs none of the 12.
   path so Windows hosts do not depend on bare `bash`. Every capability is still
   reachable via the CLI/MCP rows above without hooks, and blocking finish gates
   remain opt-in.
-- `uv` is the only prerequisite; the wrappers self-sync on first run.
-- Distribution: `anvil install <harness> --write` writes the MCP config and
-  drops this `AGENTS.md` where the harness reads it (dry-run by default).
+- Prerequisite: install `anvil-state` on `PATH` (for example `uv tool install anvil-state`) so Antigravity can launch `anvil-mcp` and `anvil hook dispatch`.
+- Distribution: `anvil install antigravity --write` installs this plugin via `agy plugin install` (dry-run by default).

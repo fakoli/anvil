@@ -44,9 +44,17 @@ def test_antigravity_manifest_and_components_are_valid_and_synced() -> None:
     assert "anvil-state" in hooks_cfg
     suite = hooks_cfg["anvil-state"]
     assert "SessionStart" in suite and "PreToolUse" in suite and "PostToolUse" in suite
+    post_cmds = [
+        h["command"]
+        for group in suite["PostToolUse"]
+        for h in group.get("hooks", [])
+    ]
+    assert "anvil hook dispatch capture-evidence" in post_cmds
 
-    assert (_AG_DIR / "rules" / "AGENTS.md").read_text(encoding="utf-8") == (
-        _REPO / "AGENTS.md"
+    ag_rules = (_AG_DIR / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+    assert "uv tool install anvil-state" in ag_rules
+    assert (_AG_DIR / "docs" / "prd-template.md").read_text(encoding="utf-8") == (
+        _REPO / "docs" / "prd-template.md"
     ).read_text(encoding="utf-8")
 
     # Skills stay byte-for-byte synced with root skills/
@@ -122,8 +130,21 @@ def test_install_antigravity_dry_run_write_and_rollback(
     assert rb.exit_code == 0, rb.output
     assert recorded == [["agy", "plugin", "uninstall", "anvil"]]
 
+    # --root and --uv-run are explicitly rejected rather than silently ignored
+    bad_root = runner.invoke(
+        app, ["install", "antigravity", "--root", str(project), "--json"]
+    )
+    assert bad_root.exit_code == 2
+    bad_uv = runner.invoke(app, ["install", "antigravity", "--uv-run", "--json"])
+    assert bad_uv.exit_code == 2
 
-def test_antigravity_hook_dispatch_contracts(tmp_path: Path) -> None:
+
+def test_antigravity_hook_dispatch_contracts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+    monkeypatch.setenv("ANVIL_ROOT", str(tmp_path))
+
     # SessionStart with Antigravity camelCase payload emits injectSteps
     ss_payload = json.dumps(
         {
@@ -156,8 +177,24 @@ def test_antigravity_hook_dispatch_contracts(tmp_path: Path) -> None:
     assert res_pre.exit_code == 0, res_pre.output
     assert json.loads(res_pre.stdout) == {"decision": "allow"}
 
-    # PostToolUse emits {}
-    for verb in ("record-file-change", "heartbeat"):
-        res_post = runner.invoke(app, ["hook", "dispatch", verb], input=pre_payload)
+    # PostToolUse emits {} and captures verification commands
+    cmd_payload = json.dumps(
+        {
+            "conversationId": "conv-123",
+            "cwd": str(tmp_path),
+            "hookEventName": "PostToolUse",
+            "toolCall": {
+                "id": "t2",
+                "name": "run_command",
+                "args": {"CommandLine": "pytest -q"},
+            },
+        }
+    )
+    for verb, payload in (
+        ("record-file-change", pre_payload),
+        ("capture-evidence", cmd_payload),
+        ("heartbeat", cmd_payload),
+    ):
+        res_post = runner.invoke(app, ["hook", "dispatch", verb], input=payload)
         assert res_post.exit_code == 0, res_post.output
         assert json.loads(res_post.stdout) == {}

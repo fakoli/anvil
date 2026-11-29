@@ -40,6 +40,11 @@
         "hooks": [
           {
             "type": "command",
+            "command": "anvil hook dispatch capture-evidence",
+            "timeout": 5
+          },
+          {
+            "type": "command",
             "command": "anvil hook dispatch heartbeat",
             "timeout": 5
           }
