@@ -21,10 +21,10 @@ A repository rename is a separate operational change, not a requirement to ship
 the product name. Coordinate the following in a single maintenance window:
 
 1. Confirm control of the destination name. Inventory clone and release URLs,
-   badges, Pages paths, marketplace sources, Docker catalog metadata, pinned
-   fleet installs, CI checkout references, docs build source allowlists and
-   downstream consumers. Record a known-good wheel and docs revision. Keep
-   old attestations and published artifacts as historical records.
+   badges, docs deploy pipeline triggers, marketplace sources, Docker catalog
+   metadata, pinned fleet installs, CI checkout references, docs build source
+   allowlists and downstream consumers. Record a known-good wheel and docs
+   revision. Keep old attestations and published artifacts as historical records.
 2. Verify the existing PyPI project’s GitHub Trusted Publisher: repository owner
    and slug, workflow `publish.yml` and environment `pypi`. The release
    workflow also protects jobs with `github.repository == 'fakoli/anvil'`:
@@ -35,10 +35,11 @@ the product name. Coordinate the following in a single maintenance window:
    release to the production project just to check a rename.
 3. Quiesce tag releases and site deploys, rename the repository, update
    checkout remotes **in place** and update the audited URLs. Do not reuse the
-   old slug: doing so invalidates GitHub redirects. GitHub does not redirect a
-   project's old Pages path or workflow calls to an action hosted by a renamed
-   repository. Audit `uses:` references separately; changing a clone URL does
-   not fix those. Keep the custom domain and test bookmarked deep links and assets.
+   old slug: doing so invalidates GitHub redirects. GitHub does not redirect
+   workflow calls to an action hosted by a renamed repository. Audit `uses:`
+   references separately; changing a clone URL does not fix those. Keep
+   `anvilstate.com` publishing from the renamed repository and test bookmarked
+   deep links and assets.
 4. Do **not** rename local checkout directories at the same time. The default
    workspace key includes the absolute canonical checkout path. From the same
    checkout, compare `anvil status --json` and an existing project's state
