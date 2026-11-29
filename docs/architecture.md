@@ -1,8 +1,6 @@
 # anvil architecture
 
-> Condensed reference for the current **v0.6.27** standalone state. For the original v0
-> vision and aspirational items, see
-> [`specs/2026-05-24-anvil-v0.md`](specs/2026-05-24-anvil-v0.md).
+> Condensed reference for the current **v0.6.27** standalone state.
 > For what is planned but not yet shipped, see
 > [`roadmap.md`](roadmap.md).
 >
@@ -34,12 +32,7 @@ task is claimable only after its PRD is approved for its exact current
 source/material lineage, even while a sibling PRD is still `draft`. Conflict
 detection, by contrast, spans **all** PRDs — two tasks in
 different PRDs that touch the same file land in one conflict group, so the
-single-winner guarantee holds across the whole project, not per-PRD. See
-[`_positioning.md`](_positioning.md) for the per-PRD-as-scoped-stack framing.
-
-The full positioning (the five differentiators and the Terraform analogy) is maintained
-in [`_positioning.md`](_positioning.md); this document does not duplicate
-that material.
+single-winner guarantee holds across the whole project, not per-PRD.
 
 ### Behaviour-first PRD readiness
 
@@ -185,7 +178,7 @@ complete public shape.
 |---|---|---|
 | `PRDStatus` | draft, reviewed, approved, rejected | Gates task claimability |
 | `FeatureStatus` | proposed, ready, in_progress, done | Coarse-grain status on a Feature |
-| `TaskStatus` | proposed, drafted, reviewed, ready, claimed, in_progress, blocked, needs_review, accepted, done, rejected | The 11-status task lifecycle (see [Task lifecycle](#task-lifecycle)) |
+| `TaskStatus` | proposed, drafted, reviewed, ready, claimed, in_progress, blocked, needs_review, accepted, done, rejected, closed | The 12-status task lifecycle (see [Task lifecycle](#task-lifecycle)) |
 | `TaskPriority` | low, medium, high, critical | Sort key for `anvil next` |
 | `ClaimType` | task, feature, file_scope, exploratory | Distinguishes whole-task vs partial leases |
 | `ClaimStatus` | active, released, stale, force_released | Lease lifecycle |
@@ -285,8 +278,12 @@ Source: [`assets/diagrams/lifecycle.mmd`](https://github.com/fakoli/anvil/blob/m
 > reported at apply time but **enforced** only when `strict_evidence`
 > resolves true; the default path approves regardless.
 
-All 11 statuses are defined in `TaskStatus` and the allowed transitions are
-the public functions in
+All 12 statuses are defined in `TaskStatus`. `closed` marks a task closed
+without completion (`anvil task-action TASK close --actor ACTOR --resolution
+RESOLUTION --reason REASON`, adding `--duplicate-of TARGET` when
+`--resolution` is `duplicate`; resolutions are `duplicate`, `cancelled`,
+`wont_do`, `obsolete`, or `cannot_reproduce`); the allowed transitions for the
+rest are the public functions in
 [`bin/src/anvil/state/transitions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/state/transitions.py).
 The module is pure (no I/O); each function returns a new `Task` via
 `model_copy(update=...)`.
@@ -352,10 +349,8 @@ log; a CI equivalence test
 ([`tests/test_replay_equivalence.py`](https://github.com/fakoli/anvil/blob/main/tests/test_replay_equivalence.py))
 verifies the guarantee. `anvil backup` / `anvil restore` also ship —
 S3 push/pull of `events.jsonl` plus a replay-based restore. Only the
-`anvil snapshot` subcommand (item P9B-7, a local sqlite `.backup`
-wrapper — see
-[`roadmap.md` § Snapshot / replay](roadmap.md#theme-snapshot-replay))
-remains open. Copying the resolved state directory wholesale stays as the fully-local
+`anvil snapshot` subcommand (a local sqlite `.backup` wrapper, on the
+[roadmap](roadmap.md)) remains open. Copying the resolved state directory wholesale stays as the fully-local
 fallback; the replay guarantee makes that safe and minimal:
 
 ```bash
@@ -404,7 +399,7 @@ replaces only that PRD's rows and leaves the others untouched.
 
 A `snapshots/` subdirectory was originally planned (and is shown in the v0
 spec) but the `anvil snapshot` subcommand has not yet shipped — see
-[Roadmap → Snapshot / replay](roadmap.md#theme-snapshot-replay).
+the [roadmap](roadmap.md).
 Backups today are done with `anvil backup` / `anvil restore` (S3 push/pull
 of `events.jsonl` plus a replay-based restore) or by copying the resolved state
 directory wholesale (`cp -R`); the replay guarantee makes that safe. Run
@@ -480,7 +475,7 @@ in [`bin/src/anvil/cli/__init__.py`](https://github.com/fakoli/anvil/blob/main/b
 - Hooks: `hook ...` (sub-app — the active manifest uses `hook dispatch`)
 - Sync: `sync ...` (sub-app — `sync github`, `sync github --health`, ...)
 
-### MCP tools (38)
+### MCP tools (39)
 
 Full reference is at [`docs/mcp.md`](mcp.md). Source:
 [`bin/src/anvil/mcp_server.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/mcp_server.py).
@@ -490,7 +485,7 @@ on the wire; the 12 planning-tagged tools (`parse_prd`, `assess_prd`, `plan_task
 `score_tasks`, ...) require `ANVIL_MCP_PLANNING=1` (`mcp_server.py`
 tag-disables them at startup).
 
-- **Default execution surface (26):** task/project reads, claim/evidence
+- **Default execution surface (27):** task/project reads, claim/evidence
   mutation, dependency/conflict reads, and the complete coordinator-bundle
   execution/review/reconciliation loop.
 - **Planning surface (12):** `init_project`, `parse_prd`, `assess_prd`,
@@ -505,7 +500,7 @@ tag-disables them at startup).
 Sync tools (`sync_run`, `sync_health`, `sync_status`, `sync_reconcile`) are
 not yet on the MCP surface — agents that want sync today shell out via Bash
 to `anvil sync`. See
-[Roadmap → MCP sync tools](roadmap.md#theme-mcp-surface-sync-tools).
+the [roadmap](roadmap.md).
 
 ### Hooks (5)
 
@@ -588,29 +583,22 @@ points at a file you can grep.
 
 ## What is NOT here yet
 
-This document describes the current shipped behaviour only. The full backlog of
-planned-but-not-yet-shipped items is in [`roadmap.md`](roadmap.md);
-the notable open themes:
+This document describes the current shipped behaviour only. What is planned
+is on the [roadmap](roadmap.md); the notable open themes:
 
+- independent re-execution of recorded commands, and a strict evidence gate by
+  default;
 - additional workflow-aware sync providers and provider-specific configuration;
 - webhook-based sync and remaining conflict-resolution wiring;
 - the local SQLite `anvil snapshot` backup/retention command (distinct from the
   shipped read-only `anvil project snapshot` provider operation);
-- an MCP sync surface; and
-- focused agent, skill, hook, and documentation hygiene.
-
-Each item carries a backlog id (`P9B-N` from the Phase 9 backlog or
-`P11-XX-XN` from the Phase 11 backlog) preserved across audits — see
-[`roadmap.md`](roadmap.md) for per-item acceptance criteria, file pointers,
-and welder-effort estimates.
+- an MCP sync surface.
 
 ---
 
 ## Further reading
 
-- [`_positioning.md`](_positioning.md) — differentiators and the Terraform analogy (internal positioning reference)
-- [`specs/2026-05-24-anvil-v0.md`](specs/2026-05-24-anvil-v0.md) — the original 358-line v0 build spec (this document is its condensed shipped sibling)
-- [`mcp.md`](mcp.md) — full 38-tool MCP reference with error envelope contract
+- [`mcp.md`](mcp.md) — full 39-tool MCP reference with error envelope contract
 - [`github-sync.md`](github-sync.md) — bidirectional GitHub Issues sync reference
 - [`sync-providers.md`](sync-providers.md) — contributor guide for new sync providers
 - [`prd-template.md`](prd-template.md) — PRD authoring schema and worked example

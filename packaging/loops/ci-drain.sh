@@ -23,10 +23,109 @@ set -eu
 # yourself before running.
 export ANVIL_SESSION_ID="${ANVIL_SESSION_ID:-drain-$$}"
 
+# Anvil's JSON is read with a JSON parser rather than text matching: an actor
+# may contain characters JSON escapes, and the proof below binds to the decoded
+# value. python3 when it works, otherwise the interpreter uv manages (uv is
+# Anvil's one prerequisite). Each candidate is RUN here, not just looked up: a
+# version-manager shim can sit on PATH with no interpreter behind it. Resolved
+# before any claim, so a missing or broken interpreter stops the drainer cleanly
+# instead of stranding a claimed task.
+if python3 -c 'import json' > /dev/null 2>&1; then
+	json_python() { python3 "$@"; }
+elif uv run --quiet --no-project python -c 'import json' > /dev/null 2>&1; then
+	json_python() { uv run --quiet --no-project python "$@"; }
+else
+	echo "ci-drain.sh needs a working python3, or uv, on PATH to read Anvil's JSON output" >&2
+	exit 1
+fi
+
+# Read the recommended task id from `anvil next --json`. Prints nothing and
+# exits 0 ONLY for a valid empty-queue envelope (`ok: true`, `data.task: null`).
+# Fails closed on corrupt JSON or unexpected envelopes instead of masking them
+# as a clean drain.
+next_task_id() {
+	json_python -c '
+import json, sys
+try:
+    payload = json.loads(sys.stdin.read())
+except json.JSONDecodeError as exc:
+    print(f"ci-drain.sh: invalid JSON from anvil next --json: {exc}", file=sys.stderr)
+    sys.exit(1)
+if not isinstance(payload, dict) or payload.get("ok") is not True:
+    print("ci-drain.sh: unexpected envelope from anvil next --json", file=sys.stderr)
+    sys.exit(1)
+data = payload.get("data")
+if not isinstance(data, dict) or "task" not in data:
+    print("ci-drain.sh: missing data.task in anvil next --json output", file=sys.stderr)
+    sys.exit(1)
+task = data["task"]
+if task is None:
+    sys.exit(0)
+if not isinstance(task, dict):
+    print("ci-drain.sh: invalid data.task in anvil next --json output", file=sys.stderr)
+    sys.exit(1)
+task_id = task.get("id")
+if not isinstance(task_id, str) or not task_id.strip():
+    print("ci-drain.sh: missing or invalid data.task.id in anvil next --json output", file=sys.stderr)
+    sys.exit(1)
+print(task_id)
+'
+}
+
+# Read one field of the claim that `anvil claim --json` returned.
+claim_field() {
+	printf '%s' "$claimed" | json_python -c 'import json, sys; print(json.load(sys.stdin)["data"]["claim"][sys.argv[1]])' "$1"
+}
+
+# Run ONE verification command and record its command proof against the claim.
+# Call it once for EVERY verification command the packet lists, with the command
+# string exactly as the packet gives it: the gate wants a matching, passing
+# proof for each. A bare shell has no hooks, so nothing else captures the proof.
+# ANVIL_CLAIM_ID binds it to this claim; without it the capture still exits 0
+# but proves nothing. The output goes to its own temporary file, so concurrent
+# drainers in one checkout never read each other's.
+# A failing command stops the drainer HERE, before `submit` would release the
+# claim: the failed proof is kept, and the task stays claimed until the lease
+# expires or you `anvil release` it, instead of landing in needs_review broken.
+verify() {
+	log="$(mktemp)"
+	code=0
+	sh -c "$1" > "$log" 2>&1 || code=$?
+	ANVIL_CLAIM_ID="$claim" anvil hook capture-evidence \
+		--command "$1" --exit-code "$code" --stdout-file "$log" --actor "$actor"
+	rm -f "$log"
+	if [ "$code" -ne 0 ]; then
+		echo "verification failed (exit $code) for $task, claim $claim still held: $1" >&2
+		exit "$code"
+	fi
+}
+
+# Stop unless every command proof the task requires was really recorded under
+# this claim. `capture-evidence` exits 0 whatever happens: with capture switched
+# off in config.yaml it records nothing, and a capture that does not match the
+# claim lands in the orphan buffer. Its exit code proves neither. The preflight
+# reads what was recorded and lists each required proof with `satisfied`. Checked
+# before `submit` for the same reason as above: the claim is still held, so the
+# task can be fixed and re-run rather than left in needs_review without proof.
+# Command proofs only: the preflight does not assess other evidence (see step 5).
+require_proofs() {
+	preflight="$(anvil evidence-preflight "$task" --json)" || {
+		printf '%s\n' "$preflight" >&2
+		exit 1
+	}
+	missing="$(printf '%s' "$preflight" | json_python -c 'import json, sys; print("\n".join(p["command"] for p in json.load(sys.stdin)["data"]["required_command_proofs"] if not p["satisfied"]))')"
+	if [ -n "$missing" ]; then
+		echo "no passing command proof under claim $claim for $task, claim still held; not submitting:" >&2
+		printf '%s\n' "$missing" >&2
+		exit 1
+	fi
+}
+
 # Drain until the queue is empty (exit 3), but PROPAGATE any real error instead
 # of masking it as a clean drain. Using `if` (not a bare `while cmd`) is what
 # lets us tell exit 3 apart from exit 1/2: a bare `while` would stop on BOTH and
 # then report success. The `if` condition also keeps `set -e` from tripping.
+refused=""   # the task whose claim was refused on the previous pass, if any
 while true; do
 	if anvil next -q; then
 		:                          # a task is ready -> run the body below
@@ -36,16 +135,39 @@ while true; do
 		exit "$rc"                 # real error -> propagate, do NOT mask as drained
 	fi
 
-	# --- per-task body: claim -> packet -> work -> submit --evidence -> apply ---
+	# --- per-task body: claim -> packet -> work -> capture proof -> submit -> apply ---
 
 	# 1. Claim the recommended task (single-winner lease + file-conflict check).
-	task="$(anvil next --json | sed -n 's/.*"id"[^"]*"\([^"]*\)".*/\1/p' | head -n1)"
+	if next_out="$(anvil next --json)"; then
+		:
+	else
+		rc=$?
+		[ "$rc" -eq 3 ] && break
+		exit "$rc"
+	fi
+	task="$(printf '%s' "$next_out" | next_task_id)"
 	[ -n "$task" ] || break
 	# Concurrency: another drainer may have claimed this task between `next` and
 	# here. Skip to the next task instead of aborting the whole loop (`set -e`
-	# would otherwise exit on a lost lease). `next` won't re-recommend a claimed
-	# task, so this can't spin.
-	anvil claim "$task" || continue
+	# would otherwise exit on a lost lease). `next` won't re-recommend a task
+	# someone else holds, so a lost race cannot spin. Every other refusal (an
+	# unapproved PRD, an actor mismatch) repeats on each pass: `next` hands the
+	# same task straight back. Stop when that happens instead of looping forever.
+	# In --json mode the refusal is printed on stdout, so show it here; nothing
+	# else will. The claim id and owner bind step 4's command proofs to this claim.
+	if claimed="$(anvil claim "$task" --json)"; then
+		refused=""
+	else
+		printf '%s\n' "$claimed" >&2
+		if [ "$task" = "$refused" ]; then
+			echo "claim refused twice in a row for $task; stopping" >&2
+			exit 1
+		fi
+		refused="$task"
+		continue
+	fi
+	claim="$(claim_field id)"
+	actor="$(claim_field claimed_by)"
 
 	# 2. Fetch the work packet — the contract that teaches the steps,
 	#    acceptance criteria, files in scope, and verification commands.
@@ -55,15 +177,30 @@ while true; do
 	#    script, etc.). It must implement the packet's acceptance criteria.
 	#    e.g.  codex exec "Implement $task per .anvil/packets/$task.md"
 
-	# 4. Submit completion evidence (the typed proof gate). `--commands` and
-	#    `--files-changed` ARE the evidence; this auto-releases the claim and
-	#    moves the task to needs_review.
+	# 4. Run every verification command the packet lists and record a command
+	#    proof for each: one `verify` line per command. Step 6 refuses approval
+	#    while any of them is missing, so `require_proofs` checks that they all
+	#    landed while the claim is still held.
+	verify "REPLACE_WITH_VERIFICATION_COMMAND"
+	# verify "REPLACE_WITH_ANOTHER_VERIFICATION_COMMAND"
+	require_proofs
+
+	# 5. Submit completion evidence: what you ran (one --commands per command
+	#    verified above) and what you changed. This releases the claim and moves
+	#    the task to needs_review.
+	#    This skeleton hands in command proofs and changed files ONLY. A task
+	#    that also requires other evidence (a link, a diff, a screenshot, an
+	#    artifact assertion) needs the matching flags added here (see
+	#    `anvil submit --help`): `require_proofs` does not look at those
+	#    requirements, and step 6 refuses the task without them.
 	anvil submit "$task" \
-		--commands "REPLACE_WITH_VERIFICATION_COMMANDS" \
+		--commands "REPLACE_WITH_VERIFICATION_COMMAND" \
 		--files-changed "REPLACE_WITH_FILES_CHANGED"
 
-	# 5. Apply the gate. `--strict` refuses --approve when required evidence is
-	#    missing, so a step can't ship unverified.
+	# 6. Apply the gate. `--strict` refuses --approve until every required check
+	#    has a matching, passing command proof, so a step can't ship unverified.
+	#    This approves the loop's own work; drop the line to leave tasks at
+	#    needs_review for a person.
 	anvil apply "$task" --approve --strict
 done
 

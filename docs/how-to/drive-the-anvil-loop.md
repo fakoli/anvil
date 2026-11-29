@@ -17,16 +17,20 @@ New to terms like the loop, packet, or claim? See the [glossary](../glossary.md)
 Get a queue of `ready` tasks before any loop runs:
 
 ```bash
-anvil init                 # one-time: create .anvil/ state
-anvil prd parse            # PRD markdown -> features + tasks
-anvil prd assess           # optional advisory behavior/testability feedback
-anvil plan                 # generate the task graph (deps, conflict groups)
-anvil score                # score each task on the six dimensions
+anvil init                  # one-time: create the project's state
+anvil prd parse             # read the PRD you wrote at the path init printed
+anvil prd assess            # optional advisory behavior/testability feedback
+anvil prd review            # draft -> reviewed
+anvil prd review --approve  # reviewed -> approved; nothing can be claimed before this
+anvil plan                  # generate the task graph (deps, conflict groups)
+anvil score                 # score each task on the six dimensions
+anvil review tasks          # promote tasks that pass the readiness gate to ready
 ```
 
 After this, `anvil list --status ready` shows claimable work. (See
-`docs/how-to/authoring-a-prd.md` for the PRD step and
-`docs/how-to/claiming-and-shipping-a-task.md` for the manual single-task flow.)
+[Authoring a PRD](authoring-a-prd.md) for the PRD step and
+[Claiming and shipping a task](claiming-and-shipping-a-task.md) for the manual
+single-task flow.)
 
 ## 2. The seam — `anvil next -q`
 
@@ -47,26 +51,62 @@ on an empty queue (exit 0). Use `-q` for control flow, `--json` for the id.
 
 ## 3. The loop body (already exists)
 
-One governed task = the same five steps everywhere. `/anvil:execute` wraps them.
+One governed task = the same six steps everywhere. `/anvil:execute` wraps them.
 
 ```
-claim  ->  packet  ->  do the work  ->  submit --commands --files-changed  ->  apply
+claim  ->  packet  ->  do the work  ->  capture the proof  ->  submit  ->  apply
 ```
 
 ```bash
-anvil claim T001                      # single-winner lease + file-conflict check
+jq -n . > /dev/null 2>&1 || { echo "this example needs a working jq" >&2; exit 1; }   # before claiming
+# single-winner lease + file-conflict check; on a refusal, show it and stop
+claimed="$(anvil claim T001 --actor loop --json)" || { printf '%s\n' "$claimed" >&2; exit 1; }
+claim="$(printf '%s' "$claimed" | jq -r '.data.claim.id')"
+export ANVIL_ACTOR=loop ANVIL_CLAIM_ID="$claim"    # binds the proof below to this claim
 anvil packet T001                     # the contract: criteria, files, verify cmds
-# ... implement against the packet, run its verification commands ...
-anvil submit T001 \
+# ... implement against the packet ...
+uv run pytest -x > pytest.log 2>&1; code=$?        # the packet's verification command
+anvil hook capture-evidence --command "uv run pytest -x" \
+  --exit-code "$code" --stdout-file pytest.log --actor loop   # record the command proof
+[ "$code" -eq 0 ] || exit "$code"                  # a failed check stops before submit
+anvil submit T001 --actor loop \
   --commands "uv run pytest -x" \
-  --files-changed "src/anvil/foo.py"  # the evidence; auto-releases -> needs_review
+  --files-changed "src/app/foo.py"    # hand in the evidence; -> needs_review
 anvil apply T001 --approve --strict   # the gate; --strict refuses unverified work
 ```
 
-`submit`'s evidence (`--commands`, `--files-changed`, optional `--output-file`,
-`--pr-url`) is the typed proof. `apply` is the gate: with `--strict` it refuses
-`--approve` when required evidence is missing. Leasing + evidence gating are why
+`submit` hands in what you ran and what you changed. The command proof is the
+record `capture-evidence` wrote: the exact command, its exit code and a hash of
+its output, bound to the claim named by `ANVIL_CLAIM_ID`. That id is new for
+every claim, so read it from the claim rather than typing one in. The example
+does that with `jq` and runs it once before claiming, so a missing or broken
+tool cannot leave a claim behind. Run by hand, plain `anvil claim` prints the
+same `export` line for you to copy. Without the variable, or with an id that is
+not your claim's, the capture still exits 0 but is bound to nothing, and the
+gate reports the check as missing. A task with several verification commands
+needs one capture for each. If a check fails, stop before `submit`: `submit`
+releases the claim, and the task would sit in `needs_review` with a failing
+proof.
+
+The capture exits 0 even when it records nothing, so check before you hand in:
+[`anvil evidence-preflight T001 --json`](../cli-reference.md#evidence-preflight)
+lists each required command proof with `satisfied` true or false. It covers
+command proofs only. A task that also requires a link, a diff, a screenshot or
+an artifact assertion needs that evidence passed to `submit` as well.
+
+Anvil's hooks make this capture for you only when the command contains
+`pytest`, `ruff check`, `mypy`, `npm test`, `cargo test` or `bun test`
+([the matcher](../hooks-reference.md#capture-evidence-dispatcher-posttooluse-bash)).
+For any other verification command, such as `go test ./...` or `make test`, and
+for every command in a bare shell, run the capture step yourself.
+
+`apply` is the gate: with `--strict` it refuses `--approve` until every required
+check has a matching, passing command proof. Leasing + evidence gating are why
 parallel loops cannot double-claim or fake "done".
+
+This loop approves its own work. The CLI allows that, and the approval records
+who gave it. To keep a person in the loop, leave out the `apply` line: tasks
+then stop at `needs_review` until someone approves them.
 
 ## 4. Two modes, one primitive
 
@@ -99,7 +139,10 @@ done
 ```
 
 The committed [`packaging/loops/ci-drain.sh`](https://github.com/fakoli/anvil/blob/main/packaging/loops/ci-drain.sh)
-is the full version (also skips a lost lease so concurrent drainers don't abort).
+is the full version. It also skips a lost lease so concurrent drainers don't
+abort, stops with the refusal when a claim is refused for any other reason
+(such as a PRD that is not approved), and runs the evidence preflight so a task
+is never submitted without its command proofs.
 
 Durable, leased state makes **both** resumable and safe to run concurrently:
 single-winner leases mean two runners never claim the same task, and a crashed

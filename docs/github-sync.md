@@ -153,9 +153,11 @@ open/closed state. The mapping is in `STATUS_TO_LABEL` /
 | `accepted`        | `status:accepted`      | open        |
 | `done`            | `status:done`          | **closed**  |
 | `rejected`        | `status:rejected`      | open        |
+| `closed`          | `status:closed`        | **closed**  |
 
-Only `done` closes the issue. `rejected` stays open so a human looking at
-the repo can see it was actively rejected, not silently archived.
+`done` closes the issue as completed. `closed` (a task closed without
+completion) closes it as not planned. `rejected` stays open so a human looking
+at the repo can see it was actively rejected, not silently archived.
 
 On update, the provider removes every other `status:*` label it manages
 before adding the new one. Non-`status:*` labels (user-added `bug`,
@@ -201,8 +203,7 @@ event records the choice in `resolution`.
 **`_deferred` is the current contract.** Recording a `local_wins` /
 `remote_wins` decision does NOT immediately mutate the other side in this
 iteration — the mutation rides the next push (for `local_wins`) or next
-pull (for `remote_wins`) pass. A future release (tracked in
-[`phase-9-backlog.md`](archive/phase-9-backlog.md)) may wire `*_applied` variants
+pull (for `remote_wins`) pass. A future release may wire `*_applied` variants
 that mutate immediately; until then the deferred contract is the truthful
 one.
 

@@ -134,6 +134,11 @@ That is the whole loop. The
 **[getting-started guide](https://anvilstate.com/how-to/getting-started/)**
 walks through it on your own PRD.
 
+On the sample, `submit` reports `Evidence gate: INCOMPLETE`: the task asks for
+a specific test command, and no proof of it was recorded. `apply --approve`
+still goes through, because the gate is advisory by default. Add `--strict` to
+make approval refuse until the proof is on record.
+
 ## Pick up where you are
 
 Each guide is a complete path.
@@ -265,8 +270,9 @@ merges.
 
 Beta (v0.6.27). The full PRD → plan → claim → execute → verify → finish loop
 works today, alongside GitHub Issues sync and optional LLM planning.
-Near-term focus is provider expansion, usability, and remaining pre-1.0
-contract hardening; Linear/Monday providers and webhook sync are on the
+Near-term focus is proof integrity: re-running recorded commands
+independently and making the strict evidence gate the default. Linear and
+Monday providers and webhook sync follow on the
 [roadmap](https://anvilstate.com/roadmap/).
 
 ## License
