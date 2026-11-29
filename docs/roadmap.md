@@ -1,11 +1,11 @@
-# Roadmap
+# Anvil State roadmap
 
-What Anvil is working toward, in the order it is planned. Shipped work is in
+What Anvil State is working toward, in the order it is planned. Shipped work is in
 the [changelog](https://github.com/fakoli/anvil/blob/main/CHANGELOG.md).
 
 ## Now: proof integrity
 
-A proof today records what a hook reported. The next step is a record Anvil
+A proof today records what a hook reported. The next step is a record Anvil State
 can check for itself.
 
 - **Independent re-execution.** A new `anvil verify <task>` re-runs each
@@ -17,7 +17,7 @@ can check for itself.
   gets through each gate mode, and how often the reviewing agent passes work
   it should not.
 - **Portable proofs.** Export an acceptance proof to an existing proof format,
-  so it can be checked without Anvil.
+  so it can be checked without Anvil State.
 
 ## Next: more places to sync
 
@@ -33,7 +33,7 @@ can check for itself.
 
 ## Not planned
 
-- A background daemon that Anvil depends on. The core loop stays a CLI plus
+- A background daemon that Anvil State depends on. The core loop stays a CLI plus
   an MCP server that lives only as long as the agent session.
 - A hosted service or account system.
 - Real-time collaborative editing.
