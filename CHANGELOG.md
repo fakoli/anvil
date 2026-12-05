@@ -118,6 +118,16 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil install <harness> --write` no longer rewrites a JSON config in which
+  a key appears twice. The reader keeps the last value only, so the merge
+  wrote the file back without the others (a second `mcpServers` table, for
+  example). Such a file is refused with exit 2, like one with comments, and
+  the error names the key. Three failures that ended in a traceback, or in an
+  error that named no file, now end in one `Error:` line with the path: a
+  config or instruction file that is not UTF-8 text or cannot be read, a
+  directory where the config file belongs, and a write that fails (exit 1;
+  `--json`: code `write_failed`). Text outside ASCII in a merged config is
+  written as that text, not as `\uXXXX` escapes.
 - `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
   `"released": true` with `--json`, when the bundle's claim had already been
   released or had gone stale. It now says there was nothing left to release
