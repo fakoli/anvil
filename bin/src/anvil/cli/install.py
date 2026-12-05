@@ -305,6 +305,10 @@ class _UnmergeableConfig(ValueError):
     """The existing config file cannot be merged into without replacing it."""
 
 
+class _RepeatedKey(ValueError):
+    """A JSON object names the same key more than once."""
+
+
 def _read(path: Path) -> str:
     """The file's text, or a ValueError that names the file: the caller reports
     it in one line, where the bare error would be a traceback or name no file."""
@@ -324,7 +328,7 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(doc) != len(pairs):
         keys = [key for key, _ in pairs]
         twice = next(key for key in keys if keys.count(key) > 1)
-        raise ValueError(f"the key `{twice}` more than once")
+        raise _RepeatedKey(f"the key `{twice}` more than once")
     return doc
 
 
@@ -389,15 +393,19 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
     else:
         try:
             existing = json.loads(text, object_pairs_hook=_unique_keys)
+        except _RepeatedKey as exc:
+            raise _UnmergeableConfig(
+                f"{path} holds {exc}, and writing it back would keep only the "
+                f"last one. {by_hand}"
+            ) from exc
         except json.JSONDecodeError as exc:
             raise _UnmergeableConfig(
                 f"{path} is not plain JSON ({exc.msg}, line {exc.lineno}); it may "
                 f"use comments or trailing commas. {whole_file}"
             ) from exc
-        except ValueError as exc:  # from _unique_keys
+        except ValueError as exc:  # e.g. a number longer than the parser reads
             raise _UnmergeableConfig(
-                f"{path} holds {exc}, and writing it back would keep only the "
-                f"last one. {by_hand}"
+                f"{path} cannot be read as JSON ({exc}). {whole_file}"
             ) from exc
         if not isinstance(existing, dict):
             raise _UnmergeableConfig(f"{path} does not hold a JSON object. {whole_file}")
@@ -1266,11 +1274,10 @@ def install(
         False,
         "--write",
         help=(
-            "Perform the writes (idempotent merge for configs; where the harness "
-            "reads an instruction file, it gets a marked, removable anvil block "
-            "spliced in — your own content is never overwritten). Every modified "
-            "file is backed up to "
-            "`<file>.anvil-bak` first. Omit for a safe dry-run."
+            "Perform the writes (idempotent merge for configs; for codex, "
+            "`AGENTS.md` also gets a marked, removable anvil block spliced in — "
+            "your own content is never overwritten). Every modified file is "
+            "backed up to `<file>.anvil-bak` first. Omit for a safe dry-run."
         ),
     ),
     rollback: bool = typer.Option(  # noqa: B008
@@ -1329,8 +1336,8 @@ def install(
     ),
     json_output: bool = JSON_OPTION,
 ) -> None:
-    """Write Anvil's MCP config for a target harness, and its instruction file
-    where the harness reads one.
+    """Write Anvil's MCP config for a target harness and, for codex, its
+    instruction file.
 
     Default is a dry-run (prints paths + bytes, mutates nothing); ``--write``
     performs idempotent writes. The MCP envelope is reused from ``mcp-config``'s
@@ -1359,7 +1366,18 @@ def install(
         # this harness would rip out the global registration another depends on).
         had_install = _install_key(harness) in _load_manifest()["installs"]
         is_pi = h.native_installer == "pi"
-        result = _rollback(harness, keep_install_record=is_pi)  # undo file-side footprint
+        try:
+            result = _rollback(harness, keep_install_record=is_pi)  # undo file-side footprint
+        except OSError as exc:
+            # The record is saved after the last path is undone, so it still stands.
+            msg = (
+                f"could not undo {exc.filename or 'a file'} ({exc.strerror or exc}). "
+                "Fix that and run the rollback again."
+            )
+            if json_output:
+                fail(_COMMAND, msg, code="write_failed")
+            typer.echo(f"Error: {msg}", err=True)
+            raise typer.Exit(code=1) from exc
         # A native harness's MCP + plugin are GLOBAL. Only remove them when no
         # OTHER project still has an install recorded (refcount across projects).
         others = any(
@@ -1449,8 +1467,10 @@ def install(
 
     try:
         mcp, instr = _plan_actions(h, use_uv_run=use_uv_run, root=root)
-    except ValueError as e:  # ambiguous markers, self-collision, unmergeable config
+    except (OSError, ValueError) as e:  # ambiguous markers, self-collision, unmergeable config
         msg = str(e)
+        if isinstance(e, OSError):  # e.g. the file's directory cannot be searched
+            msg = f"{e.filename or 'a file'} cannot be read ({e.strerror or e})."
         if write and isinstance(e, _UnmergeableConfig) and h.mcp_path is not None:
             # The config was read through a link --write refuses anyway (see
             # below); that is the thing to report, not the file's contents.
@@ -1558,6 +1578,7 @@ def install(
             return {"path": str(path), "backup": None if created else _backup(path),
                     "created": created, "kind": kind}
 
+        recorded = False
         try:
             if mcp["action"] in ("wrote", "merged"):
                 written = json.loads(mcp["content"])[CLIENTS[str(h.mcp_client)][0]][_SERVER_ID]
@@ -1588,6 +1609,7 @@ def install(
                 )  # crash-safe — includes command-only native installs (openclaw: no
                 # config paths touched, but the plugin/mcp commands are still
                 # rollback-able). pi guidance (no commands, no spec) records nothing.
+            recorded = True
 
             if mcp["action"] in ("wrote", "merged"):
                 dest = Path(mcp["path"])
@@ -1602,13 +1624,22 @@ def install(
                 (a["dir"] / "automation.toml").write_text(a["toml"], encoding="utf-8")
                 (a["dir"] / "memory.md").write_text("", encoding="utf-8")
         except OSError as exc:
-            # The record above is saved before anything is written, so a
-            # rollback finds whatever did get written.
-            msg = (
-                f"could not write {exc.filename or 'a file'} ({exc.strerror or exc}). "
-                f"Fix that and run the command again, or run `anvil install {harness} "
-                "--rollback` to remove what is installed."
-            )
+            msg = f"could not write {exc.filename or 'a file'} ({exc.strerror or exc}). "
+            if recorded:
+                # The record is saved before any config or instruction file is
+                # written, so a rollback finds whatever did get written.
+                msg += (
+                    f"Fix that and run the command again, or run `anvil install "
+                    f"{harness} --rollback` to remove what is installed."
+                )
+            else:
+                # Backup copies are made before the record is saved; a rollback
+                # does not know about one made in this run.
+                msg += (
+                    "This run changed no config or instruction file and recorded "
+                    f"no install; a `{_BAK_SUFFIX}` copy made on the way may be left "
+                    "beside the file it copies. Fix that and run the command again."
+                )
             if json_output:
                 fail(_COMMAND, msg, code="write_failed")
             typer.echo(f"Error: {msg}", err=True)
