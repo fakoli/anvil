@@ -527,6 +527,89 @@ class TestOrphanWorktree:
         finally:
             b.close()
 
+    def test_main_worktree_on_an_agent_branch_is_not_flagged(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory
+    ) -> None:
+        """A shared-tree claim leaves the main checkout on the task's branch
+        after release. It is not a leftover, and git cannot remove it."""
+        git_repo_factory(tmp_path)
+        _git(tmp_path, "checkout", "-q", "-b", "agent/t001-real")
+        b = _make_backend(tmp_path)
+        try:
+            _setup_project(b)
+            _setup_task(b, task_id="T001")
+            engine = ReconciliationEngine(b, state_dir=tmp_path, clock=_make_clock())
+            report = engine.scan()
+            assert [d for d in report.discrepancies
+                    if d.kind == DiscrepancyKind.orphan_worktree] == []
+        finally:
+            b.close()
+
+    def test_branch_checked_out_in_the_main_worktree_is_not_an_orphan_branch(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory
+    ) -> None:
+        """Git refuses to delete the branch a working tree is on, so the fix
+        failed on every run. A leftover branch nobody is on is still reported."""
+        git_repo_factory(tmp_path)
+        _git(tmp_path, "branch", "agent/t998-leftover")
+        _git(tmp_path, "checkout", "-q", "-b", "agent/t999-gone")
+        b = _make_backend(tmp_path)
+        try:
+            engine = ReconciliationEngine(b, state_dir=tmp_path, clock=_make_clock())
+            flagged = [d.target_id for d in engine.scan().discrepancies
+                       if d.kind == DiscrepancyKind.orphan_branch]
+            assert flagged == ["agent/t998-leftover"]
+        finally:
+            b.close()
+
+    def test_linked_checkout_of_a_shared_tree_claim_is_never_removed(
+        self,
+        tmp_path: Path,
+        git_repo_factory: GitRepoFactory,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A linked worktree the user made, in which a shared-tree claim was
+        taken, stays on the task's branch after release. `sync --fix` used to
+        report it as a leftover and remove it, uncommitted files included."""
+        import json
+
+        from typer.testing import CliRunner
+
+        from anvil.cli import app
+
+        repo = git_repo_factory(tmp_path / "repo")
+        # The state is committed and checked out again below. Git for Windows
+        # would rewrite the PRD's line endings on the way, and the claim gate
+        # would then see a source that changed after approval.
+        _git(repo, "config", "core.autocrlf", "false")
+
+        monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+
+        def run(cwd: Path, *args: str) -> Any:
+            monkeypatch.chdir(cwd)
+            return CliRunner().invoke(app, list(args))
+
+        assert run(repo, "init", "--with-sample").exit_code == 0
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "state")
+        own = tmp_path / "own-checkout"
+        _git(repo, "worktree", "add", "-q", str(own), "-b", "feature")
+
+        claimed = run(own, "claim", "T001", "--actor", "alice", "--shared-tree", "--json")
+        assert claimed.exit_code == 0, claimed.output
+        claim_id = json.loads(claimed.output)["data"]["claim"]["id"]
+        assert run(own, "release", claim_id, "--actor", "alice").exit_code == 0
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"], cwd=own, capture_output=True, text=True
+        ).stdout.strip()
+        assert branch.startswith("agent/t001"), branch
+        (own / "uncommitted.txt").write_text("work in progress")
+
+        fixed = run(own, "sync", "--fix", "--yes")
+        assert fixed.exit_code == 0, fixed.output
+        assert "orphan_worktree" not in fixed.output
+        assert (own / "uncommitted.txt").read_text() == "work in progress"
+
     def test_orphan_worktree_fix_remediates(
         self, tmp_path: Path, git_repo_factory: GitRepoFactory
     ) -> None:
