@@ -152,6 +152,16 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   references and in the `claim` and `execute` skills use the real format, and
   the `state-ops` skill's sample `anvil status` output no longer pins a schema
   number. No behaviour changed.
+- `anvil plan` and the MCP `plan_tasks` tool no longer call the LLM planner for
+  a draft they cannot write. The draft is only ever appended as a new
+  `## Tasks` section, so a PRD that already had the heading with no task under
+  it (empty, or holding only a comment) paid for a model call, kept its file
+  unchanged and ended with zero tasks. Now the planner is not started in that
+  case: `plan` prints a note saying to author tasks under the heading or remove
+  it, `plan --no-llm` gives the same advice in its refusal, and `plan_tasks`
+  returns `llm_generated: false` rather than `true` beside `task_count: 0`.
+  With `llm_provider: harness`, where the backstop refuses to start a model,
+  such a PRD now plans zero tasks instead of failing.
 
 ## [0.6.27] - 2026-11-16
 

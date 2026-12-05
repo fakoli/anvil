@@ -3334,7 +3334,9 @@ def plan_tasks(
 
     When the PRD has features but no ``## Tasks`` section, the LLM planner
     drafts tasks, appends them to prd.md, and re-parses (set use_llm=False to
-    opt out and keep the deterministic parse). The provider defaults to the
+    opt out and keep the deterministic parse). A ``## Tasks`` heading with no
+    tasks under it is left alone: nothing is drafted and task_count is 0. The
+    provider defaults to the
     Claude subscription via the Agent SDK; pin llm_provider (codex, harness,
     openai, anthropic, bedrock, custom) in .anvil/config.yaml, or set
     llm_fallback: true for env auto-detect. The API providers (openai,
@@ -3460,12 +3462,18 @@ def plan_tasks(
     # to operate on. Now we call the LLM planner, append generated tasks
     # to prd.md, and re-parse before any events are emitted.
     # ------------------------------------------------------------------
+    from anvil.planning._plan_helpers import has_tasks_section
+
     llm_generated = False
     llm_provider: str | None = None
+    # The draft is only ever appended as a new `## Tasks` section, so a
+    # heading that is already there with no task under it is left alone:
+    # the model is not called for a draft that would be dropped.
     if (
         use_llm
         and len(result.tasks) == 0
         and len(result.features) > 0
+        and not has_tasks_section(markdown)
     ):
         try:
             gen_result = generate_tasks_markdown(
@@ -3512,7 +3520,6 @@ def plan_tasks(
                 f"Cannot re-read {prd_display}: {exc.message}"
             ) from exc
 
-        from anvil.planning._plan_helpers import has_tasks_section
         current_markdown = current_source.markdown
         source = current_source
         if not has_tasks_section(current_markdown):

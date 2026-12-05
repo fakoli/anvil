@@ -5240,6 +5240,48 @@ class TestPlanLlmBackstop:
         )
         assert "## Tasks" not in prd_text
 
+    @pytest.mark.parametrize("body", ["", "<!-- none yet -->\n"], ids=["empty", "comment"])
+    def test_a_tasks_heading_with_no_tasks_is_left_alone_and_no_model_is_called(
+        self,
+        tmp_path: Path,
+        monkeypatch,  # type: ignore[no-untyped-def]
+        body: str,
+    ) -> None:
+        """The draft is only ever appended as a new `## Tasks` section. With
+        the heading already there it would be dropped, so the planner is not
+        started: the plan ends with zero tasks, the file is untouched and the
+        user is told what to do."""
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _PRD_WITHOUT_TASKS + "\n## Tasks\n\n" + body)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        from anvil.planning import llm_planner
+
+        def _explode(config=None, *, model_override=None) -> None:  # type: ignore[no-untyped-def]
+            raise AssertionError("the planner was started for a draft that cannot be written")
+
+        monkeypatch.setattr(llm_planner, "resolve_planner_provider", _explode)
+        prd_path = tmp_path / ".anvil" / "prd.md"
+        before = prd_path.read_text(encoding="utf-8")
+
+        result = _invoke_cmd(tmp_path, ["plan"])
+        assert result.exit_code == 0, result.output
+        assert "Planned 1 features, 0 tasks." in result.output
+        assert "heading with no tasks under it" in result.output
+
+        as_json = _invoke_cmd(tmp_path, ["plan", "--json"])
+        assert as_json.exit_code == 0, as_json.output
+        data = json.loads(as_json.output.strip().splitlines()[-1])["data"]
+        assert (data["tasks"], data["llm_generated"], data["llm_tier"]) == (0, 0, None)
+
+        # Dropping `--no-llm` would not draft anything here, so the refusal
+        # does not suggest it on its own.
+        opted_out = _invoke_cmd(tmp_path, ["plan", "--no-llm"])
+        assert opted_out.exit_code == 1, opted_out.output
+        assert "remove the heading and pass without --no-llm" in " ".join(
+            opted_out.output.split()
+        )
+        assert prd_path.read_text(encoding="utf-8") == before
+
     def test_named_prd_no_llm_opt_out_uses_forward_slash_path(
         self,
         tmp_path: Path,

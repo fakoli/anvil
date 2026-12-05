@@ -7768,6 +7768,35 @@ class TestPlanTasksLlmBackstop:
         prd_after = (state_dir / "prd.md").read_text(encoding="utf-8")
         assert prd_before == prd_after
 
+    @pytest.mark.parametrize("body", ["", "<!-- none yet -->\n"], ids=["empty", "comment"])
+    def test_a_tasks_heading_with_no_tasks_is_left_alone_and_no_model_is_called(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+    ) -> None:
+        """The draft is only ever appended as a new `## Tasks` section. With
+        the heading already there it would be dropped, so the planner is not
+        started and the response does not claim a draft."""
+        state_dir = _init_state_dir(tmp_path)
+        _write_prd_file(state_dir, _PRD_WITHOUT_TASKS_MCP + "\n## Tasks\n\n" + body)
+        monkeypatch.chdir(tmp_path)
+        from anvil.planning import llm_planner
+
+        def _explode(config=None, *, model_override=None) -> None:  # type: ignore[no-untyped-def]
+            raise AssertionError("the planner was started for a draft that cannot be written")
+
+        monkeypatch.setattr(llm_planner, "resolve_planner_provider", _explode)
+        prd_before = (state_dir / "prd.md").read_text(encoding="utf-8")
+
+        async def run() -> Any:
+            async with Client(mcp) as c:
+                await c.call_tool("parse_prd", {})
+                return _data(await c.call_tool("plan_tasks", {}))
+
+        plan = _run(run())
+        assert (plan["feature_count"], plan["task_count"]) == (1, 0)
+        assert plan["llm_generated"] is False
+        assert plan["llm_provider"] is None
+        assert (state_dir / "prd.md").read_text(encoding="utf-8") == prd_before
+
     def test_provider_unavailable_raises_tool_error_with_full_message(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

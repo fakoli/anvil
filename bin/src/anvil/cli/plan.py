@@ -288,8 +288,9 @@ def plan(
             "Disable the LLM task-generation backstop. When the PRD has "
             "features+requirements but no `## Tasks` section, default "
             "behaviour is to call the LLM to generate tasks and append "
-            "them to prd.md. With --no-llm the CLI fails loudly instead, "
-            "for users who prefer to author tasks manually."
+            "them to prd.md (a `## Tasks` heading with no tasks under it "
+            "is left alone and nothing is drafted). With --no-llm the CLI "
+            "fails loudly instead, for users who prefer to author tasks manually."
         ),
     ),
     prune_force: bool = typer.Option(  # noqa: B008
@@ -461,12 +462,39 @@ def plan(
     # planner here, append generated tasks to prd.md, and re-parse so
     # the rest of this command runs over a populated task list.
     # ------------------------------------------------------------------
+    from anvil.planning._plan_helpers import has_tasks_section
+
     llm_generated_count = 0
     llm_tier_used: str | None = None
+    # The draft is only ever appended as a new `## Tasks` section. A heading
+    # that is already there with no task under it leaves nowhere to write
+    # one, so the model is not called for a draft that would be dropped.
+    tasks_heading_without_tasks = (
+        len(parsed.tasks) == 0
+        and len(parsed.features) > 0
+        and has_tasks_section(markdown)
+    )
+    # What `--no-llm` says when it ends with no tasks: dropping the flag only
+    # helps when there is no heading in the way.
+    no_tasks_advice = (
+        f"author tasks under the `## Tasks` heading in {prd_display}, or remove "
+        "the heading and pass without --no-llm to auto-generate via LLM."
+        if tasks_heading_without_tasks
+        else "pass without --no-llm to auto-generate via LLM, or author tasks "
+        f"manually in {prd_display}."
+    )
+    if tasks_heading_without_tasks and not no_llm and not json_output:
+        typer.echo(
+            f"Note: {prd_display} has a `## Tasks` heading with no tasks under it, "
+            "so no tasks were drafted. Author tasks under the heading, or remove "
+            "it to have them drafted by the LLM.",
+            err=True,
+        )
     if (
         not no_llm
         and len(parsed.tasks) == 0
         and len(parsed.features) > 0
+        and not tasks_heading_without_tasks
     ):
         try:
             gen_result = generate_tasks_markdown(
@@ -523,7 +551,6 @@ def plan(
             )
             raise typer.Exit(code=1) from exc
 
-        from anvil.planning._plan_helpers import has_tasks_section
         current_markdown = current_source.markdown
         source = current_source
         if not has_tasks_section(current_markdown):
@@ -993,12 +1020,7 @@ def plan(
                 and len(parsed.tasks) == 0
                 and len(parsed.features) > 0
             ):
-                fail(
-                    "plan",
-                    "0 tasks generated; pass without --no-llm to auto-generate "
-                    f"via LLM, or author tasks manually in {prd_display}.",
-                    code="no_tasks",
-                )
+                fail("plan", f"0 tasks generated; {no_tasks_advice}", code="no_tasks")
             emit_success(
                 "plan",
                 {
@@ -1047,12 +1069,7 @@ def plan(
             typer.echo(
                 f"Planned {len(parsed.features)} features, 0 tasks.",
             )
-            typer.echo(
-                "Error: 0 tasks generated; pass without --no-llm to "
-                "auto-generate via LLM, or author tasks manually in "
-                f"{prd_display}.",
-                err=True,
-            )
+            typer.echo(f"Error: 0 tasks generated; {no_tasks_advice}", err=True)
             raise typer.Exit(code=1)
         else:
             typer.echo(
