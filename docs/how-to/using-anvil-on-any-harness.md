@@ -62,9 +62,21 @@ trailer so it can't be mistaken for a write:
 Flags: `--root <dir>` pins `ANVIL_ROOT` in the written config; `--uv-run` emits
 the explicit `uv run` invocation instead of the bash wrapper (automatic for
 source checkouts on Windows; useful anywhere without bash). `antigravity` accepts
-neither. `--rollback` undoes a previous `--write` for any harness: a config file anvil
-merged into is restored from the `<file>.anvil-bak` backup taken at write time, a file
-anvil created is deleted, and native installs run the harness's own uninstall command.
+neither. `--rollback` undoes a previous `--write` for any harness, and native installs
+run the harness's own uninstall command. A config file anvil merged into is put back
+from the `<file>.anvil-bak` backup taken at write time when nothing but anvil's server
+has changed since. If you edited the file after the install, rollback keeps your
+edits and takes out only the `anvil` server; the file is then rewritten as indented
+JSON. A server of that name in the backup is put back unless it is the very server the
+install wrote. When it is, edited or not, rollback cannot tell the backup from one left
+by an earlier install: it takes the server out and rewrites the file, and does not put
+the backup back. Install records the server it writes for this comparison. An install
+made before anvil recorded it has nothing to compare with: a server of that name in the
+backup is then taken for yours and goes back. A config file anvil
+created is deleted unless you added to it. A file that is now empty gets the backup
+back. Any other file that can no longer be read as a JSON object is left as it is, and
+rollback says so; its backup is kept for you to put back by hand. Whenever rollback cannot merge the backup back into an edited file, or
+the file's server table is no longer an object, it keeps the backup and prints its path.
 What was written is tracked in `~/.anvil/install-log.json`. The harness-specific
 `--automations` (Codex) and `--cron-recipes` / `--finish-gate` (OpenClaw) are covered
 in their sections below.

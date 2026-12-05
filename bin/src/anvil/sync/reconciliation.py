@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from anvil.git_ops.worktree import _path_key
 from anvil.naming import safe_path_component
 
 if TYPE_CHECKING:
@@ -400,9 +401,10 @@ class ReconciliationEngine:
         """Run every check and return a :class:`ReconciliationReport`."""
         scanned_at = self._clock.now()
         discrepancies: list[Discrepancy] = []
-        discrepancies.extend(self._scan_orphan_branches())
+        checkouts = self._checkouts()  # read once: it lists every claim
+        discrepancies.extend(self._scan_orphan_branches(checkouts))
         discrepancies.extend(self._scan_orphan_packets())
-        discrepancies.extend(self._scan_orphan_worktrees())
+        discrepancies.extend(self._scan_orphan_worktrees(checkouts))
         discrepancies.extend(self._scan_stale_claims())
         discrepancies.extend(self._scan_missing_expected_files())
         discrepancies.extend(self._scan_missing_sync_mappings())
@@ -475,19 +477,27 @@ class ReconciliationEngine:
     # Check 1 — orphan_branch
     # ------------------------------------------------------------------
 
-    def _scan_orphan_branches(self) -> list[Discrepancy]:
+    def _scan_orphan_branches(
+        self, checkouts: tuple[list[dict[str, str]], set[str]] | None = None,
+    ) -> list[Discrepancy]:
         """``agent/t*-*`` branches whose task id is not in the SQLite store."""
         if not _is_git_repo(self._checkout_root):
             return []
         branches = _git_list_branches(self._checkout_root)
         known_task_ids = {t.id.lower() for t in self._backend.list_tasks()}
+        worktrees, own = self._checkouts() if checkouts is None else checkouts
+        # A branch checked out in the user's own checkout cannot be deleted
+        # (git refuses), and the checkout is not anvil's to change.
+        in_own_checkout = {
+            wt.get("branch") for wt in worktrees if _path_key(wt["path"]) in own
+        }
         out: list[Discrepancy] = []
         for branch in branches:
             m = _AGENT_BRANCH_RE.match(branch)
             if m is None:
                 continue
             task_id = m.group(1).lower()
-            if task_id in known_task_ids:
+            if task_id in known_task_ids or branch in in_own_checkout:
                 continue
             out.append(Discrepancy(
                 kind=DiscrepancyKind.orphan_branch,
@@ -558,11 +568,32 @@ class ReconciliationEngine:
     # Check 3 — orphan_worktree
     # ------------------------------------------------------------------
 
-    def _scan_orphan_worktrees(self) -> list[Discrepancy]:
+    def _checkouts(self) -> tuple[list[dict[str, str]], set[str]]:
+        """Git's worktree list, and the path keys of those in it that are the
+        user's own checkouts and so are not reported as leftover.
+
+        A shared-tree claim puts the caller's checkout on the task's branch,
+        and it stays there after release. That checkout is the main working
+        tree (git lists it first) or a linked worktree; a claim made in one
+        records its path, whatever the claim's status is now.
+        """
+        if not _is_git_repo(self._checkout_root):
+            return [], set()
+        worktrees = _git_list_worktrees(self._checkout_root)
+        own = {worktrees[0]["path"]} if worktrees else set()
+        for claim in self._backend.list_claims():
+            meta = claim.git_metadata
+            if meta is not None and meta.mode == "shared":
+                own.add(meta.target_path)
+        return worktrees, {_path_key(path) for path in own}
+
+    def _scan_orphan_worktrees(
+        self, checkouts: tuple[list[dict[str, str]], set[str]] | None = None,
+    ) -> list[Discrepancy]:
         """Worktrees pointing at ``agent/t*-*`` branches whose task is gone."""
         if not _is_git_repo(self._checkout_root):
             return []
-        worktrees = _git_list_worktrees(self._checkout_root)
+        worktrees, own = self._checkouts() if checkouts is None else checkouts
         known_task_ids = {t.id.lower() for t in self._backend.list_tasks()}
         active_claims_by_task = {
             c.task_id.lower() for c in self._backend.list_active_claims()
@@ -570,7 +601,7 @@ class ReconciliationEngine:
         out: list[Discrepancy] = []
         for wt in worktrees:
             branch = wt.get("branch")
-            if branch is None:
+            if branch is None or _path_key(wt["path"]) in own:
                 continue
             m = _AGENT_BRANCH_RE.match(branch)
             if m is None:
@@ -1048,9 +1079,8 @@ def _git_list_worktrees(cwd: Path) -> list[dict[str, str]]:
     """Parse ``git worktree list --porcelain`` into a list of dicts.
 
     Each dict has keys ``path``, ``branch`` (without the ``refs/heads/``
-    prefix), and possibly ``HEAD``. Returns the main worktree too — the
-    caller filters by ``agent/`` branch pattern, so the main worktree
-    (typically on ``main``) is harmlessly ignored.
+    prefix), and possibly ``HEAD``. The main working tree comes first, as git
+    lists it; the linked worktrees follow.
     """
     try:
         r = subprocess.run(
