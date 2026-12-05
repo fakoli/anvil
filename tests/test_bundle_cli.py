@@ -373,6 +373,97 @@ def test_release_by_claim_id_names_the_status_the_claim_has_now(tmp_path, monkey
     assert f"Bundle claim '{claim_id}' is released; there was nothing left" in late.output
 
 
+def test_release_by_claim_id_names_that_claim_and_not_the_bundles_newest(
+    tmp_path, monkeypatch
+) -> None:
+    """A bundle with two claim rows: an old released one and a newer one whose
+    lease has run out. No command makes this state; the transition back to
+    `planned` is written by hand here. `anvil release <old id>` used to print
+    the newer claim's status."""
+    from datetime import UTC, datetime, timedelta
+
+    from anvil.clock import FrozenClock
+    from anvil.state.models import EventDraft
+
+    _seed_cli_project(tmp_path)
+    for args in (
+        ["bundle", "create", "B001", "release:T001", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+    ):
+        done = _invoke(tmp_path, args)
+        assert done.exit_code == 0, done.output
+    old_claim = json.loads(done.output)["data"]["claim"]["id"]
+    assert _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"]).exit_code == 0
+
+    backend = _backend(tmp_path / ".anvil")
+    try:
+        now = datetime.now(UTC)
+        backend.append(EventDraft(
+            timestamp=now, actor="coordinator", action="bundle.status_changed",
+            target_kind="bundle", target_id="B001",
+            payload_json={
+                "bundle_id": "B001",
+                "creation_event_id": backend.get_bundle("B001").creation_event_id,
+                "from": "replan_required", "to": "planned", "changed_at": now.isoformat(),
+            },
+        ))
+    finally:
+        backend.close()
+    again = _invoke(tmp_path, ["bundle", "claim", "B001", "--actor", "coordinator", "--json"])
+    assert again.exit_code == 0, again.output
+    assert json.loads(again.output)["data"]["claim"]["id"] != old_claim
+
+    later = FrozenClock(datetime.now(UTC) + timedelta(days=2))
+    monkeypatch.setattr("anvil.clock.SystemClock", lambda: later)
+    late = _invoke(tmp_path, ["release", old_claim, "--actor", "coordinator"])
+    assert late.exit_code == 0, late.output
+    assert f"Bundle claim '{old_claim}' is released; there was nothing left" in late.output
+
+
+def test_mcp_bundle_release_does_not_report_a_release_another_command_made(
+    tmp_path, monkeypatch
+) -> None:
+    """Another command ends the claim between the tool's check and its own
+    release. The tool used to answer `released=true` without looking at what
+    the release returned."""
+    import asyncio
+
+    from fastmcp import Client
+    from fastmcp.exceptions import ToolError
+
+    from anvil.bundles.manager import BundleManager
+    from anvil.mcp_server import mcp
+
+    _seed_cli_project(tmp_path)
+    for args in (
+        ["bundle", "create", "B001", "release:T001", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+    ):
+        done = _invoke(tmp_path, args)
+        assert done.exit_code == 0, done.output
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+
+    release = BundleManager.release
+
+    def after_another_release(self, bundle_id, **kwargs):
+        assert release(self, bundle_id, **kwargs)  # the other command
+        return release(self, bundle_id, **kwargs)
+
+    monkeypatch.setattr(BundleManager, "release", after_another_release)
+
+    async def call() -> None:
+        async with Client(mcp) as client:
+            await client.call_tool("release_task", {
+                "task_id": "B001", "actor": "coordinator",
+                "target_kind": "bundle", "cwd": str(tmp_path),
+            })
+
+    with pytest.raises(ToolError, match="No active bundle claim found for 'B001'"):
+        asyncio.run(call())
+
+
 def test_releasing_a_bundle_member_claim_names_the_coordinator_command(tmp_path) -> None:
     """`anvil release <member claim>` is refused with the command that does
     release it. It used to end in an uncaught EventRejected traceback."""

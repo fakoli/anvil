@@ -60,7 +60,9 @@ class S3DurableStore:
                 region_name=region, profile_name=profile
             )
             self._s3 = session.client("s3")
-        except botocore.exceptions.BotoCoreError as exc:  # e.g. no profile of that name
+        # BotoCoreError: no profile of that name, for one. ValueError: an
+        # endpoint URL from the environment that is not a URL.
+        except (botocore.exceptions.BotoCoreError, ValueError) as exc:
             raise S3Error(f"S3 client setup failed: {exc}") from exc
         self._bucket = bucket
         self._prefix = (prefix.rstrip("/") + "/") if prefix else ""

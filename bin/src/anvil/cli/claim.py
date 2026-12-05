@@ -887,8 +887,12 @@ def release(
                 return
             if not released:
                 # Read again: another command may have ended the claim since
-                # the lookup above.
-                current = backend.get_bundle_claim(bundle_claim.bundle_id) or bundle_claim
+                # the lookup above. By claim id, as above: the bundle's newest
+                # claim may be another one.
+                current = builtins.next(
+                    (claim for claim in backend.list_bundle_claims() if claim.id == claim_id),
+                    bundle_claim,
+                )
                 typer.echo(
                     f"Bundle claim '{claim_id}' is {current.status.value}; "
                     "there was nothing left to release."
