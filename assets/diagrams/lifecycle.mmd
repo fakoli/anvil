@@ -11,6 +11,7 @@ stateDiagram-v2
     blocked --> in_progress: task_blocked_to_in_progress
 
     in_progress --> needs_review: task_in_progress_to_needs_review<br/>(evidence submitted)
+    claimed --> needs_review: evidence.submitted<br/>(submit without start)
 
     needs_review --> accepted: task_needs_review_to_accepted<br/>gate: required proofs / evidence present
     needs_review --> rejected: task_needs_review_to_rejected<br/>(reason required)

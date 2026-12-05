@@ -172,7 +172,7 @@ terminal output for this check-claim path.
 
 **Performance.** The manifest launches one shell-free Python dispatcher, which
 opens SQLite, calls `list_active_claims()`, and closes. The 5-second manifest
-timeout is the hard ceiling; historical Theme 3 subprocess findings apply only
+timeout is the hard ceiling; historical subprocess findings apply only
 to the unwired legacy wrapper.
 
 **CLI call.** `anvil hook check-claim --file PATH --actor ACTOR`
@@ -211,7 +211,7 @@ compatibility when the CLI is unavailable.
 
 **Performance.** The active manifest uses one shell-free dispatcher process.
 The backend serializes cooperating JSONL writers; historical wrapper-only
-performance findings remain in roadmap Theme 3.
+performance findings do not apply to it.
 
 **Source.** [`bin/src/anvil/cli/hooks.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/hooks.py)
 for the active dispatcher, and
@@ -412,8 +412,8 @@ cost is Python startup plus the bounded SQLite operation. Each manifest entry
 has a 5-second hard timeout. If a hook reaches that ceiling, inspect the
 resolved `events.jsonl` or `.evidence-buffer/` rather than assuming a write
 completed; rerun a verification command under the packet environment when its
-capture record is absent. Historical wrapper subprocess findings are retained
-in roadmap Theme 3 but do not describe the active manifest.
+capture record is absent. Historical wrapper subprocess findings
+do not describe the active manifest.
 
 ### Temporarily disable a hook
 

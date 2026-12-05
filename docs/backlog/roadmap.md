@@ -163,7 +163,7 @@ buckets below and is sequenced by credibility risk, not by how demonstrable
 each item is. **What gets built first (owner decision, 2026-11-26): proof
 integrity**, per [`strategic-backlog.md`](strategic-backlog.md): S1 independent
 re-execution, S2 strict evidence gate by default, S5/S6 published measurements
-(S6 is SL-2's real-critic baseline run) and S4 portable proof export. The public
+(S6 is SL-2's real-critic baseline run) and S4 portable proof export (public roadmap: "Proof export to a standard format"). The public
 [`../roadmap.md`](../roadmap.md) lists these under Now. Wave 3 below (SL-4,
 SL-5, SL-7, all open) follows them; Waves 1 and 2 are otherwise shipped.
 

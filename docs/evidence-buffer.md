@@ -17,9 +17,6 @@ command exits the hook silently and is never written to a buffer file — it
 is not just "not a verification command," it leaves no trace at all. A
 future phase may move this list to config.
 
-Documented as part of closing tech-debt-backlog **CL-15** (originally flagged
-in PR #41).
-
 ## Format
 
 Each file is JSON: one *record* per line in append-only `*.json` files, keyed

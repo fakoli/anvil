@@ -23,7 +23,9 @@ can check for itself.
 
 - Linear and Monday sync providers. GitHub Issues is the only provider today.
 - Webhook-based sync through an opt-in listener that you start yourself.
-- Conflict resolutions that apply immediately instead of on the next pass.
+- Conflict resolutions that are applied when they are made. Today a `local_wins`
+  decision rides the next push and a `remote_wins` decision is recorded but
+  never applied.
 
 ## Later
 

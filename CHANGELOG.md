@@ -29,7 +29,9 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   revision-bound PRD, not a reviewed one), what `anvil sync github` does on a
   conflict, bundle commands (qualified task ids, `--reviewer`), MCP tool counts
   and API version, and command flags and output that had drifted. Version
-  numbers from the retired 1.x numbering are gone from the living docs.
+  numbers from the retired 1.x numbering are gone from the living docs, except
+  `docs/migrations.md`, where they are kept and labelled `legacy` to date each
+  schema step.
 - Every command that opens project state is faster. The isolated schema-probe
   worker no longer imports the Pydantic models and the SQLite backend: its
   byte-level readers moved to `anvil.state._schema_file_reader`, and

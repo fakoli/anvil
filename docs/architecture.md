@@ -249,6 +249,7 @@ stateDiagram-v2
     blocked --> in_progress: task_blocked_to_in_progress
 
     in_progress --> needs_review: task_in_progress_to_needs_review<br/>(evidence submitted)
+    claimed --> needs_review: evidence.submitted<br/>(submit without start)
 
     needs_review --> accepted: task_needs_review_to_accepted<br/>gate: required proofs / evidence present
     needs_review --> rejected: task_needs_review_to_rejected<br/>(reason required)
@@ -314,9 +315,9 @@ Three named gates appear in the transition module; each raises
 |---|---|---|
 | proposed → drafted → reviewed → ready | Planner agent or human via `plan` / `review` | `anvil plan`, `anvil review tasks` |
 | ready → claimed | Coding agent (or human) | `anvil claim T012` |
-| claimed → in_progress | Agent or human | `anvil task-action T012 start --actor A` |
+| claimed → in_progress (optional) | Agent or human | `anvil task-action T012 start --actor A` |
 | in_progress ↔ blocked | Agent or human | `anvil task-action T012 block --reason … --actor A` / `resume` |
-| in_progress → needs_review | Coding agent submitting evidence | `anvil submit T012 ...` |
+| claimed or in_progress → needs_review | Coding agent submitting evidence | `anvil submit T012 ...` |
 | needs_review → accepted or rejected | Human reviewer or critic agent | `anvil apply T012 --approve` / `--reject` |
 | accepted → done | Auto on `apply --approve` | (implicit) |
 | rejected → drafted | Automatic, same transaction as `apply --reject` | (implicit) |

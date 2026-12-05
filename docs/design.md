@@ -294,7 +294,7 @@ can evaluate the warning and recorded work without blocking the edit tool.
 Non-blocking does not mean unenforced:
 
 - The `apply` gate is a hard gate when `strict_evidence` resolves true (`--strict` / `$ANVIL_STRICT_EVIDENCE` / config): approval refuses (exit 1, JSON code `evidence_incomplete`) until required evidence is present. By default it is advisory — the gate verdict is computed and shown, but `--approve` proceeds — except for tasks that declare evidence contracts (task claims or artifact assertions), which are always enforced (`claim_unproven`). The hooks observe; the apply gate enforces when strict is on.
-- The `claim_task` MCP tool refuses if the PRD is still `draft` or another active claim already holds the task. That refusal is at the engine layer, not in a hook, and the engine layer *does* block.
+- The `claim_task` MCP tool refuses unless the PRD's current revision is `approved`, or if another active claim already holds the task. That refusal is at the engine layer, not in a hook, and the engine layer *does* block.
 - Schema validation in Pydantic models refuses malformed input at every boundary.
 
 The discipline is layered: hooks observe and warn, the engine enforces invariants, the apply gate is the final hard checkpoint.

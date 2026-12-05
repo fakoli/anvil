@@ -97,7 +97,8 @@ See [`architecture.md` § CLI / MCP / hooks surface](architecture.md).
 
 ### My claim lease expired — what happens to my task?
 
-The next mutating CLI or MCP call invokes `detect_and_release_stale()`,
+The next queue or coordination call by any actor (`next`, `claim`, `renew`,
+`packet`, `submit`, `apply`, …) runs `detect_and_release_stale()`,
 which marks your expired claim `stale` with `release_reason="lease_expired"`. The task
 returns to `ready` and becomes available to other actors. The audit event
 preserves the original claimant, so the history is not lost.

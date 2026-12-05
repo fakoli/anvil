@@ -438,7 +438,7 @@ layer so future routes inherit the guard for free.
 ```
 
 The `**Feature:**` and `**Priority:**` fields are populated from the
-parent task's metadata (Phase 9 critic CONSIDER fix — eliminates the
+parent task's metadata (this removes the
 manual-edit step in the paste-into-`prd.md` workflow). The
 `**Verification:**` line is left as `- TODO: add verification command`
 on purpose so `git diff` shows the user where to paste in the real
@@ -483,7 +483,7 @@ then inject it into any function that takes a `provider` keyword. On a key miss 
 provider raises `LLMProviderError` so the test fails loudly rather than silently hitting
 the real API.
 
-The canonical signature (Phase 9 C2):
+The canonical signature:
 
 ```python
 @classmethod
@@ -527,8 +527,8 @@ provider = RecordedLLMProvider({
 result = score_task(task, provider=provider)
 ```
 
-The Phase 7 contract documented `max_tokens` and `temperature` as "accepted
-but intentionally ignored"; **Phase 9 C2 reversed that** — tuning args now
+An earlier contract documented `max_tokens` and `temperature` as "accepted
+but intentionally ignored"; **that was reversed** — tuning args now
 participate in the canonical key. Two recordings under different
 `max_tokens` or `temperature` no longer collide; tests that pre-compute
 keys MUST pass the matching values the engine will use at lookup time.

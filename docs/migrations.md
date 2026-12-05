@@ -18,7 +18,7 @@ changes don't actually need a migration in the SQL sense; we just bump
 | v3      | Phase 8 (legacy v1.8.0) | `sync_mappings` adds `UNIQUE(external_system, external_id)`, `external_url` column, `provider_metadata_json` column, FK flipped to `ON DELETE CASCADE`.        |
 | v4      | Git-backed events Phase A (legacy v1.22.0) | `events.id` CHECK widened to accept hash-chained ids (`E-<12 hex>`); nullable `events.seq` column added (replay-assigned display order in git mode; NULL in local mode).      |
 | v5      | Non-feature task types (T015) | `tasks` adds `task_type TEXT NOT NULL DEFAULT 'feature'` so a brownfield PRD can describe bugfix / refactor / modify work. The DEFAULT backfills every existing row to `feature` (the pre-v5 meaning).      |
-| v6      | Typed proofs (SL-3 / B48) | `evidence` adds `proofs TEXT NOT NULL DEFAULT '[]'` — a JSON array of typed `ProofArtifact`s (CommandProof / DiffProof / LinkProof / AssertionProof). The DEFAULT backfills every existing row to "no typed proofs" (the pre-v6 meaning). Additive: legacy string evidence fields stay.      |
+| v6      | Typed proofs | `evidence` adds `proofs TEXT NOT NULL DEFAULT '[]'` — a JSON array of typed `ProofArtifact`s (CommandProof / DiffProof / LinkProof / AssertionProof). The DEFAULT backfills every existing row to "no typed proofs" (the pre-v6 meaning). Additive: legacy string evidence fields stay.      |
 | v7      | Multi-PRD persistence (v0.3 / T002) | `prds` becomes a multi-row table keyed on a single-column `id` PRIMARY KEY (not composite) and gains `title`/`target_version`/`target_tag`/`is_default`/`created_at`/`updated_at`, with a partial unique index enforcing at most one default PRD; `requirements`/`features`/`tasks` each gain a `prd_id` partition column (DEFAULT `'default'`); `requirements` also gains nullable `revision_introduced`/`revision_superseded` lineage columns; `sync_mappings` gains `prd_id`/`entity_kind` columns. The v6→v7 migration rebuilds `prds` (SQLite can't ALTER a PRIMARY KEY) and ALTER-backfills every other column via its DEFAULT, so existing rows adopt the default PRD with zero data loss.      |
 | v8      | Multi-PRD revisions (v0.3 / T023) | `prds` adds `revision INTEGER NOT NULL DEFAULT 1` — the per-PRD monotonic revision counter bumped by `prd.revised`. Purely additive: the DEFAULT backfills every pre-existing v7 PRD row to revision 1. A separate version from v7 (not folded in) because v7 already shipped without it; a DB already stamped v7 must re-enter the migration ladder via the v8 bump to grow the column.      |
 | v9      | Evidence contracts (issue #153) | `tasks` adds `claims`; `evidence` adds `category`. Additive defaults preserve pre-contract behavior. |
@@ -284,12 +284,12 @@ that predate the column. New PRDs can declare `**Type:** bugfix` (or
 
 (Historical: an engine of that era stamped `PRAGMA user_version` 5.)
 
-## Typed proofs (SL-3 / B48) — v0–v5 → v6 auto-upgrade
+## Typed proofs — v0–v5 → v6 auto-upgrade
 
 The v6 diff is **purely additive**: `evidence` gains a `proofs` column
 (`ALTER TABLE evidence ADD COLUMN proofs TEXT NOT NULL DEFAULT '[]'`,
 duplicate-column tolerant so a crashed upgrade can re-run). The `DEFAULT '[]'`
-backfills every pre-v6 row to "no typed proofs," which is the correct pre-SL-3
+backfills every pre-v6 row to "no typed proofs," which is the correct pre-typed-proofs
 meaning, so no data is rewritten. The column stores a JSON array of typed
 `ProofArtifact`s — `CommandProof` (command + real `exit_code` + `output_sha256`),
 `DiffProof`, `LinkProof`, `AssertionProof` — which the review gate evaluates
@@ -366,8 +366,8 @@ log.
 ## `anvil migrate-workspace` — legacy in-repo state → HOME workspace
 
 Distinct from `anvil migrate state` above: this command moves *where*
-`.anvil/` lives, not the schema inside it. Before the HOME-workspace default
-(B44), `anvil` kept state in-repo at `<repo>/.anvil` (or `<repo>/bin/.anvil`
+`.anvil/` lives, not the schema inside it. Before the HOME-workspace default,
+`anvil` kept state in-repo at `<repo>/.anvil` (or `<repo>/bin/.anvil`
 for the anvil-on-anvil dogfooding case). `anvil migrate-workspace` copies that
 legacy directory into the canonical HOME workspace
 (`~/.anvil/workspaces/<key>/.anvil`) so a project that predates the HOME
@@ -402,8 +402,8 @@ The legacy directory was left in place as a fallback.
 A different kind of legacy state: the first HOME-workspace release keyed
 workspaces on the repo basename alone (`~/.anvil/workspaces/<name>/`). Because
 any same-named checkout would match, such a directory now resolves only when
-its `.anvil/workspace-owner.json` marker names the project's canonical root
-(B44-1); otherwise the project resolves to its hashed-key workspace as if the
+its `.anvil/workspace-owner.json` marker names the project's canonical root;
+otherwise the project resolves to its hashed-key workspace as if the
 bare one did not exist. Nothing adopts a bare-name workspace implicitly.
 
 ```bash

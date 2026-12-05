@@ -143,7 +143,7 @@ For a milestone that should land as one reviewed delivery, create and claim an e
 bundle instead of handing each task off independently:
 
 ```bash
-anvil bundle create B001 T001 T002 --prd release --coordinator lead --actor lead
+anvil bundle create B001 release:T001 release:T002 --prd release --coordinator lead --actor lead
 anvil bundle claim B001 --actor lead --shared-tree
 anvil bundle packet B001 --actor lead
 ```

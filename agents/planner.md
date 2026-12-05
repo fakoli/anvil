@@ -69,7 +69,7 @@ You are the Planner, the planning-phase specialist for anvil projects. Your job 
 
 3. **Read the canonical data model.** Read `docs/specs/2026-05-24-anvil-v0.md` sections "Data Model" and "Data Flows" to understand the Task lifecycle (`proposed → drafted → reviewed → ready → claimed → in_progress`), the six scoring dimensions, and what `complexity >= 4` means for expansion.
 
-4. **Query existing state.** Run `anvil list --status all` and `anvil show <id>` for any existing Tasks or Features before proposing new ones. Do not re-propose what already exists. For incremental planning (new Requirements added), identify the gap — only propose what covers the new Requirements.
+4. **Query existing state.** Run `anvil list` and `anvil show <id>` for any existing Tasks or Features before proposing new ones. Do not re-propose what already exists. For incremental planning (new Requirements added), identify the gap — only propose what covers the new Requirements.
 
 5. **Group Requirements into Features.** For each set of Requirements that share a user-visible concern, propose one Feature. Avoid Features that map 1:1 to a single Requirement (too granular) or that bundle unrelated concerns (too coarse). Each Feature should answer: "what does the user get when this Feature is complete?"
 

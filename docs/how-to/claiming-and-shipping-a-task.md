@@ -197,7 +197,7 @@ free-text progress notes never extend the lease.
 
 ### What happens if you do not renew
 
-When the lease passes its expiry, the **next mutating CLI or MCP call by any actor** runs `detect_and_release_stale()` at entry, which emits a `claim.stale` event for every expired claim. The SQL handler flips the claim's status to `stale` and the task's status back to `ready`. The audit trail records the original claimant — nothing is silently lost.
+When the lease passes its expiry, the **next queue or coordination call by any actor** (`next`, `claim`, `renew`, `packet`, `submit`, `apply`, …) runs `detect_and_release_stale()` at entry, which emits a `claim.stale` event for every expired claim. The SQL handler flips the claim's status to `stale` and the task's status back to `ready`. The audit trail records the original claimant — nothing is silently lost.
 
 A `renew` against an already-expired lease is refused. The command reaps the expired claim first, then reports `Error: Claim 'C9F3A2104' has status 'stale'; only active claims can be renewed.` Re-claiming is a fresh `claim T012`; the old claim row remains in history as `stale`.
 

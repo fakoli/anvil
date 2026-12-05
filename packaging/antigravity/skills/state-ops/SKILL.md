@@ -57,10 +57,10 @@ Path: /Users/you/.anvil/workspaces/myproject/.anvil
 Initialized: 2026-06-22T06:19:23.815479Z
 
 PRD:           approved
-Tasks:         2 total (2 ready, 0 in_progress, 0 blocked)
+Tasks:         2 total (2 ready, 0 claimed, 0 in_progress, 0 needs_review, 0 blocked, 0 done)
 Active claims: 0
 Sync:          off
-Schema:        6
+Schema:        26
 ```
 
 The `Path:` line tells you where state actually lives for this project (the HOME
@@ -112,7 +112,7 @@ Filters:
 - `--summary` — per-PRD rollup (`PRD | Open | Total | Breakdown`) instead of
   one row per task; combine with `--open` to see only PRDs with open work.
 - `--status ready` — tasks available to claim right now.
-- `--status in_progress` — tasks currently under active claims.
+- `--status claimed` — tasks under active claims (`in_progress` only after `task-action start`).
 - `--feature F001` — all tasks scoped to a specific feature.
 - `--type feature|bugfix|refactor|modify` — tasks of a single type.
 
@@ -244,7 +244,7 @@ The second example blocks claiming even though `ready-tasks` is non-zero — the
 
 - **Claiming before the PRD is approved.** The claims manager enforces this gate — `anvil claim` errors until the PRD is `approved`. Run `anvil status` first and check the `PRD:` line before attempting any claim.
 - **Manually editing the state database.** Do not open the SQLite `state.db` directly to fix state. Every mutation should go through the CLI so the change is recorded in the event log. Manual edits produce state that cannot be replayed or audited.
-- **Assuming stale claims block the queue.** Stale leases are detected and cleared automatically on the next CLI or MCP operation — no manual intervention is needed. Wait one cycle (run any `anvil` command) and the task returns to `ready`.
+- **Assuming stale claims block the queue.** Stale leases are detected and cleared automatically on the next queue or coordination call (`anvil next`, `claim`, `renew`, `submit`; read-only listings such as `anvil list` do not reap) — no manual intervention is needed.
 - **Confusing `conflicts` (file overlap) with `blockers` (dependency blockers).** `status` reports both separately. `blockers` are tasks stuck in `blocked` status due to unmet task dependencies. `conflicts` are active claims that overlap on files. Address them differently.
 - **Running `sync --fix --yes` without reading the report first.** Run `sync` (without `--fix`) first to read the orphan report, then decide whether auto-remediation is appropriate.
 

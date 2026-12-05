@@ -1253,8 +1253,9 @@ completion uses `bundle_not_ready`, and `bundle claim` can also return `actor_mi
 
 ### `anvil bundle create` { #bundle-create }
 
-`anvil bundle create B001 T001 T002 --prd release --coordinator lead` creates a planned
-bundle with ordered member tasks. Policy flags are `--max-tasks` (12),
+`anvil bundle create B001 release:T001 release:T002 --prd release --coordinator lead`
+creates a planned bundle with ordered member tasks. Member ids in a named PRD
+must be qualified (`<prd>:T001`); `--prd` does not qualify a bare id. Policy flags are `--max-tasks` (12),
 `--max-serial-stages` (6), `--max-reviews` (3), `--max-rereviews` (1), and repeatable
 `--required-angle`.
 
@@ -1657,10 +1658,13 @@ anvil sync --fix --yes    # scan + auto-apply
 
 **Synopsis:** Sync tasks against GitHub Issues. Convenience alias for
 `anvil sync provider github_issues`. Default (neither `--push` nor
-`--pull`) runs both directions. Conflict resolution honours each
-SyncMapping's `conflict_resolution_strategy`
-(`local_wins`, `remote_wins`, `prompt`, `manual_merge`); `--fix` forces
-`remote_wins` on every conflict for this run.
+`--pull`) runs both directions. Every mapping resolves conflicts through
+`prompt` today: the strategy is set to `prompt` on first push and nothing
+changes it afterwards, so `local_wins` and `manual_merge` cannot be
+selected. `--fix` forces the `remote_wins` decision on every conflict for
+this run; it records the decision only and does not apply the remote
+content to the local task (see
+[Conflict resolution strategies](github-sync.md#conflict-resolution-strategies)).
 
 **Flags:**
 
@@ -1668,8 +1672,10 @@ SyncMapping's `conflict_resolution_strategy`
 - `--pull` *(flag)* — pull remote issues to local only (skip push).
 - `--watch` *(flag)* — long-running poll loop; Ctrl-C to exit. Each iteration
   is isolated (per-task failures do not kill the daemon).
-- `--fix` *(flag)* — reconcile remote state into local on conflicts (forces a
-  pull for tasks whose `SyncMapping` is in `conflict` state).
+- `--fix` *(flag)* — force the `remote_wins` decision on every conflict
+  detected in this pull. Records the decision only: remote content is not
+  applied to the local task, and mappings already in the `conflict` state
+  are not selected.
 - `--task TEXT` *(optional)* — scope sync to a single task id (e.g. `T001`).
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
   multi-PRD project.
@@ -1687,9 +1693,8 @@ SyncMapping's `conflict_resolution_strategy`
 - `0` — sync iteration completed successfully.
 - `1` — provider cannot be instantiated (e.g. missing `GITHUB_REPOSITORY` or
   `GITHUB_TOKEN`); audit emission catastrophic failure.
-- `2` — one or more tasks parked awaiting `manual_merge` resolution. Inspect
-  files under `.anvil/.sync-conflicts/<TASK_ID>.md`, resolve, delete,
-  re-run sync.
+- `2` — one or more tasks parked awaiting `manual_merge` resolution. Not
+  reachable today, because no mapping can be set to `manual_merge`.
 
 **Example:**
 
@@ -1720,8 +1725,9 @@ trackers, etc.) can be invoked without a dedicated alias.
 - `--push` *(flag)* — push local tasks only (skip pull).
 - `--pull` *(flag)* — pull remote tasks only (skip push).
 - `--watch` *(flag)* — long-running poll loop; Ctrl-C to exit.
-- `--fix` *(flag)* — reconcile remote → local on conflicts (forces a pull on
-  conflict).
+- `--fix` *(flag)* — force the `remote_wins` decision on every conflict
+  detected in this pull (decision recorded only; remote content is not
+  applied).
 - `--task TEXT` *(optional)* — scope sync to a single task id.
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
   multi-PRD project.
@@ -1736,7 +1742,8 @@ trackers, etc.) can be invoked without a dedicated alias.
 - `0` — sync iteration completed.
 - `1` — unknown `PROVIDER_ID`, provider instantiation failed, or audit
   emission catastrophic failure.
-- `2` — one or more tasks parked awaiting `manual_merge` resolution.
+- `2` — one or more tasks parked awaiting `manual_merge` resolution (not
+  reachable today).
 
 **Example:**
 
@@ -1949,8 +1956,9 @@ flag list; full prose treatment may follow in a later pass.
   tooling uses the node-level `cli.contracts` inventory to validate shipped
   skill invocations against an independently installed wheel.
 - `anvil install <harness>` — Deliver anvil's MCP config and instructions to
-  a target harness (codex/openclaw drive their own CLI; pi installs the
-  anvil-pi package via `pi install -l`; others get a merged MCP block)
+  a target harness (codex/openclaw drive their own CLI; antigravity runs
+  `agy plugin install`; pi installs the anvil-pi package via
+  `pi install -l`; others get a merged MCP block)
   (`--write`, `--rollback`, `--uv-run`, `--root`, `--automations`,
   `--cron-recipes`, `--finish-gate`, `--json`); dry-run by default. For pi, set
   `ANVIL_PI_PACKAGE` to a pinned `npm:`/`git:` spec when no anvil checkout is
