@@ -949,6 +949,41 @@ def test_rollback_strips_block_from_adopted_instruction_file(
     assert "Keep this line too." in text  # user prose below survives
 
 
+def test_rollback_strips_block_from_an_instruction_file_that_is_no_longer_utf8(
+    sandbox: dict[str, Path],
+) -> None:
+    """After the install the user saves the file in another encoding. Rollback
+    ended in a UnicodeDecodeError traceback; it takes the block out and hands
+    the other bytes back as they were."""
+    instr = sandbox["project"] / "AGENTS.md"
+    runner.invoke(app, ["install", "codex", "--write"], catch_exceptions=False)
+    block = instr.read_bytes()
+    instr.write_bytes(b"caf\xe9 rules\n\n" + block + b"\nKeep \xff this.\n")
+
+    result = runner.invoke(app, ["install", "codex", "--rollback"], catch_exceptions=False)
+    assert result.exit_code == 0, result.stdout + result.stderr
+    left = instr.read_bytes()
+    assert b"BEGIN ANVIL" not in left
+    assert left.startswith(b"caf\xe9 rules\n") and left.endswith(b"Keep \xff this.\n")
+
+
+def test_rollback_does_not_rewrite_an_instruction_file_without_the_block(
+    sandbox: dict[str, Path],
+) -> None:
+    """Nothing of anvil's is found in the file (here it was replaced by UTF-16
+    text). It is left byte for byte and reported as skipped, with the reason."""
+    instr = sandbox["project"] / "AGENTS.md"
+    runner.invoke(app, ["install", "codex", "--write"], catch_exceptions=False)
+    mine = "my rules\r\nmore\r\n".encode("utf-16")
+    instr.write_bytes(mine)
+
+    result = runner.invoke(app, ["install", "codex", "--rollback"], catch_exceptions=False)
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert instr.read_bytes() == mine
+    message = " ".join(result.stderr.split())
+    assert f"# skipped: {instr}" in message and "block was not found" in message
+
+
 def test_dangling_symlink_dest_is_refused(sandbox: dict[str, Path]) -> None:
     """A BROKEN symlinked instruction dest is refused — writing through it would
     create an un-rollback-able footprint (#4). (A valid symlink is allowed.)"""
@@ -1307,8 +1342,9 @@ def test_rollback_sees_a_changed_value_that_python_calls_equal(
     assert json.loads(cfg.read_text())["flag"] is True
 
 
+@pytest.mark.parametrize("as_json", [False, True])
 def test_rollback_keeps_the_backup_when_the_rewrite_fails(
-    sandbox: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+    sandbox: dict[str, Path], monkeypatch: pytest.MonkeyPatch, as_json: bool
 ) -> None:
     """The backup is removed only after the file has been rewritten, so a full
     disk cannot leave the user with neither."""
@@ -1325,11 +1361,19 @@ def test_rollback_keeps_the_backup_when_the_rewrite_fails(
         return real(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "write_text", full)
-    result = runner.invoke(app, ["install", "cursor", "--rollback"])
+    result = runner.invoke(
+        app, ["install", "cursor", "--rollback", *(["--json"] if as_json else [])]
+    )
     # One line, where the bare error was a traceback.
     assert result.exit_code == 1, result.stdout + result.stderr
-    message = " ".join(result.stderr.split())
-    assert "Error: could not undo" in message and "run the rollback again" in message
+    if as_json:
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "write_failed"
+        message = error["message"]
+    else:
+        message = " ".join(result.stderr.split())
+        assert message.startswith("Error: ")
+    assert "could not undo" in message and "run the rollback again" in message
     assert Path(f"{cfg}.anvil-bak").read_text() == original
 
     # Running it again must not take the emptied file for the user's edit.

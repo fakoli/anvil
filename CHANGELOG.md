@@ -118,6 +118,13 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil install <harness> --rollback` ended in a `UnicodeDecodeError`
+  traceback when the instruction file (`AGENTS.md`, for example) was no longer
+  UTF-8 text, as after saving it in another encoding. Rollback now takes its
+  block out of such a file as it does for a UTF-8 one; bytes that are not
+  UTF-8 are written back as they were. When the block is not found in an
+  instruction file, the file is no longer rewritten: it is reported as
+  `skipped`, with a note. It was rewritten and reported as `stripped`.
 - `anvil install <harness> --write` no longer rewrites a JSON config in which
   a key appears twice. The reader keeps the last value only, so the merge
   wrote the file back without the others (a second `mcpServers` table, for

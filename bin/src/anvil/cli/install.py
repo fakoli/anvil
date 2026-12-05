@@ -1173,16 +1173,27 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             # Surgically remove ONLY our block — preserves the user's content,
             # whether they wrote it before OR after our install. Never blanket-
             # delete a file the user may have adopted.
-            remaining = _strip_instruction(path.read_text(encoding="utf-8"))
+            # surrogateescape: bytes that are not UTF-8 (the file was saved in
+            # another encoding after the install) go back out as they came in.
+            text = path.read_text(encoding="utf-8", errors="surrogateescape")
+            remaining = _strip_instruction(text)
+            note = None
             if remaining is None:
                 _remove(path)
                 action = "deleted"
+            elif remaining == text:
+                # Not rewritten: reading folds line endings, so writing the
+                # text back would change a file there is nothing to take out of.
+                action = "skipped"
+                note = "anvil's block was not found in it; the file is left as it is."
             else:
-                path.write_text(remaining, encoding="utf-8")
+                path.write_text(remaining, encoding="utf-8", errors="surrogateescape")
                 action = "stripped"
             if bak is not None:
                 _remove(bak)
-            results.append({"path": path_str, "action": action})
+            results.append(
+                {"path": path_str, "action": action, **({"note": note} if note else {})}
+            )
         elif rec.get("created"):
             existed = path.exists() or path.is_symlink()
             _remove(path)
