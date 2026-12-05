@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import typer
 
@@ -32,6 +32,7 @@ from anvil.cli._helpers import (
     _open_backend,
     _reap_stale_claims,
     _require_state_dir,
+    _resolve_base_dir,
     _resolve_project_dir,
     _resolve_state_dir,
     canonical_prd_id,
@@ -355,6 +356,186 @@ def _echo_merge_check_block(block: dict[str, object] | None) -> None:
             f"Merge check: local base '{block['base_ref']}' used "
             f"({block['base_reason']})."
         )
+
+
+def _observed_files_block(
+    task_id: str,
+    backend: Backend,
+    cwd: Path | None,
+    merge_block: dict[str, Any] | None = None,
+) -> dict[str, object]:
+    """Files the task's branch committed since its base, compared with the
+    claim's ``expected_files`` and the evidence's ``files_changed`` (#299).
+
+    Report-only and advisory: nothing is stored, and whatever goes wrong the
+    result is ``{"skipped": reason}``, never an exception in `submit` or
+    `apply`. Uncommitted work is not observed.
+
+    The scope, the reported list and the branch come from the task's latest
+    evidence and the claim it was submitted under; a claim with no recorded
+    branch falls back to the merge check's lookup. *merge_block* is the report
+    ``_merge_check_block`` built, whose base is reused. Without one (`submit`;
+    `apply` with ``merge_check: off`` or ``--reject``), or when it found no
+    branch, the base is resolved here from the refs as they stand: no fetch.
+
+    That base is one of three candidates, with the local default branch and
+    the commit the task's first claim on this branch started from:
+    ``nearest_base`` keeps the one the branch is the fewest commits ahead of,
+    so a base that lags behind where the branch really started does not pass
+    its commits off as the task's. The first claim, not the evidence's: a
+    later claim attached to the same branch starts at commits the task
+    already made there.
+
+    git names files from the top of the checkout, a claim and a report from
+    the project. The project is the directory that holds its state when that
+    is where git runs (in-repository state, ``ANVIL_ROOT``), and the checkout
+    itself otherwise (home workspace), so the names are translated before
+    they are compared.
+    """
+    try:
+        from anvil.claims.conflicts import compare_observed_files
+        from anvil.cli.merge_check import _branch_for_task
+        from anvil.git_ops.freshness import (
+            _local_default_branch,
+            changed_files,
+            nearest_base,
+            repository_top,
+            resolve_base,
+        )
+
+        evidence = backend.get_latest_evidence(task_id)
+        claim = backend.get_claim(evidence.claim_id) if evidence is not None else None
+        if claim is not None and (
+            claim.bundle_claim_id is not None or claim.root_set is not None
+        ):
+            # One branch for a whole bundle, several repositories for a root
+            # set: neither diff says what this one task changed.
+            return {"skipped": "the claim belongs to a bundle or a root set"}
+        project_root = _resolve_project_dir(cwd)
+        branch = (claim.branch if claim is not None else None) or _branch_for_task(
+            backend, task_id, project_root
+        )
+        if branch is None:
+            return {"skipped": "no branch recorded for this task"}
+        if merge_block is None or "skipped" in merge_block:
+            base = resolve_base(project_root, fetch=False)
+            base_ref, base_reason = base.ref, base.reason
+        else:
+            base_ref, base_reason = merge_block["base_ref"], merge_block["base_reason"]
+        first = min(
+            (c for c in backend.task_action_context(task_id)[0] if c.branch == branch),
+            key=lambda c: c.generation,
+            default=None,
+        )
+        started = first.git_metadata if first is not None else None
+        base_ref = (
+            nearest_base(
+                branch,
+                [
+                    base_ref,
+                    _local_default_branch(project_root),
+                    started.claim_start_sha if started is not None else None,
+                ],
+                cwd=project_root,
+            )
+            or base_ref
+        )
+        if base_ref is None:
+            return {"skipped": f"no base ref ({base_reason})"}
+        files, why = changed_files(base_ref, branch, cwd=project_root)
+        if files is None:
+            return {"skipped": why}
+        if not files:
+            # Not "every reported file is unchanged": the work may simply be
+            # uncommitted.
+            return {
+                "skipped": f"'{branch}' has no committed change that {base_ref} lacks "
+                "(not committed, or already merged?)"
+            }
+        top = repository_top(project_root) or project_root
+        project = project_root if _resolve_base_dir(cwd) == project_root else top
+        prefix = project.relative_to(top).as_posix()
+        # A full path reported from the checkout the claim was made in (its own
+        # worktree, or one added by hand) names the same file when the evidence
+        # is read from another checkout of the project. The deepest checkout is
+        # tried first: a worktree can sit inside another checkout.
+        tops = [top]
+        if claim is not None:
+            made_in = claim.git_metadata.target_path if claim.git_metadata is not None else None
+            tops += [Path(p).resolve() for p in (claim.worktree_path, made_in) if p]
+            tops.sort(key=lambda checkout: len(checkout.parts), reverse=True)
+        return {
+            "branch": branch,
+            "base_ref": base_ref,
+            **compare_observed_files(
+                [_from_top(name, prefix) for name in files],
+                claim.expected_files if claim is not None else [],
+                [
+                    _project_relative(path, tops, prefix)
+                    for path in (evidence.files_changed if evidence is not None else [])
+                ],
+            ),
+        }
+    except Exception as exc:  # noqa: BLE001 — advisory: never break submit/apply
+        return {"skipped": f"files not observed ({type(exc).__name__}: {exc})"}
+
+
+def _from_top(name: str, prefix: str) -> str:
+    """*name*, relative to the top of a checkout, as a path relative to the
+    project directory *prefix* names there ("." for the top itself). A file
+    outside that directory starts with ``../``."""
+    import posixpath
+
+    # Anchored at "/" so that the result owes nothing to the shell's directory.
+    return posixpath.relpath(f"/{name}", f"/{prefix}")
+
+
+def _project_relative(path: str, tops: list[Path], prefix: str) -> str:
+    """An absolute *path* inside one of the checkouts at *tops* as
+    ``_from_top`` names it. Any other path as it was written."""
+    import os
+
+    if os.path.isabs(path):
+        for spelling in (path, os.path.realpath(path)):
+            for top in tops:
+                try:
+                    return _from_top(Path(spelling).relative_to(top).as_posix(), prefix)
+                except ValueError:
+                    continue
+    return path
+
+
+def _echo_observed_files_block(block: dict[str, Any]) -> None:
+    """Human-mode rendering of the observed-files block. Quiet when it was
+    skipped or found nothing to report; JSON carries the block either way."""
+    from anvil.cli.merge_check import _MAX_FILES_SHOWN, _inert
+
+    findings = [
+        (label, block[key], block[f"{key}_count"])
+        for key, label in (
+            ("outside_scope", "Outside the claim's expected files"),
+            ("reported_not_changed", "Reported but not changed"),
+            ("changed_not_reported", "Changed but not reported"),
+        )
+        if block.get(f"{key}_count")
+    ]
+    if not findings:
+        return
+    base = str(block["base_ref"])
+    if len(base) in (40, 64) and not base.strip("0123456789abcdef"):
+        base = base[:12]  # a commit id, not a ref name
+    typer.echo(
+        f"Observed files (advisory): {block['files_count']} file(s) committed on "
+        f"'{_inert(block['branch'])}' since {_inert(base)}."
+    )
+    for label, paths, count in findings:
+        if not paths:  # nothing was reported: said once, not once per file
+            typer.echo("  None of them were reported.")
+            continue
+        shown = [_inert(path) for path in paths[:_MAX_FILES_SHOWN]]
+        if count > len(shown):
+            shown.append(f"+{count - len(shown)} more")
+        typer.echo(f"  {label} ({count}): {', '.join(shown)}")
 
 
 def _claim_verdict_block(
@@ -834,7 +1015,11 @@ def submit(
     {"evidence_id": "...", "claim_id": "...", "submitted_by": "...",
     "commands_run": [...], "files_changed": [...], "task": {...},
     "evidence_gate": {"passed": bool, "missing": [...]},
-    "next_ready": {"id", "title", "priority"} | null}}``. ``next_ready``
+    "observed_files": {...},
+    "next_ready": {"id", "title", "priority"} | null}}``. ``observed_files``
+    (#299) is advisory: the files the claim branch committed since its base,
+    with those outside the claim's ``expected_files`` and each way the list
+    disagrees with ``--files-changed``, or ``{"skipped": reason}``. ``next_ready``
     (T014) names the next claimable task — dependency-, claim-, conflict-group-
     and file-overlap-aware — so the agent can chain straight into the next
     piece of work, or null when none is available. A missing active claim
@@ -1126,6 +1311,11 @@ def submit(
         # Fetch the fresh task state and evidence for gates summary.
         fresh_task = backend.get_task(task_id)
 
+        # #299 — what the claim branch really committed, against the claim's
+        # scope and the list just reported (both read back from the evidence
+        # recorded above). Advisory; submit never fetches.
+        observed_files = _observed_files_block(task_id, backend, cwd)
+
         # T014: compute the next claimable task while the backend is still open
         # (the JSON envelope is emitted after the finally-block closes it). The
         # suggestion is dep/claim/conflict-group/file-overlap aware, and the
@@ -1202,6 +1392,7 @@ def submit(
                 ),
                 "missing_claim_bound_proofs": claim_bound_missing,
                 "missing_legacy_evidence": legacy_missing,
+                "observed_files": observed_files,  # #299 — advisory
                 "next_ready": next_ready,
                 "actor_identity": actor_identity_data(resolved_actor),
             },
@@ -1255,6 +1446,7 @@ def submit(
                     "typed proofs."
                 )
     _echo_claim_verdict(submit_verdict)
+    _echo_observed_files_block(observed_files)
     if proof_mismatch_warning is not None:
         typer.echo(f"Warning: {proof_mismatch_warning}", err=True)
     for line in actor_notice_lines(resolved_actor):
@@ -1347,8 +1539,12 @@ def apply(
     With ``--json`` emits ``{"ok": true, "command": "apply", "data": {...}}``.
     Both modes return the SAME ``data`` key set so a consumer can read the
     outcome uniformly: ``{task_id, status, decision, reviewer, reason,
-    has_evidence, evidence_gate, task, next_ready, merge_check, claim_verdict,
-    intent_warnings, proof_path, rejection, rejection_metrics}``.
+    has_evidence, evidence_gate, task, next_ready, merge_check, observed_files,
+    claim_verdict, intent_warnings, proof_path, rejection, rejection_metrics}``.
+    ``observed_files`` (#299) is advisory and never gates: the files the task's
+    branch committed since its base, with those outside the claim's
+    ``expected_files`` and each way the list disagrees with the evidence's
+    ``files_changed``, or ``{"skipped": reason}``.
     ``rejection`` contains immutable engine-derived rejection provenance and
     ``rejection_metrics`` contains the exact post-decision governor projection
     (both null outside a rejection). ``next_ready`` (T014)
@@ -1558,6 +1754,9 @@ def apply(
             if not reject
             else ("off", None)
         )
+        # #299 — what the branch really committed, shown wherever the merge
+        # check is. Advisory on every path: it never gates a decision.
+        observed_files = _observed_files_block(task_id, backend, cwd, merge_block)
 
         # evidence-contracts:T005 — per-claim contract verdict, computed once
         # for review-only AND --approve; --reject is never affected.
@@ -1625,6 +1824,7 @@ def apply(
                         ),
                         "task": dump_model(task),
                         "merge_check": merge_block,  # T007 — same block as --approve
+                        "observed_files": observed_files,  # #299 — advisory
                         "claim_verdict": _verdict_json(contract_verdict),
                         "intent_warnings": intent_warnings,  # T008
                         # No decision in review-only mode, so no proof is emitted;
@@ -1654,6 +1854,7 @@ def apply(
                 typer.echo(f"Task '{task_id}' awaiting review (status: needs_review).")
                 typer.echo("No evidence found — run `anvil submit` first.")
             _echo_merge_check_block(merge_block)
+            _echo_observed_files_block(observed_files)
             _echo_claim_verdict(contract_verdict)
             _echo_intent_warnings(intent_warnings)
             typer.echo("")
@@ -1818,7 +2019,10 @@ def apply(
                         f"{merge_block['base_ref']}. Task remains in "
                         "needs_review.",
                         code="base_stale",
-                        extra={"merge_check": merge_block},
+                        extra={
+                            "merge_check": merge_block,
+                            "observed_files": observed_files,
+                        },
                     )
                 typer.echo(
                     f"Error: merge check REFUSED approval of task '{task_id}': "
@@ -1827,6 +2031,7 @@ def apply(
                     err=True,
                 )
                 _echo_merge_check_block(merge_block)
+                _echo_observed_files_block(observed_files)
                 typer.echo(
                     "Rebase/merge the base and re-verify, or set "
                     "merge_check: advisory in config.yaml.",
@@ -1995,6 +2200,7 @@ def apply(
                 "next_ready": apply_next_ready,
                 "proof_path": str(proof_path) if proof_path is not None else None,
                 "merge_check": merge_block,  # T007 — null when mode off/probe failed
+                "observed_files": observed_files,  # #299 — advisory, never null
                 "claim_verdict": _verdict_json(contract_verdict),  # T005
                 "intent_warnings": intent_warnings,  # T008
                 "rejection": (
@@ -2009,6 +2215,7 @@ def apply(
 
     if approve:
         _echo_merge_check_block(merge_block)
+        _echo_observed_files_block(observed_files)
         _echo_claim_verdict(contract_verdict)
         _echo_intent_warnings(intent_warnings)
         typer.echo(f"Task '{task_id}' approved by '{resolved_reviewer}' → done.")

@@ -399,6 +399,11 @@ def test_bundle_review_finalize_checkpoint_and_reconcile_json(tmp_path) -> None:
             ],
         )
         assert submitted.exit_code == 0, submitted.output
+        # #299: a bundle's members share one branch, so its diff is not one
+        # task's work and nothing is said about scope or the report.
+        assert json.loads(submitted.output)["data"]["observed_files"] == {
+            "skipped": "the claim belongs to a bundle or a root set"
+        }
     completed = _invoke(
         tmp_path,
         ["bundle", "complete", "B001", "--actor", "coordinator", "--json"],

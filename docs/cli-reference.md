@@ -1469,6 +1469,104 @@ requirements are listed in `missing_claim_bound_proofs`; descriptive legacy
 gaps remain separate in `missing_legacy_evidence` while the historical
 `evidence_gate` envelope is preserved.
 
+**Observed files.** `submit` also reads from git what the claim branch really
+changed: the files committed on the task's branch since its merge base with
+the base it started from. Three bases are tried: `origin/<default>` as last
+fetched (the local default branch when there is no origin), the local default
+branch, and the commit recorded as the start of the task's first claim on
+that branch. The one the branch is the fewest commits ahead of is used, and
+the first of them wins a tie, so commits that are on the local default branch
+but not pushed yet, or on the branch the claim was started on, are not taken
+for the task's. A branch is never measured from itself: a claim made on the
+default branch is measured from the nearer of `origin/<default>` and that
+start commit, or from the start commit alone when there is no origin. `submit`
+compares the list of files with what was declared and with what was reported,
+and names three things:
+
+- **Outside the claim's expected files** — a changed file that the claim's
+  `expected_files` does not list. Reported only when the claim declares a
+  scope: an empty `expected_files` means the scope is unknown, not that
+  nothing is allowed.
+- **Reported but not changed** — a path given to `--files-changed` that the
+  branch did not change.
+- **Changed but not reported** — a file the branch changed that
+  `--files-changed` does not list. When nothing was reported at all, the
+  report says so once instead of listing every file.
+
+Paths are compared the way the claim overlap check compares them: relative
+spelling, separators and case are normalized. Files are named from the
+project directory, as the PRD and `--files-changed` name them. With the
+default home-workspace state the project is the whole checkout, wherever in
+it the command is run, and the names are the ones git gives. When the project
+and its state are in a subdirectory of a larger repository, git's names are
+translated to that directory: `files` and the three lists are then relative
+to the project, and a file elsewhere in the repository starts with `../`. A
+reported absolute path inside the checkout is read as the file it points at,
+and so is one inside the checkout the claim was made in (its own worktree, or
+one added by hand), whichever checkout the report is read from.
+An `expected_files` entry is one file path; a directory or a pattern covers
+nothing but itself. A renamed file is listed under its old and its new path.
+
+The report is advisory. It never changes the exit code or refuses the
+submission, and it stores nothing: it is read from git each time and is not
+written to the evidence or the event log. Only committed changes count, so
+work that is still uncommitted is not observed. `submit` does not fetch; the
+base is read from the refs as they stand.
+
+Text output is unchanged when there is nothing to say. Otherwise it adds a
+short block with at most ten paths per list, then `+N more`. With `--json`
+the block is always present as `data.observed_files`:
+
+```json
+{
+  "branch": "agent/t001-login",
+  "base_ref": "origin/main",
+  "files": ["src/auth/login.py", "src/auth/session.py"],
+  "files_count": 2,
+  "outside_scope": ["src/auth/session.py"],
+  "outside_scope_count": 1,
+  "reported_not_changed": [],
+  "reported_not_changed_count": 0,
+  "changed_not_reported": ["src/auth/session.py"],
+  "changed_not_reported_count": 1
+}
+```
+
+`base_ref` names the base that was used: a ref name, or the full commit id
+when a claim's start commit was the nearest. Text shows a commit id by its
+first 12 characters. Each list holds at most 200 paths, and the `_count`
+beside it is the real total. When nothing was reported,
+`changed_not_reported` stays empty and its count equals `files_count`. When
+the comparison cannot be made, the block is
+`{"skipped": "<reason>"}` instead and text mode prints nothing. That happens
+when no branch is recorded for the task, git is missing, the directory is not
+a repository, no base resolves, git cannot diff the branch, the branch has no
+committed change that the base lacks (nothing is committed yet, or the branch
+is already merged), or the claim belongs to a bundle or a root set (one shared
+branch, or several repositories, is not one task's work).
+
+Four limits follow from reading the branch as a whole, from the nearest base
+that can be found:
+
+- **Stacked branches.** A claim made on a branch cut from another unmerged
+  branch lists only its own files for as long as the stack is left as it was.
+  Once the whole stack is rebased onto a newer default branch, the default
+  branch is the nearest base and the parent branch's files are listed too.
+  When the parent gains a commit and the claim branch is rebased onto it, the
+  recorded start commit is still the nearest base, and only the files of that
+  new commit are listed beside the task's own. A branch claimed from the
+  default branch and later rebased onto an unmerged branch lists that
+  branch's files.
+- **Commits made before the first claim.** When a task's first claim is
+  attached to a branch that already holds commits for the task, those commits
+  are not listed: they cannot be told from the work of a parent branch.
+- **A claim on the default branch.** A task claimed on the default branch
+  itself has no branch of its own, so every commit made there since its first
+  claim is listed, whichever task made it.
+- **A committed event log.** In a project that commits its event log
+  (`events_storage: git`), the log is a committed file and is listed like any
+  other.
+
 **Example:**
 
 ```bash
@@ -1586,6 +1684,26 @@ refusal).
 > (there is no reliable git signal for "already squash-merged"). Run
 > `apply --approve` before merging the PR, or expect the advisory note; do
 > not enable `merge_check: strict` in a merge-first workflow.
+
+**Observed files.** `apply` repeats the observed-files report described under
+[`anvil submit`](#submit), so the reviewer sees it without running anything
+else. The comparison is made again from git at review time. The reported list
+is the `files_changed` stored on the task's latest evidence, and the scope is
+the `expected_files` of the claim that evidence was submitted under. The
+branch is the one recorded on that claim. The base is chosen as in `submit`,
+with the base the merge check just resolved in place of `origin/<default>` as
+last fetched; with `merge_check: "off"`, and on `--reject`, the refs are read
+as they stand and nothing is fetched.
+
+The JSON envelope carries the block under `data.observed_files` in
+review-only mode and with `--approve` or `--reject`, and under
+`error.observed_files` on a strict merge refusal. Text mode prints it after
+the merge-check line in review-only mode, on `--approve` and on a strict
+merge refusal, and only when there is drift or a mismatch. It is advisory on
+every path: it never refuses an approval and never changes the exit code, and
+it covers committed changes only. Once the branch has been merged into the
+base by a merge commit or a fast-forward, it holds nothing the base lacks and
+the block is skipped. That is one more reason to run `apply` before merging.
 
 **Evidence-contract gate (auto-strict).** A task that declares an evidence
 contract — named `claims` and/or `Artifact assertions` in its PRD block (see

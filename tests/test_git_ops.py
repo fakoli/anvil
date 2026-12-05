@@ -31,7 +31,9 @@ from anvil.git_ops.freshness import (
     changed_files,
     check_freshness,
     differing_files,
+    nearest_base,
     probe_conflicts,
+    repository_top,
     resolve_base,
 )
 from anvil.git_ops.worktree import (
@@ -2186,6 +2188,61 @@ class TestResolveBase:
         assert base.remote_checked is False
         assert "fetch failed" in (base.reason or "")
 
+    def test_no_fetch_reads_origin_as_the_local_refs_stand(
+        self, git_repo: Path, tmp_path: Path
+    ) -> None:
+        """``fetch=False`` resolves the same base from what is already known
+        and leaves the remote-tracking ref alone; the default moves it."""
+        default = _default_branch(git_repo)
+        known = _git(git_repo, "rev-parse", "HEAD")
+        origin = tmp_path / "origin.git"
+        _git(git_repo, "clone", "--bare", str(git_repo), str(origin))
+        _git(git_repo, "remote", "add", "origin", str(origin))
+        newer = _commit_file(git_repo, "later.txt", "later\n", "later")
+        _git(git_repo, "push", "origin", default)
+        # The remote has moved on; this clone last saw the older commit.
+        _git(git_repo, "update-ref", f"refs/remotes/origin/{default}", known)
+
+        base = resolve_base(git_repo, fetch=False)
+        assert base == BaseRef(
+            ref=f"origin/{default}", remote_checked=False, reason="origin not fetched"
+        )
+        assert _git(git_repo, "rev-parse", f"origin/{default}") == known
+
+        assert resolve_base(git_repo) == BaseRef(
+            ref=f"origin/{default}", remote_checked=True, reason=None
+        )
+        assert _git(git_repo, "rev-parse", f"origin/{default}") == newer
+
+    def test_no_fetch_with_no_origin_ref_uses_the_local_default(
+        self, git_repo: Path
+    ) -> None:
+        """An origin never fetched, reachable or not, names no base: the local
+        default is used, and the reason does not claim a fetch was tried."""
+        _git(git_repo, "remote", "add", "origin", str(git_repo / "nope.git"))
+        base = resolve_base(git_repo, fetch=False)
+        assert base.ref == _default_branch(git_repo)
+        assert base.remote_checked is False
+        assert base.reason == "origin not fetched and its default branch was unrecognizable"
+
+    def test_no_fetch_on_a_clone_does_not_claim_the_remote_was_checked(
+        self, git_repo: Path, tmp_path: Path
+    ) -> None:
+        """A clone has ``origin/HEAD``, the first place the default is read."""
+        default = _default_branch(git_repo)
+        clone = tmp_path / "clone"
+        _git(git_repo, "clone", str(git_repo), str(clone))
+        assert _git(clone, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") == (
+            f"origin/{default}"
+        )
+
+        assert resolve_base(clone, fetch=False) == BaseRef(
+            ref=f"origin/{default}", remote_checked=False, reason="origin not fetched"
+        )
+        assert resolve_base(clone) == BaseRef(
+            ref=f"origin/{default}", remote_checked=True, reason=None
+        )
+
 
 @pytest.mark.slow
 class TestCheckFreshness:
@@ -2655,3 +2712,86 @@ class TestChangedFiles:
         assert _git(git_repo, "status", "--porcelain") == (
             "M README.md\n?? untracked.txt"
         )
+
+
+@pytest.mark.slow
+class TestNearestBase:
+    def test_fewest_commits_ahead_wins_and_a_tie_goes_to_the_earlier(
+        self, git_repo: Path
+    ) -> None:
+        """A base the branch is further ahead of lags behind where the branch
+        started. The winner comes back as it was named."""
+        default = _default_branch(git_repo)
+        _git(git_repo, "branch", "lagging")
+        start = _commit_file(git_repo, "base.txt", "base\n", "base moves on")
+        _git(git_repo, "checkout", "-b", "one")
+        _commit_file(git_repo, "one.txt", "one\n", "one adds")
+
+        # lagging: two commits ahead; the default branch and its tip: one.
+        assert nearest_base("one", ["lagging", default, start], cwd=git_repo) == default
+        assert nearest_base("one", ["lagging", start, default], cwd=git_repo) == start
+        assert nearest_base("one", [default, "lagging"], cwd=git_repo) == default
+        assert nearest_base("one", ["lagging"], cwd=git_repo) == "lagging"
+
+    def test_the_branch_is_no_base_for_itself(self, git_repo: Path) -> None:
+        """Nothing is nearer to a branch than the branch, and measured from
+        itself it changed nothing."""
+        default = _default_branch(git_repo)
+        _git(git_repo, "branch", "lagging")
+        _commit_file(git_repo, "base.txt", "base\n", "the default branch moves on")
+
+        assert nearest_base(default, [default, "lagging"], cwd=git_repo) == "lagging"
+        assert nearest_base(default, [default], cwd=git_repo) is None
+
+    def test_a_candidate_that_cannot_be_counted_is_dropped(
+        self, git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        default = _default_branch(git_repo)
+        _git(git_repo, "branch", "one")
+        counted: list[str] = []
+        real_run_git = freshness_mod._run_git
+
+        def spy(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str] | None:
+            counted.append(args[-1])
+            return real_run_git(args, cwd)
+
+        monkeypatch.setattr(freshness_mod, "_run_git", spy)
+        assert nearest_base(
+            "one", [None, "", "gone", "0" * 40, default, default], cwd=git_repo
+        ) == default
+        # Nothing is asked about no candidate, or twice about the same one.
+        assert counted == ["gone..one", f"{'0' * 40}..one", f"{default}..one"]
+
+        assert nearest_base("one", [None, "gone"], cwd=git_repo) is None
+        assert nearest_base("one", [], cwd=git_repo) is None
+        assert nearest_base("gone", [default], cwd=git_repo) is None
+        assert nearest_base("a\0b", [default], cwd=git_repo) is None
+        assert nearest_base("one", [default], cwd=tmp_path / "missing") is None
+        monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+        assert nearest_base("one", [default], cwd=git_repo) is None
+
+
+@pytest.mark.slow
+class TestRepositoryTop:
+    def test_top_of_the_checkout_from_anywhere_in_it(
+        self, git_repo: Path, tmp_path: Path
+    ) -> None:
+        """A linked worktree is a checkout of its own, with its own top."""
+        (git_repo / "sub" / "deep").mkdir(parents=True)
+        linked = tmp_path / "linked"
+        _git(git_repo, "worktree", "add", "-b", "one", str(linked))
+        (linked / "sub").mkdir()
+
+        assert repository_top(git_repo) == git_repo.resolve()
+        assert repository_top(git_repo / "sub" / "deep") == git_repo.resolve()
+        assert repository_top(linked / "sub") == linked.resolve()
+
+    def test_none_when_git_cannot_say(
+        self, git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        assert repository_top(outside) is None
+        assert repository_top(outside / "missing") is None
+        monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+        assert repository_top(git_repo) is None

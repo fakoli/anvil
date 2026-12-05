@@ -20,6 +20,7 @@ failed.
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,7 +37,9 @@ __all__ = [
     "check_freshness",
     "differing_files",
     "missing_ref_reason",
+    "nearest_base",
     "probe_conflicts",
+    "repository_top",
     "resolve_base",
 ]
 
@@ -115,7 +118,7 @@ def _local_default_branch(cwd: Path) -> str | None:
     return None
 
 
-def resolve_base(cwd: Path) -> BaseRef:
+def resolve_base(cwd: Path, *, fetch: bool = True) -> BaseRef:
     """Resolve the integration base for the repo at *cwd*.
 
     Preference order:
@@ -128,6 +131,10 @@ def resolve_base(cwd: Path) -> BaseRef:
        ``remote_checked=False`` and a reason — the offline/local-first path.
     3. ``BaseRef(None, False, reason)`` when nothing resolves (not a repo,
        git missing, or no recognizable default branch). Never raises.
+
+    ``fetch=False`` is the same order without the network: nothing is
+    fetched, the refs are read as they stand, and ``remote_checked`` is
+    False with a reason.
     """
     if not cwd.is_dir():
         return BaseRef(
@@ -151,12 +158,12 @@ def resolve_base(cwd: Path) -> BaseRef:
             ref=local, remote_checked=False, reason="no remote named 'origin'"
         )
 
-    fetch = _run_git(["fetch", "origin", "--quiet"], cwd)
-    if fetch is None or fetch.returncode != 0:
+    fetched = _run_git(["fetch", "origin", "--quiet"], cwd) if fetch else None
+    if fetch and (fetched is None or fetched.returncode != 0):
         detail = (
             "timed out"
-            if fetch is None
-            else (fetch.stderr.strip() or f"exit {fetch.returncode}")
+            if fetched is None
+            else (fetched.stderr.strip() or f"exit {fetched.returncode}")
         )
         local = _local_default_branch(cwd)
         if local is None:
@@ -168,28 +175,30 @@ def resolve_base(cwd: Path) -> BaseRef:
         return BaseRef(
             ref=local, remote_checked=False, reason=f"fetch failed ({detail})"
         )
+    unchecked = None if fetch else "origin not fetched"
+    state = "fetched but" if fetch else "not fetched and"
 
     head = _run_git(
         ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd
     )
     if head is not None and head.returncode == 0 and head.stdout.strip():
-        return BaseRef(ref=head.stdout.strip(), remote_checked=True, reason=None)
+        return BaseRef(ref=head.stdout.strip(), remote_checked=fetch, reason=unchecked)
     for candidate in ("origin/main", "origin/master"):
         if _ref_exists(candidate, cwd):
-            return BaseRef(ref=candidate, remote_checked=True, reason=None)
+            return BaseRef(ref=candidate, remote_checked=fetch, reason=unchecked)
 
     # Remote reachable but its default branch is unrecognizable; degrade local.
     local = _local_default_branch(cwd)
     if local is None:
         return BaseRef(
             ref=None,
-            remote_checked=True,
-            reason="origin fetched but no origin/main|master or local default found",
+            remote_checked=fetch,
+            reason=f"origin {state} no origin/main|master or local default found",
         )
     return BaseRef(
         ref=local,
-        remote_checked=True,
-        reason="origin fetched but its default branch was unrecognizable",
+        remote_checked=fetch,
+        reason=f"origin {state} its default branch was unrecognizable",
     )
 
 
@@ -269,6 +278,40 @@ def changed_files(
     working-tree read or write. Never raises.
     """
     return _diff_paths([f"{base_ref}...{branch}"], (base_ref, branch), cwd)
+
+
+def repository_top(cwd: Path) -> Path | None:
+    """The top directory of the checkout *cwd* is in: what the paths
+    :func:`changed_files` returns are relative to. A linked worktree is its
+    own checkout. None when git cannot say. Never raises."""
+    result = _run_git(["rev-parse", "--show-toplevel"], cwd)
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        return None
+    return Path(result.stdout.strip()).resolve()
+
+
+def nearest_base(
+    branch: str, candidates: Iterable[str | None], *, cwd: Path
+) -> str | None:
+    """The candidate base that *branch* is the fewest commits ahead of.
+
+    A base that lags behind where the branch really started makes the commits
+    it lacks look like the branch's own work. For each candidate this counts
+    ``git rev-list --count <candidate>..<branch>``; the smallest count wins
+    and a tie goes to the earlier candidate. A candidate that is None, is the
+    branch itself (always nearest, and no base), does not resolve or cannot be
+    counted is dropped. Returns the winner as it was named, or None when no
+    candidate is left. Never raises.
+    """
+    best: tuple[int, str] | None = None
+    for candidate in dict.fromkeys(c for c in candidates if c and c != branch):
+        result = _run_git(["rev-list", "--count", f"{candidate}..{branch}"], cwd)
+        counted = result.stdout.strip() if result is not None else ""
+        if result is None or result.returncode != 0 or not counted.isdigit():
+            continue
+        if best is None or int(counted) < best[0]:
+            best = (int(counted), candidate)
+    return best[1] if best is not None else None
 
 
 def differing_files(
