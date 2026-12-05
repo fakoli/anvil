@@ -527,6 +527,24 @@ class TestOrphanWorktree:
         finally:
             b.close()
 
+    def test_main_worktree_on_an_agent_branch_is_not_flagged(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory
+    ) -> None:
+        """A shared-tree claim leaves the main checkout on the task's branch
+        after release. It is not a leftover, and git cannot remove it."""
+        git_repo_factory(tmp_path)
+        _git(tmp_path, "checkout", "-q", "-b", "agent/t001-real")
+        b = _make_backend(tmp_path)
+        try:
+            _setup_project(b)
+            _setup_task(b, task_id="T001")
+            engine = ReconciliationEngine(b, state_dir=tmp_path, clock=_make_clock())
+            report = engine.scan()
+            assert [d for d in report.discrepancies
+                    if d.kind == DiscrepancyKind.orphan_worktree] == []
+        finally:
+            b.close()
+
     def test_orphan_worktree_fix_remediates(
         self, tmp_path: Path, git_repo_factory: GitRepoFactory
     ) -> None:

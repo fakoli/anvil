@@ -560,7 +560,10 @@ class ReconciliationEngine:
             c.task_id.lower() for c in self._backend.list_active_claims()
         }
         out: list[Discrepancy] = []
-        for wt in worktrees:
+        # git lists the main working tree first. It is never an orphan: a
+        # shared-tree claim leaves it on the task's branch after release, and
+        # `git worktree remove` refuses it.
+        for wt in worktrees[1:]:
             branch = wt.get("branch")
             if branch is None:
                 continue
@@ -1031,9 +1034,8 @@ def _git_list_worktrees(cwd: Path) -> list[dict[str, str]]:
     """Parse ``git worktree list --porcelain`` into a list of dicts.
 
     Each dict has keys ``path``, ``branch`` (without the ``refs/heads/``
-    prefix), and possibly ``HEAD``. Returns the main worktree too — the
-    caller filters by ``agent/`` branch pattern, so the main worktree
-    (typically on ``main``) is harmlessly ignored.
+    prefix), and possibly ``HEAD``. The main working tree comes first, as git
+    lists it; the linked worktrees follow.
     """
     try:
         r = subprocess.run(

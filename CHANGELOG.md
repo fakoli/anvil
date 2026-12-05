@@ -121,6 +121,13 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   disappears between being looked up and being deleted, which happens when
   another process closes its connection at that moment. The files are now
   removed without looking first.
+- `anvil sync`, `anvil drift` and `anvil doctor` no longer report the
+  project's own checkout as an `orphan_worktree`. After a `--shared-tree`
+  claim was released, the main working tree was still on the task's
+  `agent/…` branch and was listed as a leftover with the suggestion
+  `git worktree remove --force <checkout>`. Git refuses that command for a
+  main working tree, so `anvil sync --fix` reported a failed fix on every
+  run. Only linked worktrees are checked now.
 - Deleting an enrolled standalone clone no longer blocks unrelated claims. The
   root registry now loads a historical record whose checkout and Git common
   directory are both gone; existing checkouts and unfinished reservations keep
