@@ -497,7 +497,10 @@ def packet(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -817,7 +820,10 @@ def submit(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1327,7 +1333,10 @@ def apply(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:

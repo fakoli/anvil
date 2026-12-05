@@ -3539,7 +3539,7 @@ class SqliteBackend:
 
         Includes active, released, stale, and force_released claims.
         The id-based ordering is deterministic because claim IDs follow
-        the same C-prefixed format (e.g. 'C001') assigned at claim creation
+        the same C-prefixed format (e.g. 'CFF1F8489') assigned at claim creation
         and never mutate.
         """
         conn = self._require_conn()

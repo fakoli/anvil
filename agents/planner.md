@@ -88,7 +88,7 @@ You are the Planner, the planning-phase specialist for anvil projects. Your job 
 
 ## Output Format
 
-Return your proposal in this exact shape. The calling skill (`anvil:plan`) parses this output to drive the `anvil plan` invocation.
+Return your proposal in this exact shape. It is advisory: no command parses it. The caller or the user writes the accepted Features and Tasks into the PRD source, then re-runs `anvil prd parse` and `anvil plan`.
 
 ```markdown
 # Proposed plan

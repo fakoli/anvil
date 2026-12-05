@@ -138,7 +138,10 @@ def claim(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -814,7 +817,10 @@ def release(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -986,7 +992,10 @@ def renew(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1230,7 +1239,10 @@ def next(  # noqa: A001
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:

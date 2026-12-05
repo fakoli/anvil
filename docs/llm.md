@@ -325,7 +325,7 @@ Use `llm_model` (explicit id) only when:
 - You're on a custom endpoint that requires a non-standard model name (OpenRouter routes, vLLM-served local models).
 - You want a model outside the Opus/Sonnet/Haiku trio.
 
-Precedence within a provider: the `--model` flag on `anvil plan` / `score` / `expand` > `llm_model` > `llm_tier` > the provider's default. For the API providers that default is `DEFAULT_TIER` (Sonnet); for `agent-sdk` it is the subscription's own default model (no tier is forced). See [`model-strategy.md`](model-strategy.md) for *why* Sonnet is the default tier.
+Precedence within a provider: the `--model` flag on `anvil plan` / `score` / `expand` > `llm_model` > `llm_tier` > the provider's default. For `anthropic` and `bedrock` that default is `DEFAULT_TIER` (Sonnet); for `agent-sdk` it is the subscription's own default model (no tier is forced); for `codex` and `openai` it is `gpt-6-astra`, and `llm_tier` without `llm_model` is refused there; `custom` has no default and needs `llm_model` or `llm_tier`. See [`model-strategy.md`](model-strategy.md) for *why* Sonnet is the default tier.
 
 ### Cost-tier defaults
 

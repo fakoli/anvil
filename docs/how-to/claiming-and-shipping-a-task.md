@@ -351,7 +351,7 @@ Task 'T012' approved by 'alice' → done.
 anvil apply T012 --reject --reason "missing rate-limit test for the 429 path"
 ```
 
-`--reject` requires `--reason` (the CLI errors out otherwise). The task transitions `needs_review → rejected → drafted`, the reason is logged on the `task.applied` event, and the task rests at `drafted`. Run `anvil review tasks` to promote it back to `ready`, then re-claim it. If the rework needs a PRD change, re-run `anvil prd parse`, `anvil prd review`, `anvil prd review --approve` and `anvil plan` before `anvil review tasks`.
+`--reject` requires `--reason` (the CLI errors out otherwise). The task transitions `needs_review → rejected → drafted`, the reason is logged on the `task.applied` event, and the task rests at `drafted`. Run `anvil review tasks` to promote it back to `ready`, then re-claim it. If the rework needs a PRD change, re-run `anvil prd parse`, `anvil prd review`, `anvil prd review --approve`, `anvil plan` and `anvil score` before `anvil review tasks`.
 
 `--approve` and `--reject` are mutually exclusive — passing both errors out.
 

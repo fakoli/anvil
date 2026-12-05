@@ -1023,7 +1023,10 @@ def hook_check_claim(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1093,7 +1096,10 @@ def hook_record_file_change(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1294,7 +1300,10 @@ def hook_capture_evidence(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1724,7 +1733,10 @@ def hook_heartbeat(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:

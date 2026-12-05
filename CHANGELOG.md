@@ -127,6 +127,21 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   there to run them), it prints the rollback hint alone. When there is nothing
   to undo (for example `gemini`, `continue` and `goose`) it says "Nothing was
   written".
+- More help text, tool descriptions, agent prompts and documentation were
+  brought in step with what the commands do. The remaining `--cwd` options now
+  say that `ANVIL_ROOT` is tried before the current directory; the MCP
+  `renew_claim` description says a claim with no expected files and no
+  attestation context renews without a progress check; and the `prd --file`
+  help says a named PRD's source lives under `prds/`. The `state-keeper` agent
+  no longer says `anvil sync` dispatches it or reads its report, and it now
+  treats a stale claim as one whose lease has expired, as the engine does; the
+  `planner` agent no longer says its output is parsed to drive `anvil plan`.
+  The documentation now says that the LLM planner needs at least one feature,
+  that `plan --no-llm` exits 1 when a PRD has features but no tasks, which
+  model each provider uses when none is set, and that rework after a PRD
+  change re-runs `anvil score`; example claim ids use the real format, and the
+  `state-ops` skill's sample `anvil status` output no longer pins a schema
+  number. No behaviour changed.
 
 ## [0.6.27] - 2026-11-16
 

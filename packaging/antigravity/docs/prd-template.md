@@ -700,8 +700,8 @@ Once `anvil prd parse` succeeds, the PRD status is `draft`. From there:
    is in `draft` or `reviewed` status.
 
 2. **Generate and promote tasks**: `anvil plan` turns the PRD's `## Features` and
-   `## Tasks` into `drafted` tasks (with no `## Tasks` it drafts them with the LLM
-   unless `--no-llm` is passed). `anvil score` populates the six-dimension scores
+   `## Tasks` into `drafted` tasks (with features but no `## Tasks` it drafts them
+   with the LLM unless `--no-llm` is passed). `anvil score` populates the six-dimension scores
    (complexity, parallelizability, context load, blast radius, review risk, agent
    suitability). `anvil expand T001 --use-llm` proposes subtasks for tasks at or
    above `auto_expand_threshold` (default 4). `anvil review tasks` promotes drafted

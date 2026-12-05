@@ -601,7 +601,8 @@ regress tasks that have already advanced past `drafted`.
   detected conflict-group count.
 - `1` — `prd.md` not found or unreadable; an explicitly-pinned provider
   (`llm_provider: bedrock`/`custom`) could not be built (missing extra or
-  config); the LLM task-generation backstop failed; or an orphan task past
+  config); the LLM task-generation backstop failed; `--no-llm` was passed and
+  the PRD has features but no tasks; or an orphan task past
   `ready` status was found without `--prune-force`. The default agent-sdk
   provider needs no key, so a missing `ANTHROPIC_API_KEY` is *not* an error.
 
@@ -1031,8 +1032,8 @@ Emits a `claim.released` event with the optional reason.
 **Example:**
 
 ```bash
-anvil release C001 --reason "blocked on upstream PR"
-anvil release C002 --force --reason "actor abandoned"
+anvil release CFF1F8489 --reason "blocked on upstream PR"
+anvil release C4F2A7B91 --force --reason "actor abandoned"
 ```
 
 **See also:** [`anvil claim`](#claim), [`anvil renew`](#renew).
@@ -1072,8 +1073,8 @@ leaves the lease unchanged.
 **Example:**
 
 ```bash
-anvil renew C001
-anvil renew C001 --lease 30   # extend by 30 minutes
+anvil renew CFF1F8489
+anvil renew CFF1F8489 --lease 30   # extend by 30 minutes
 ```
 
 **See also:** [`anvil claim`](#claim), [`anvil release`](#release).

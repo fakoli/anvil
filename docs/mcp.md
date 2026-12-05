@@ -395,7 +395,7 @@ file per claim.
   "conflicts": [
     {
       "file": "src/auth/middleware.py",
-      "claim_id": "C001",
+      "claim_id": "CFF1F8489",
       "claimed_by": "agent-welder-1",
       "task_id": "T008"
     }
@@ -588,7 +588,7 @@ and the project-level override is read from the resolved `config.yaml`.
 
 ```json
 {
-  "id": "C001",
+  "id": "CFF1F8489",
   "task_id": "T012",
   "claimed_by": "agent-welder-1",
   "lease_expires_at": "2026-05-25T14:15:00+00:00",
@@ -657,7 +657,7 @@ released accidentally.
 ```json
 {
   "released": true,
-  "claim_id": "C001",
+  "claim_id": "CFF1F8489",
   "actor_identity": {"actor": "agent-x", "authenticated": false, "notice": "..."}
 }
 ```

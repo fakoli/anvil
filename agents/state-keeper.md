@@ -56,10 +56,12 @@ files, evidence files, or git refs.
 
 Dispatch state-keeper when:
 - The user asks to reconcile, audit, or check anvil for drift
-- A `anvil sync` invocation needs the drift scan phase
+- An `anvil sync` report needs interpreting (the command runs its own scan
+  and never dispatches this agent)
 - After a rebase, force-push, or manual filesystem cleanup the user wants
   to know what state-engine assumptions were broken
-- A claim is suspected stale (worktree gone, branch missing, etc.)
+- A claim is suspected stale (lease expired), or its worktree or branch is
+  gone
 - A task is marked synced (`external_id` present in code paths) but you suspect
   the corresponding `sync_mappings` row never landed
 
@@ -112,19 +114,23 @@ Suggested fix: archive or delete the orphan packet file.
 
 ### 3. Stale claims
 
-A claim row exists in SQLite (`task.claim_holder` populated) but the associated
-worktree directory is gone, or the working directory pointed to by the claim
-no longer contains the expected branch checkout.
+A stale claim is an active claim whose lease has expired — the engine's
+definition, and what `anvil sync` reports as `stale_claim`. Report alongside it
+an active claim whose recorded worktree directory is gone, or no longer
+contains the expected branch checkout: the lease may still be live, but the
+work has nowhere to continue.
 
 How to detect:
 - Query active claims: `anvil list --json` returns task rows, not claims, so
   list the tasks without a status filter and read `data.active_claims` from
   `anvil show <task-id> --json` for each; a claim carries its `id`,
-  `claimed_by`, `branch` and `worktree_path`
+  `claimed_by`, `branch`, `worktree_path` and `lease_expires_at`
+- A claim whose `lease_expires_at` is in the past is stale
 - For each claim that records a `worktree_path`, check whether that path
   exists (`git worktree list --porcelain` output)
-- If the recorded worktree is gone, the claim is stale (a claim with no
-  `worktree_path` works in the shared checkout and is not checked here)
+- If the recorded worktree is gone, report the claim with its missing worktree
+  (a claim with no `worktree_path` works in the shared checkout and is not
+  checked here)
 
 Suggested fix: release the claim or recreate the worktree.
 
@@ -165,8 +171,8 @@ nothing to reconcile.
 
 ## Outputs
 
-A structured report grouped by discrepancy kind. Use this exact shape so the
-calling CLI (`anvil sync`) can parse it:
+A structured report grouped by discrepancy kind. Use this exact shape so
+reports read the same from run to run (no command parses it):
 
 ```markdown
 # State-Keeper Reconciliation Report
@@ -201,8 +207,8 @@ calling CLI (`anvil sync`) can parse it:
 
 ## Stale Claims
 
-(Same table format: task ID, claim holder, missing worktree path, severity,
-suggested fix.)
+(Same table format: task ID, claim holder, expired lease or missing worktree
+path, severity, suggested fix.)
 
 ## Missing Sync Mappings
 
@@ -227,10 +233,11 @@ scope and note that explicitly in the Summary block.
 
 ## Composition
 
-State-keeper is invoked by:
+State-keeper is invoked by a user or another agent; no command dispatches it:
 
-- **`anvil sync`** (no args) — runs ReconciliationEngine which dispatches
-  state-keeper for the scan phase; the CLI then formats the report for the user
+- **Alongside `anvil sync`** (no args) — the CLI runs the ReconciliationEngine
+  and prints its own report without calling state-keeper; dispatch state-keeper
+  to interpret that report
 - **Standalone audit** — any time a user or another agent wants a drift report
   without touching state
 
