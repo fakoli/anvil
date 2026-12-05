@@ -126,7 +126,8 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 - `anvil task-action <task> close` with a missing or wrong closure flag
   printed the closure model's own error: several lines, the field name
   without its flag, and a link to a documentation page. It now prints one
-  line under the flag concerned, for example `--reason is required`.
+  line, which names the flag when the error belongs to one, for example
+  `--reason is required`.
 - `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
   `"released": true` with `--json`, when the bundle's claim had already been
   released or had gone stale. It now says there was nothing left to release
