@@ -11690,7 +11690,10 @@ _MERGE_CHECK_KEYS = {
     "behind_count", "has_conflicts", "conflict_probe", "reason", "checks",
     "checks_error", "ok",
 }
-_NO_SIBLINGS = {"probed": 0, "truncated": False, "conflicts": [], "skipped": []}
+_NO_SIBLINGS = {
+    "probed": 0, "truncated": False, "conflicts": [], "skipped": [],
+    "shared_surfaces": [], "surface_skipped": [],
+}
 
 
 def _claim_with_commit(
@@ -11710,11 +11713,18 @@ def _claim_with_commit(
     )
     assert result.exit_code == 0, result.output
     claim = json.loads(result.output.strip().splitlines()[-1])["data"]["claim"]
+    _commit_files(tmp_path, files, f"{task_id} work")
+    return claim
+
+
+def _commit_files(tmp_path: Path, files: dict[str, str], message: str) -> None:
+    """Write *files* and commit them on the current branch. Only these paths
+    are added: ``git add .`` would commit the ``.anvil/`` state dir."""
     for name, content in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(content, encoding="utf-8")
         _git_out(tmp_path, "add", name)
-    _git_out(tmp_path, "commit", "-m", f"{task_id} work")
-    return claim
+    _git_out(tmp_path, "commit", "-m", message)
 
 
 def _merge_check_json(tmp_path: Path, *args: str) -> tuple[int, dict[str, Any]]:
@@ -11726,7 +11736,8 @@ def _merge_check_json(tmp_path: Path, *args: str) -> tuple[int, dict[str, Any]]:
 
 def _branch_entry(claims: list[dict[str, Any]], **verdict: Any) -> dict[str, Any]:
     """The ``siblings`` entry for one branch and the claims recorded on it;
-    *verdict* is ``files=[...]`` for a conflict or ``reason=...`` for a skip."""
+    *verdict* is ``files=[...]`` for a conflict, ``reason=...`` for a skip or
+    ``surfaces=[...]`` for a shared surface."""
     return {
         "branch": claims[0]["branch"],
         "tasks": [
@@ -11783,6 +11794,8 @@ class TestMergeCheckSiblings:
                 "truncated": False,
                 "conflicts": [_branch_entry([sibling], files=["README.md"])],
                 "skipped": [],
+                "shared_surfaces": [],
+                "surface_skipped": [],
             }
             # Every pre-existing key keeps its name and its value.
             assert set(new) == _MERGE_CHECK_KEYS | {"siblings"}
@@ -11883,7 +11896,7 @@ class TestMergeCheckSiblings:
         third = _claim_with_commit(tmp_path, "T003", {"README.md": "from T003\n"})
         _git_out(tmp_path, "branch", "-D", own["branch"])
         calls: list[str] = []
-        for name in ("missing_ref_reason", "probe_conflicts"):
+        for name in ("missing_ref_reason", "probe_conflicts", "changed_files"):
             real = getattr(module, name)
             monkeypatch.setattr(
                 module,
@@ -11937,6 +11950,8 @@ class TestMergeCheckSiblings:
             "truncated": False,
             "conflicts": [_branch_entry([second, third], files=["README.md"])],
             "skipped": [],
+            "shared_surfaces": [],
+            "surface_skipped": [],
         }
         assert len(probes) == 1
         text = _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
@@ -12029,6 +12044,8 @@ class TestMergeCheckSiblings:
             "truncated": True,
             "conflicts": [_branch_entry([second], files=["README.md"])],
             "skipped": [],
+            "shared_surfaces": [],
+            "surface_skipped": [],
         }
         text = _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
         assert "truncated: only the first 1 sibling branches" in text
@@ -12062,6 +12079,8 @@ class TestMergeCheckSiblings:
                     ),
                 )
             ],
+            "shared_surfaces": [],
+            "surface_skipped": [],
         }
 
     def test_probe_that_raises_degrades_to_a_skipped_entry(
@@ -12231,6 +12250,527 @@ class TestMergeCheckSiblings:
         assert data["status"] == "done"
         assert data["merge_check"]["stale"] is False
         assert "siblings" not in data["merge_check"]
+
+
+# ---------------------------------------------------------------------------
+# merge-check shared surfaces — the second, weaker sibling verdict
+# ---------------------------------------------------------------------------
+
+
+def _manifest(name: str = "fixture", dependencies: str = "{}") -> str:
+    """A ``package.json`` whose first and last entries are far enough apart
+    that an edit to each merges cleanly."""
+    return (
+        "{\n"
+        f'  "name": "{name}",\n'
+        '  "version": "1.0.0",\n'
+        '  "private": true,\n'
+        '  "license": "MIT",\n'
+        '  "main": "index.js",\n'
+        '  "scripts": {},\n'
+        f'  "dependencies": {dependencies}\n'
+        "}\n"
+    )
+
+
+@pytest.mark.slow
+class TestMergeCheckSharedSurfaces:
+    """The second, weaker sibling verdict: both branches changed the same
+    shared surface, whether or not the changes merge textually."""
+
+    @pytest.mark.parametrize("mode", ["off", "advisory", "strict"])
+    def test_differently_named_migrations_merge_cleanly_and_share_a_surface(
+        self, tmp_path: Path, mode: str
+    ) -> None:
+        _setup_merge_check_project(tmp_path)
+        _append_config(tmp_path, f'merge_check: "{mode}"\n')
+        _claim_with_commit(
+            tmp_path,
+            "T001",
+            {"db/migrations/0002_orders.sql": "orders\n", "src/orders.py": "x\n"},
+        )
+        runs = (("T001",), ("T001", "--run-checks"))
+        before = [_merge_check_json(tmp_path, *args) for args in runs]
+
+        sibling = _claim_with_commit(
+            tmp_path,
+            "T002",
+            {"db/migrations/0002_invoices.sql": "invoices\n", "src/invoices.py": "x\n"},
+        )
+        events = (tmp_path / ".anvil" / "events.jsonl").read_bytes()
+        git_state = [
+            _git_out(tmp_path, *args)
+            for args in (("for-each-ref",), ("status", "--porcelain"), ("stash", "list"))
+        ]
+        after = [_merge_check_json(tmp_path, *args) for args in runs]
+
+        # Read-only: no event appended, no ref moved, working tree untouched.
+        assert (tmp_path / ".anvil" / "events.jsonl").read_bytes() == events
+        assert git_state == [
+            _git_out(tmp_path, *args)
+            for args in (("for-each-ref",), ("status", "--porcelain"), ("stash", "list"))
+        ]
+        assert [code for code, _ in before] == [code for code, _ in after] == [0, 0]
+        for (_, old), (_, new) in zip(before, after, strict=True):
+            assert new["siblings"] == {
+                **_NO_SIBLINGS,
+                "probed": 1,
+                "shared_surfaces": [
+                    _branch_entry(
+                        [sibling],
+                        surfaces=[
+                            {
+                                "surface": "db/migrations",
+                                "files": ["db/migrations/0002_orders.sql"],
+                                "sibling_files": ["db/migrations/0002_invoices.sql"],
+                            }
+                        ],
+                    )
+                ],
+            }
+            # Every pre-existing key keeps its name and its value.
+            assert set(new) == _MERGE_CHECK_KEYS | {"siblings"}
+            assert {key: new[key] for key in _MERGE_CHECK_KEYS} == {
+                key: old[key] for key in _MERGE_CHECK_KEYS
+            }
+            assert (new["has_conflicts"], new["ok"]) == (False, True)
+
+    def test_shared_surface_does_not_change_a_failing_exit_and_the_keys_stay(
+        self, tmp_path: Path
+    ) -> None:
+        """Both keys are there whenever ``siblings`` is: with no sibling, and
+        in the error block of a failing check."""
+        keys = {
+            "probed", "truncated", "conflicts", "skipped",
+            "shared_surfaces", "surface_skipped",
+        }
+        _setup_merge_check_project(tmp_path)
+        _claim_with_commit(tmp_path, "T001", {"migrations/0002_a.sql": "a\n"})
+        code, alone = _merge_check_json(tmp_path, "T001")
+        assert (code, set(alone["siblings"])) == (0, keys)
+        assert alone["siblings"] == _NO_SIBLINGS
+
+        _advance_default_branch(tmp_path, 1)
+        before_code, before = _merge_check_json(tmp_path, "T001")
+        sibling = _claim_with_commit(tmp_path, "T002", {"migrations/0002_b.sql": "b\n"})
+        after_code, after = _merge_check_json(tmp_path, "T001")
+
+        assert (before_code, after_code) == (1, 1)
+        assert (after["code"], after["message"]) == (before["code"], before["message"])
+        assert set(before["siblings"]) == set(after["siblings"]) == keys
+        assert after["siblings"]["shared_surfaces"] == [
+            _branch_entry(
+                [sibling],
+                surfaces=[
+                    {
+                        "surface": "migrations",
+                        "files": ["migrations/0002_a.sql"],
+                        "sibling_files": ["migrations/0002_b.sql"],
+                    }
+                ],
+            )
+        ]
+
+    def test_manifest_edited_on_different_lines_merges_cleanly_and_is_shared(
+        self, tmp_path: Path
+    ) -> None:
+        _setup_merge_check_project(tmp_path)
+        _commit_files(tmp_path, {"package.json": _manifest()}, "add a manifest")
+        _claim_with_commit(tmp_path, "T001", {"package.json": _manifest(name="one")})
+        sibling = _claim_with_commit(
+            tmp_path,
+            "T002",
+            {"package.json": _manifest(dependencies='{"left-pad": "1.3.0"}')},
+        )
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert (code, data["has_conflicts"]) == (0, False)
+        assert data["siblings"] == {
+            **_NO_SIBLINGS,
+            "probed": 1,
+            "shared_surfaces": [
+                _branch_entry(
+                    [sibling],
+                    surfaces=[
+                        {
+                            "surface": "package.json",
+                            "files": ["package.json"],
+                            "sibling_files": ["package.json"],
+                        }
+                    ],
+                )
+            ],
+        }
+
+    def test_textual_conflict_is_not_repeated_as_a_shared_surface(
+        self, tmp_path: Path
+    ) -> None:
+        """A path already listed as a conflict is left out of both sides. The
+        same sibling can still share a surface through its other files."""
+        _setup_merge_check_project(tmp_path)
+        _commit_files(tmp_path, {"package.json": _manifest()}, "add a manifest")
+        own = _claim_with_commit(
+            tmp_path, "T001", {"package.json": _manifest(name="one")}
+        )
+        sibling = _claim_with_commit(
+            tmp_path, "T002", {"package.json": _manifest(name="two")}
+        )
+        conflict = _branch_entry([sibling], files=["package.json"])
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert code == 0
+        assert data["siblings"] == {
+            **_NO_SIBLINGS, "probed": 1, "conflicts": [conflict],
+        }
+        text = _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
+        assert "CONFLICT" in text and "SURFACE" not in text
+
+        for claim, name in ((own, "0002_a.sql"), (sibling, "0002_b.sql")):
+            _git_out(tmp_path, "checkout", claim["branch"])
+            _commit_files(tmp_path, {f"migrations/{name}": "x\n"}, "add a migration")
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert code == 0
+        assert data["siblings"] == {
+            **_NO_SIBLINGS,
+            "probed": 1,
+            "conflicts": [conflict],
+            "shared_surfaces": [
+                _branch_entry(
+                    [sibling],
+                    surfaces=[
+                        {
+                            "surface": "migrations",
+                            "files": ["migrations/0002_a.sql"],
+                            "sibling_files": ["migrations/0002_b.sql"],
+                        }
+                    ],
+                )
+            ],
+        }
+
+    def test_no_shared_surface_is_an_empty_list_and_prints_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The key is scoped to its directory, and a surface only one branch
+        touches is nobody's collision. With no surface in common, the branch
+        tips are not compared at all."""
+        monkeypatch.setattr(
+            _merge_check_module(), "differing_files", lambda *a, **k: (None, "unused")
+        )
+        _setup_merge_check_project(tmp_path)
+        _claim_with_commit(
+            tmp_path,
+            "T001",
+            {"billing/migrations/0002.sql": "a\n", "package.json": "{}\n"},
+        )
+        _claim_with_commit(
+            tmp_path,
+            "T002",
+            {"orders/migrations/0002.sql": "b\n", "notes.txt": "b\n"},
+        )
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert code == 0
+        assert data["siblings"] == {**_NO_SIBLINGS, "probed": 1}
+        assert "Sibling" not in _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
+
+    def test_unresolved_base_is_reported_once_as_surface_skipped(
+        self, tmp_path: Path
+    ) -> None:
+        """Without a base there is nothing to diff against. That is said, once,
+        for the checked branch, and the textual verdict is still given."""
+        _setup_merge_check_project(tmp_path)
+        own = _claim_with_commit(
+            tmp_path, "T001", {"README.md": "one\n", "migrations/0002_a.sql": "a\n"}
+        )
+        sibling = _claim_with_commit(
+            tmp_path, "T002", {"README.md": "two\n", "migrations/0002_b.sql": "b\n"}
+        )
+        default = "main" if _git_out(tmp_path, "branch", "--list", "main") else "master"
+        _git_out(tmp_path, "branch", "-m", default, "trunk")
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert (code, data["ok"], data["base_ref"]) == (0, True, None)
+        assert data["siblings"] == {
+            **_NO_SIBLINGS,
+            "probed": 1,
+            "conflicts": [_branch_entry([sibling], files=["README.md"])],
+            "surface_skipped": [{"branch": own["branch"], "reason": "no base ref"}],
+        }
+        text = _invoke_cmd(tmp_path, ["merge-check", "T001"])
+        assert text.exit_code == 0, text.output
+        assert (
+            f"skipped   surface check of {own['branch']}: no base ref" in text.output
+        )
+        assert "Result: OK" in text.output
+
+    def test_unreadable_changed_files_degrade_to_surface_skipped(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An advisory extra must not take down the primary check: same exit
+        code, same base report, and a reason in place of a traceback."""
+        module = _merge_check_module()
+        _setup_merge_check_project(tmp_path)
+        own = _claim_with_commit(tmp_path, "T001", {"migrations/0002_a.sql": "a\n"})
+        before_code, before = _merge_check_json(tmp_path, "T001")
+        sibling = _claim_with_commit(tmp_path, "T002", {"migrations/0002_b.sql": "b\n"})
+        real = module.changed_files
+
+        def explode(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("diff exploded")
+
+        def unreadable_sibling(base_ref: str, branch: str, *, cwd: Path) -> Any:
+            if branch == sibling["branch"]:
+                return None, "git diff failed: exit 128"
+            return real(base_ref, branch, cwd=cwd)
+
+        raised = "changed files not read (RuntimeError: diff exploded)"
+        for name, fake, skipped in (
+            # The two branch tips could not be compared.
+            ("differing_files", explode, (sibling["branch"], raised)),
+            (
+                "changed_files",
+                unreadable_sibling,
+                (sibling["branch"], "git diff failed: exit 128"),
+            ),
+            ("changed_files", explode, (own["branch"], raised)),
+        ):
+            monkeypatch.setattr(module, name, fake)
+            code, data = _merge_check_json(tmp_path, "T001")
+
+            assert (code, data["ok"]) == (before_code, True) == (0, True)
+            assert {key: data[key] for key in _MERGE_CHECK_KEYS} == {
+                key: before[key] for key in _MERGE_CHECK_KEYS
+            }
+            assert data["siblings"] == {
+                **_NO_SIBLINGS,
+                "probed": 1,
+                "surface_skipped": [{"branch": skipped[0], "reason": skipped[1]}],
+            }
+        text = _invoke_cmd(tmp_path, ["merge-check", "T001"])
+        assert text.exit_code == 0, text.output
+        assert f"skipped   surface check of {own['branch']}: {raised}" in text.output
+        assert "Result: OK" in text.output
+
+    def test_changed_files_are_read_once_per_branch_and_only_for_probed_siblings(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """One read for the checked branch per run. A sibling that got a
+        textual verdict costs one read, and one comparison of the two tips
+        when it shares a surface. The cap and the time budget are the
+        existing ones, and the budget is checked again before these reads."""
+        module = _merge_check_module()
+        _setup_merge_check_project(tmp_path, _SIBLING_PRD)
+        own = _claim_with_commit(tmp_path, "T001", {"migrations/0002_a.sql": "a\n"})
+        second = _claim_with_commit(tmp_path, "T002", {"migrations/0002_b.sql": "b\n"})
+        third = _claim_with_commit(tmp_path, "T003", {"migrations/0002_c.sql": "c\n"})
+        reads: list[str] = []
+        for name, prefix in (("changed_files", ""), ("differing_files", "tips:")):
+            real = getattr(module, name)
+            monkeypatch.setattr(
+                module,
+                name,
+                lambda ref, branch, _real=real, _prefix=prefix, **k: (
+                    reads.append(_prefix + branch) or _real(ref, branch, **k)
+                ),
+            )
+
+        def shared_with() -> list[str]:
+            _, data = _merge_check_json(tmp_path, "T001")
+            assert data["siblings"]["surface_skipped"] == []
+            return [entry["branch"] for entry in data["siblings"]["shared_surfaces"]]
+
+        both = [
+            own["branch"],
+            second["branch"], f"tips:{second['branch']}",
+            third["branch"], f"tips:{third['branch']}",
+        ]
+        assert shared_with() == [second["branch"], third["branch"]]
+        assert reads == both
+
+        reads.clear()
+        monkeypatch.setattr(module, "_MAX_SIBLINGS", 1)
+        assert shared_with() == [second["branch"]]
+        assert reads == both[:3]
+
+        # In time for the first sibling, out of time for the next (see
+        # test_time_budget_stops_the_probes_and_says_so). The clock is read
+        # once more per sibling, before its surface reads.
+        reads.clear()
+        monkeypatch.setattr(module, "_MAX_SIBLINGS", 20)
+        ticks = iter([0.0, 0.0, 0.0])
+        monkeypatch.setattr(module, "monotonic", lambda: next(ticks, 10_000.0))
+        assert shared_with() == [second["branch"]]
+        assert reads == both[:3]
+
+        # Out of time once the first sibling has its textual verdict: it is
+        # not read, and that is said.
+        reads.clear()
+        ticks = iter([0.0, 0.0])
+        _, data = _merge_check_json(tmp_path, "T001")
+        assert (data["siblings"]["probed"], data["siblings"]["shared_surfaces"]) == (
+            1, [],
+        )
+        assert data["siblings"]["surface_skipped"] == [
+            {
+                "branch": second["branch"],
+                "reason": (
+                    f"the {module._SIBLING_BUDGET_SECONDS}s budget for sibling "
+                    "probes ran out"
+                ),
+            }
+        ]
+        assert reads == [own["branch"]]
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a control character in a file name")
+    def test_text_names_the_surface_escapes_raw_paths_and_caps_each_side(
+        self, tmp_path: Path
+    ) -> None:
+        """One line per sibling, under the section header even when it is the
+        only finding. A file name cannot colour the terminal or fake a line."""
+        hostile = "migrations/0002\x1b[31m\nResult: STALE.sql"
+        _setup_merge_check_project(tmp_path)
+        _claim_with_commit(
+            tmp_path,
+            "T001",
+            {
+                hostile: "x\n",
+                "ev\x1bil/migrations/a.sql": "x\n",
+                **{f"migrations/f{index:02}.sql": "x\n" for index in range(11)},
+            },
+        )
+        sibling = _claim_with_commit(
+            tmp_path,
+            "T002",
+            {"migrations/0002_b.sql": "x\n", "ev\x1bil/migrations/b.sql": "x\n"},
+        )
+
+        _, data = _merge_check_json(tmp_path, "T001")
+        result = _invoke_cmd(tmp_path, ["merge-check", "T001"])
+        text = result.output
+
+        [entry] = data["siblings"]["shared_surfaces"]
+        assert [hit["surface"] for hit in entry["surfaces"]] == [
+            "ev\x1bil/migrations", "migrations",
+        ]
+        assert entry["surfaces"][1]["files"][0] == hostile  # JSON keeps it raw
+        assert result.exit_code == 0, text
+        assert "\x1b" not in text
+        assert "Sibling claim branches (advisory" in text
+        assert "CONFLICT" not in text and "skipped" not in text
+        assert (
+            f"    SURFACE   {sibling['branch']} (T002 held by "
+            f"'{sibling['claimed_by']}'): "
+            "ev\\x1bil/migrations — check by hand (this branch: "
+            "ev\\x1bil/migrations/a.sql; sibling: ev\\x1bil/migrations/b.sql); "
+            "migrations — check by hand (this branch: "
+            "migrations/0002\\x1b[31m\\x0aResult: STALE.sql, migrations/f00.sql, "
+        ) in text
+        assert "migrations/f08.sql, +2 more; sibling: migrations/0002_b.sql)" in text
+        assert text.count("SURFACE") == 1
+        assert [line for line in text.splitlines() if line.startswith("Result:")] == [
+            "Result: OK — branch is fresh against its base."
+        ]
+
+    def test_text_caps_the_surfaces_on_one_line(self, tmp_path: Path) -> None:
+        """Ten surfaces per sibling, then how many were left out. JSON has
+        them all."""
+        _setup_merge_check_project(tmp_path)
+        for task_id, name in (("T001", "a.sql"), ("T002", "b.sql")):
+            _claim_with_commit(
+                tmp_path,
+                task_id,
+                {f"app{index:02}/migrations/{name}": "x\n" for index in range(12)},
+            )
+
+        _, data = _merge_check_json(tmp_path, "T001")
+        text = _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
+
+        assert len(data["siblings"]["shared_surfaces"][0]["surfaces"]) == 12
+        assert text.count("check by hand") == 10
+        assert "sibling: app09/migrations/b.sql); +2 more\n" in text
+
+    def test_files_inherited_from_commits_the_base_lacks_are_not_shared(
+        self, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        """The local default branch is ahead of ``origin/<default>``. Every
+        claim branch cut from it lists the unpushed files as changed since the
+        base, and they are the same files on every tip: nobody's collision."""
+        _setup_merge_check_project(tmp_path, _SIBLING_PRD)
+        default = "main" if _git_out(tmp_path, "branch", "--list", "main") else "master"
+        origin = tmp_path_factory.mktemp("origin")
+        _git_out(origin, "init", "--bare")
+        _git_out(tmp_path, "remote", "add", "origin", str(origin))
+        _git_out(tmp_path, "push", "origin", default)
+        _commit_files(
+            tmp_path,
+            {"package.json": _manifest(), "db/migrations/0001_init.sql": "x\n"},
+            "not pushed yet",
+        )
+        for task_id in ("T001", "T002", "T003"):
+            _claim_with_commit(tmp_path, task_id, {f"src/{task_id.lower()}.py": "x\n"})
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert (code, data["base_ref"]) == (0, f"origin/{default}")
+        assert data["siblings"] == {**_NO_SIBLINGS, "probed": 2}
+        assert "Sibling" not in _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
+
+    def test_branch_stacked_on_a_sibling_shares_nothing_it_inherited(
+        self, tmp_path: Path
+    ) -> None:
+        """A branch cut from a sibling's tip lists the sibling's files as its
+        own changes since the base. They are the same files on both tips, so
+        a migration only the stacked branch adds has nothing to collide with:
+        a surface needs a file from each side."""
+        _setup_merge_check_project(tmp_path)
+        own = _claim_with_commit(
+            tmp_path,
+            "T001",
+            {"migrations/0002_a.sql": "a\n", "package.json": _manifest()},
+        )
+        _claim_with_commit(
+            tmp_path, "T002", {"src/two.py": "x\n", "migrations/0003_b.sql": "b\n"}
+        )
+        _git_out(tmp_path, "rebase", own["branch"])
+
+        for task_id in ("T001", "T002"):
+            code, data = _merge_check_json(tmp_path, task_id)
+            assert code == 0
+            assert data["siblings"] == {**_NO_SIBLINGS, "probed": 1}
+
+    @pytest.mark.parametrize("stale_branch_edits_the_manifest", [False, True])
+    def test_what_the_base_gained_after_a_fork_is_neither_branch_s_change(
+        self, tmp_path: Path, stale_branch_edits_the_manifest: bool
+    ) -> None:
+        """One branch forked before the base edited the manifest, the other
+        after, and only one of them edits it too. The base's edit must not be
+        counted as the other one's, whichever of the two is checked."""
+        newer = '{"left-pad": "1.3.0"}'
+        stale_files = {"src/one.py": "x\n"}
+        fresh_files = {"package.json": _manifest(name="two", dependencies=newer)}
+        if stale_branch_edits_the_manifest:
+            stale_files = {"package.json": _manifest(name="one")}
+            fresh_files = {"src/two.py": "x\n"}
+        _setup_merge_check_project(tmp_path)
+        _commit_files(tmp_path, {"package.json": _manifest()}, "add a manifest")
+        _claim_with_commit(tmp_path, "T001", stale_files)
+        default = "main" if _git_out(tmp_path, "branch", "--list", "main") else "master"
+        _git_out(tmp_path, "checkout", default)
+        _commit_files(
+            tmp_path, {"package.json": _manifest(dependencies=newer)}, "base moves on"
+        )
+        _claim_with_commit(tmp_path, "T002", fresh_files)
+
+        for task_id, expected in (("T001", 1), ("T002", 0)):  # T001 is stale
+            code, data = _merge_check_json(tmp_path, task_id)
+            assert (code, data["has_conflicts"]) == (expected, False)
+            assert data["siblings"] == {**_NO_SIBLINGS, "probed": 1}
 
 
 # ---------------------------------------------------------------------------
