@@ -1254,6 +1254,7 @@ def install(
         )
     autos = _codex_automation_plan() if (automations and h.supports_automations) else []
 
+    touched: list[dict[str, Any]] = []  # paths this install tracks for rollback
     if write:
         # Refuse a DANGLING symlinked dest: writing through it creates a file the
         # user never had, and rollback can only unlink the link — leaving the
@@ -1303,7 +1304,6 @@ def install(
             return {"path": str(path), "backup": None if created else _backup(path),
                     "created": created, "kind": kind}
 
-        touched: list[dict[str, Any]] = []
         if mcp["action"] in ("wrote", "merged"):
             touched.append(_track(Path(mcp["path"]), "config"))
         if instr["action"] in ("wrote", "merged"):
@@ -1452,12 +1452,21 @@ def install(
                 "claimed task that has no submitted evidence).",
                 err=True,
             )
-    if write:
+    # The record keeps naming a backup after the file is gone (a `git clean`
+    # removes one left in a project), so look on disk before pointing at it.
+    if write and any(t["backup"] and Path(t["backup"]).exists() for t in touched):
         typer.echo(
             f"# Backed up originals to <file>{_BAK_SUFFIX}. "
             f"Undo with: anvil install {harness} --rollback",
             err=True,
         )
+    elif write and (touched or native_cmds or native_package):
+        # The condition the rollback record is written under: a file anvil
+        # created has no original to back up, and a native command is recorded
+        # whether or not the harness's own CLI was there to run it.
+        typer.echo(f"# Undo with: anvil install {harness} --rollback", err=True)
+    elif write:
+        typer.echo("# Nothing was written.", err=True)
     else:
         typer.echo(
             "# dry-run — nothing was written. Re-run with --write to apply.",

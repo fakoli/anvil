@@ -219,6 +219,9 @@ def test_mcp_only_none_harness_writes_nothing_to_project(
     )["data"]
     assert data["mcp"]["action"] == "skipped"
     assert data["instruction"]["action"] == "skipped"
+    # Nothing was backed up, so the closing line must not say something was.
+    assert "Backed up originals" not in r.stderr
+    assert "# Nothing was written." in r.stderr
 
 
 def test_write_json_config_idempotent(sandbox: dict[str, Path]) -> None:
@@ -358,6 +361,28 @@ def test_native_command_failure_is_surfaced(
     monkeypatch.setattr(install_mod, "_run_or_print", _failing)
     result = runner.invoke(app, ["install", "openclaw", "--write"], catch_exceptions=False)
     assert "⚠" in result.stderr and "boom" in result.stderr
+    # Commands ran but no file was written: offer the undo, claim no backup.
+    assert "# Undo with: anvil install openclaw --rollback" in result.stderr
+    assert "Backed up originals" not in result.stderr
+
+
+def test_native_harness_without_its_cli_still_offers_the_undo(
+    sandbox: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the harness's own CLI missing the commands are only printed, but the
+    install is recorded all the same, and that record is what `--rollback` and
+    a later install in another project act on. The run must not end by saying
+    nothing was written."""
+    def _print_only(cmds: list, *, run: bool, cwd: str | None = None) -> list:
+        return [{"cmd": " ".join(c), "ran": False, "ok": None, "detail": ""}
+                for c in cmds]
+
+    monkeypatch.setattr(install_mod, "_run_or_print", _print_only)
+    result = runner.invoke(app, ["install", "openclaw", "--write"], catch_exceptions=False)
+    assert result.exit_code == 0, result.stderr
+    assert "# Undo with: anvil install openclaw --rollback" in result.stderr
+    assert "Nothing was written" not in result.stderr
+    assert "Backed up originals" not in result.stderr
 
 
 def test_openclaw_touches_no_user_files(sandbox: dict[str, Path]) -> None:
@@ -491,6 +516,53 @@ def test_codex_write_without_cli_says_run_yourself(
     result = runner.invoke(app, ["install", "codex", "--write"], catch_exceptions=False)
     assert "Ran:" not in result.stderr
     assert "codex not on PATH" in result.stderr
+    # AGENTS.md is created here, so there is an undo and no original to back up.
+    assert "# Undo with: anvil install codex --rollback" in result.stderr
+    assert "Backed up originals" not in result.stderr
+
+
+def test_closing_line_names_a_backup_only_when_one_was_made(
+    sandbox: dict[str, Path]
+) -> None:
+    """A file the user already had is copied aside before anvil edits it, and
+    the closing line says where. Running again keeps pointing at that copy."""
+    instr = sandbox["project"] / "AGENTS.md"
+    instr.write_text("# mine\n")
+    for _ in range(2):
+        result = runner.invoke(
+            app, ["install", "codex", "--write"], catch_exceptions=False
+        )
+        assert result.exit_code == 0, result.stderr
+        assert (
+            "# Backed up originals to <file>.anvil-bak. "
+            "Undo with: anvil install codex --rollback"
+        ) in result.stderr
+        assert Path(f"{instr}.anvil-bak").read_text() == "# mine\n"
+
+    # The copy is an untracked file in the project; once it is gone the line
+    # must stop pointing at it, although the rollback record still names it.
+    Path(f"{instr}.anvil-bak").unlink()
+    result = runner.invoke(app, ["install", "codex", "--write"], catch_exceptions=False)
+    assert "# Undo with: anvil install codex --rollback" in result.stderr
+    assert "Backed up originals" not in result.stderr
+
+
+@pytest.mark.parametrize("had_config", [False, True])
+def test_closing_line_for_a_harness_that_only_writes_a_config_file(
+    sandbox: dict[str, Path], had_config: bool
+) -> None:
+    """cursor runs no command of its own: the closing line depends only on the
+    config file, created (undo, no backup) or edited (backup named)."""
+    cfg = sandbox["home"] / ".cursor" / "mcp.json"
+    if had_config:
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('{"mcpServers": {}}\n')
+    result = runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    assert result.exit_code == 0, result.stderr
+    assert "# Nothing was written." not in result.stderr
+    assert "Undo with: anvil install cursor --rollback" in result.stderr
+    assert ("Backed up originals" in result.stderr) is had_config
+    assert Path(f"{cfg}.anvil-bak").exists() is had_config
 
 
 def test_codex_automations_installed_paused(sandbox: dict[str, Path]) -> None:
