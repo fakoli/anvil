@@ -696,7 +696,10 @@ only when stripping leaves nothing. Covered by
 
 ### IN-5 · Orphan `.anvil-bak` if a crash lands between `_backup` and `_record_writes`
 
-**From**: install-v2-verify #12. **Status**: OPEN (low).
+**From**: install-v2-verify #12. **Status**: PARTLY RESOLVED (PR #322). For a JSON
+config file, rollback no longer puts an orphaned backup back over a file that has
+changed since: it removes only the `anvil` server and keeps the rest. The orphan is
+still adopted as the backup on the next run, as described below.
 
 `_track` physically copies `file→.anvil-bak` while building `touched`; if the
 process dies before `_record_writes` persists the manifest, the backup is orphaned
@@ -908,7 +911,7 @@ advisory and harmless.
 
 ## A leftover `.anvil-bak` file is adopted as the backup and restored on rollback (PR #312)
 
-**Status**: DEFERRED. `_backup` in `bin/src/anvil/cli/install.py` never overwrites an existing `<file>.anvil-bak`, so that the first copy stays the pre-install original across re-runs. It applies the rule even when the install manifest has no record for the file, which is the case for a backup left by an earlier install whose record is gone, or for any file that happens to carry the name. `install --write` then records the leftover as this install's backup, the closing line from PR #312 reports `Backed up originals to <file>.anvil-bak` although this run copied nothing, and `install --rollback` restores it. Reproduced with a config file and an unrelated `.anvil-bak` beside it: rollback replaced the user's config with the leftover's contents and deleted the leftover, and the content the file had before the install was kept nowhere. The opposite choice is not safe either: a leftover can be the true original from a lost record, and overwriting it would destroy that. **Fix**: when a backup exists that the manifest does not know, stop and ask the user to move it, or back up under a name that cannot collide, instead of adopting it silently.
+**Status**: PARTLY RESOLVED (PR #322). For a JSON config file, `install --rollback` now compares the live file, less the `anvil` server, with the backup; when they differ it removes only that server and keeps the rest, so a leftover is no longer put back over the user's config. Still open: `install --write` adopts the leftover and reports `Backed up originals to <file>.anvil-bak` although the run copied nothing, and rollback deletes the leftover afterwards, so a leftover that was the true original from a lost record is gone once the server has been removed. As recorded before the fix: `_backup` in `bin/src/anvil/cli/install.py` never overwrites an existing `<file>.anvil-bak`, so that the first copy stays the pre-install original across re-runs. It applies the rule even when the install manifest has no record for the file, which is the case for a backup left by an earlier install whose record is gone, or for any file that happens to carry the name. `install --write` then records the leftover as this install's backup, the closing line from PR #312 reports `Backed up originals to <file>.anvil-bak` although this run copied nothing, and `install --rollback` restores it. Reproduced with a config file and an unrelated `.anvil-bak` beside it: rollback replaced the user's config with the leftover's contents and deleted the leftover, and the content the file had before the install was kept nowhere. The opposite choice is not safe either: a leftover can be the true original from a lost record, and overwriting it would destroy that. **Fix**: when a backup exists that the manifest does not know, stop and ask the user to move it, or back up under a name that cannot collide, instead of adopting it silently.
 
 ## Deadline tests: loosened bounds miss a single slow run, and three older tests keep narrow margins (PR #313)
 
