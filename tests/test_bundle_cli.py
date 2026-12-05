@@ -880,7 +880,7 @@ def test_bundle_manager_resolves_artifacts_against_explicit_checkout(tmp_path) -
 
 
 def test_bundle_lease_mutations_run_stale_reaper(tmp_path, monkeypatch) -> None:
-    """Bundle claim/renew/release have the same stale-state preflight as tasks."""
+    """Bundle create/claim/renew/release have the same stale-state preflight as tasks."""
     import anvil.cli.bundle as bundle_cli
 
     _seed_cli_project(tmp_path)
@@ -912,7 +912,43 @@ def test_bundle_lease_mutations_run_stale_reaper(tmp_path, monkeypatch) -> None:
         )
         assert result.exit_code == 0, result.output
 
-    assert len(calls) == 3
+    assert len(calls) == 4
+
+
+@pytest.mark.parametrize("through", ["cli", "mcp"])
+def test_bundle_create_takes_a_member_whose_bundle_claim_has_expired(
+    tmp_path, monkeypatch, through
+) -> None:
+    """A bundle whose lease has run out stays active until a command reaps
+    it. `bundle create` did not, and refused its members as taken; it worked
+    after any command that reaps, such as `anvil next`."""
+    _stale_bundle(tmp_path, monkeypatch)
+    if through == "cli":
+        created = _invoke(
+            tmp_path,
+            ["bundle", "create", "B002", "release:T001", "--prd", "release",
+             "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        )
+        assert created.exit_code == 0, created.output
+        assert json.loads(created.output)["data"]["bundle"]["task_ids"] == ["release:T001"]
+        return
+
+    import asyncio
+
+    from fastmcp import Client
+
+    from anvil.mcp_server import mcp
+
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+
+    async def call() -> object:
+        async with Client(mcp) as client:
+            return (await client.call_tool("create_bundle", {
+                "bundle_id": "B002", "prd_id": "release", "task_ids": ["release:T001"],
+                "coordinator": "coordinator", "actor": "planner", "cwd": str(tmp_path),
+            })).data
+
+    assert asyncio.run(call()) is not None
 
 
 def _stale_bundle(tmp_path, monkeypatch) -> tuple[str, list[str]]:

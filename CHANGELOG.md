@@ -118,6 +118,15 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil bundle create` (and the MCP `create_bundle` tool) refused a member
+  task as taken when the claim or bundle holding it had a lease that had run
+  out but had not been reaped yet; it went through after any command that
+  reaps, such as `anvil next`. It now reaps first, as `bundle claim`,
+  `bundle renew` and `bundle release` do.
+- `anvil task-action <task> close` with a missing or wrong closure flag
+  printed the closure model's own error: several lines, the field name
+  without its flag, and a link to a documentation page. It now prints one
+  line under the flag concerned, for example `--reason is required`.
 - `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
   `"released": true` with `--json`, when the bundle's claim had already been
   released or had gone stale. It now says there was nothing left to release
