@@ -97,9 +97,10 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   traceback. It is refused with one line, exit 1 (`--json`: code
   `claim_error`), that names the command that does release it:
   `anvil bundle release <bundle>`. `--force` does not change this. The MCP
-  `release_task` tool reports the same message for a member task. A member
-  claim whose bundle lease has already expired is told instead that it ended
-  with the bundle's coordinator claim and that there is nothing to release.
+  `release_task` tool reports the same message for a member task. For a
+  member claim whose bundle lease has already expired, `anvil release` says
+  instead that it ended with the bundle's coordinator claim and that there is
+  nothing to release.
 - `anvil restore` no longer ends in a traceback when a state file is a
   symlink, has a second hard link, is not a regular file, or `config.yaml` is
   missing. It prints one line that names the entry and exits 1, before
