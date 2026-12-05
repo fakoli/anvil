@@ -128,6 +128,21 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   directory where the config file belongs, and a write that fails (exit 1;
   `--json`: code `write_failed`). Text outside ASCII in a merged config is
   written as that text, not as `\uXXXX` escapes.
+- A checkout whose directory name ends in a space is read under its real
+  path. Claim planning and the orphan-worktree scan cut white space off the
+  paths git prints, so such a checkout was taken for the directory of the
+  shorter name. With a worktree of that shorter name beside it,
+  `anvil claim --shared-tree` checked the neighbour for uncommitted files and
+  recorded the neighbour's path, and `anvil sync --fix` removed the neighbour
+  in place of a leftover worktree, uncommitted files included. Both now use
+  the path as git prints it. A checkout that a claim made by an earlier
+  version recorded under the cut name still counts as the user's own and is
+  not removed. A main checkout whose own name ends in a space still cannot
+  take a claim. The refusal's code changes from `caller_dirty_unavailable`:
+  to `dirty_shared_tree` while the checkout has uncommitted files and the
+  claim is not asked for with `--worktree`, and to
+  `worktree_topology_invalid` in the other cases run (a clean checkout, or
+  `--worktree`).
 - `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
   `"released": true` with `--json`, when the bundle's claim had already been
   released or had gone stale. It now says there was nothing left to release
@@ -136,6 +151,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 - With `durable_store: s3` and an `s3_profile` that does not exist,
   `anvil backup` and `anvil restore` ended in a traceback. They now print one
   `Error:` line that names the profile problem.
+- The MCP `release_task` tool, asked to release a bundle's coordinator claim
+  that another command had ended a moment earlier, answered `released: true`.
+  It now answers that there is no active bundle claim, as it does for a plain
+  repeat. `anvil backup` and `anvil restore` also print the one `Error:` line
+  when the S3 endpoint URL set in the environment (`AWS_ENDPOINT_URL_S3`) is
+  not a URL.
 - The `state-ops` skill described the claims `anvil sync` reports as "never
   force-released"; they are claims still `active` after their lease expired.
   The state layer's refusal to delete a task past `ready` no longer advises

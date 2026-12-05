@@ -558,8 +558,13 @@ def test_s3_store_without_boto3_ends_in_one_error_line(tmp_path, monkeypatch, co
 
 
 @pytest.mark.parametrize("command", [["backup"], ["restore", "--yes"]])
-def test_s3_store_with_an_unknown_profile_ends_in_one_error_line(tmp_path, monkeypatch, command):
-    """An `s3_profile` that does not exist used to end in a traceback."""
+@pytest.mark.parametrize("builtin_error", [False, True])
+def test_s3_store_with_an_unknown_profile_ends_in_one_error_line(
+    tmp_path, monkeypatch, command, builtin_error
+):
+    """An `s3_profile` that does not exist used to end in a traceback. So did
+    an endpoint URL that is not one, which the client library reports with a
+    plain ValueError (`builtin_error`)."""
     import sys
     import types
 
@@ -569,7 +574,8 @@ def test_s3_store_with_an_unknown_profile_ends_in_one_error_line(tmp_path, monke
         pass
 
     def no_such_profile(**_: object) -> None:
-        raise BotoCoreError("The config profile (nope) could not be found")
+        error = ValueError if builtin_error else BotoCoreError
+        raise error("The config profile (nope) could not be found")
 
     exceptions = types.ModuleType("botocore.exceptions")
     exceptions.BotoCoreError = BotoCoreError  # type: ignore[attr-defined]

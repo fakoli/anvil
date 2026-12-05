@@ -250,13 +250,23 @@ def _git_value(args: list[str], cwd: Path, *, code: str) -> str:
         raise ClaimPlanError(code, "Git observation timed out or is unavailable")
     if result.returncode != 0:
         raise ClaimPlanError(code, "Git observation failed")
-    return result.stdout.strip()
+    return _git_line(result.stdout)
+
+
+def _git_line(stdout: str) -> str:
+    """Git's one-line answer without its line ending. Nothing else is cut: a
+    directory name may end in a space, and the path must stay the real one."""
+    return stdout.rstrip("\r\n")
 
 
 def _path_key(path: Path | str) -> str:
     return os.path.normcase(str(Path(path).resolve(strict=False)))
 
 
+# ponytail: the three readers below still cut white space off git's answer.
+# Together they give the root that names the workspace the state lives in;
+# reading a git directory or a main checkout whose name ends in a space
+# exactly would move such a project's state to another workspace.
 def _git_common_dir(cwd: Path) -> Path | None:
     result = _run_git(
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -293,6 +303,8 @@ def canonical_git_root(cwd: Path) -> Path | None:
         or not root_result.stdout.strip()
     ):
         return None
+    # Cut, as above: a main checkout whose name ends in a space keeps
+    # resolving to its common directory, as it always has.
     caller_root = Path(root_result.stdout.strip()).resolve(strict=False)
     core_worktree = _run_git(
         ["config", "--file", str(common_dir / "config"), "--get", "core.worktree"],
