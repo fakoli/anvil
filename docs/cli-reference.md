@@ -70,11 +70,13 @@
   your **project** directory, from which anvil derives the state location.
   Without it, the command uses `ANVIL_ROOT` when that is set, else the current
   working directory (the option lines below shorten this to "`ANVIL_ROOT`, then
-  cwd"). Without `--cwd`, four commands still do part of their work in the
+  cwd"). Without `--cwd`, these commands still do part of their work in the
   current working directory whatever `ANVIL_ROOT` says: `submit` (the claim
   gate reads artifacts there), `apply` (the merge check and the claim gate),
-  `merge-check` (its git checks) and `run-workflow` (step proof commands, which
-  run there even with `--cwd`). `migrate-workspace` takes the project from
+  `merge-check` (its git checks), `run-workflow` (step proof commands, which
+  run there even with `--cwd`) and the internal `hook dispatch` (its own
+  project checks, when the hook payload names no directory either).
+  `migrate-workspace` takes the project from
   `--cwd`, else the current working directory, and does not read `ANVIL_ROOT`.
   A relative `--file` on `prd parse`, `prd assess`, `prd find-decisions` and
   `prd resolve-decision` resolves against `--cwd` when given, else the current
