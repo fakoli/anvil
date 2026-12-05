@@ -9303,6 +9303,13 @@ class TestPlanTasksOrphanPrune:
         unforced, forced = _run(run())
         assert "T002 cannot be deleted, not even with prune_force=True" in unforced
         assert "Put each one back in the PRD source" in unforced
+        import sqlite3
+
+        with sqlite3.connect(state_dir / "state.db") as conn:
+            (claim_id,) = conn.execute(
+                "SELECT id FROM claims WHERE task_id = 'T002'"
+            ).fetchone()
+        assert f"T002(claimed) [claim {claim_id}]" in unforced
         assert "Release the claims" not in unforced
         assert "cannot delete task 'T002'" in forced
         assert "Put the task back in the PRD source" in forced
