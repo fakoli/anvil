@@ -2186,6 +2186,43 @@ class TestResolveBase:
         assert base.remote_checked is False
         assert "fetch failed" in (base.reason or "")
 
+    def test_no_fetch_reads_origin_as_the_local_refs_stand(
+        self, git_repo: Path, tmp_path: Path
+    ) -> None:
+        """``fetch=False`` resolves the same base from what is already known
+        and leaves the remote-tracking ref alone; the default moves it."""
+        default = _default_branch(git_repo)
+        known = _git(git_repo, "rev-parse", "HEAD")
+        origin = tmp_path / "origin.git"
+        _git(git_repo, "clone", "--bare", str(git_repo), str(origin))
+        _git(git_repo, "remote", "add", "origin", str(origin))
+        newer = _commit_file(git_repo, "later.txt", "later\n", "later")
+        _git(git_repo, "push", "origin", default)
+        # The remote has moved on; this clone last saw the older commit.
+        _git(git_repo, "update-ref", f"refs/remotes/origin/{default}", known)
+
+        base = resolve_base(git_repo, fetch=False)
+        assert base == BaseRef(
+            ref=f"origin/{default}", remote_checked=False, reason="origin not fetched"
+        )
+        assert _git(git_repo, "rev-parse", f"origin/{default}") == known
+
+        assert resolve_base(git_repo) == BaseRef(
+            ref=f"origin/{default}", remote_checked=True, reason=None
+        )
+        assert _git(git_repo, "rev-parse", f"origin/{default}") == newer
+
+    def test_no_fetch_with_no_origin_ref_uses_the_local_default(
+        self, git_repo: Path
+    ) -> None:
+        """An origin never fetched, reachable or not, names no base: the local
+        default is used, and the reason does not claim a fetch was tried."""
+        _git(git_repo, "remote", "add", "origin", str(git_repo / "nope.git"))
+        base = resolve_base(git_repo, fetch=False)
+        assert base.ref == _default_branch(git_repo)
+        assert base.remote_checked is False
+        assert base.reason == "origin not fetched and its default branch was unrecognizable"
+
 
 @pytest.mark.slow
 class TestCheckFreshness:

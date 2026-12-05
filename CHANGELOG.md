@@ -42,6 +42,17 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   a fixed surface list: a prompt to check by hand, not proof of breakage. It
   never changes the exit code, and a file already reported as a textual
   conflict is not listed again.
+- `anvil submit` and `anvil apply` now report what the task's branch really
+  changed (#299). They read from git the files committed on the branch since
+  its merge base with the integration base, and say which of them are outside
+  the claim's `expected_files` (only when the claim declares a scope), which
+  reported files the branch did not change, and which changed files were not
+  reported. Text mode adds a short block only when there is something to say;
+  `--json` always carries `data.observed_files`, with at most 200 paths per
+  list and the real totals beside them, or `{"skipped": "<reason>"}` when the
+  comparison cannot be made. The report is advisory and nothing is stored: it
+  never changes an exit code or a review decision, and it covers committed
+  changes only. `submit` does not fetch.
 
 ### Changed
 

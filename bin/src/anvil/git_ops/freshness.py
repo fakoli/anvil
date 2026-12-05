@@ -115,7 +115,7 @@ def _local_default_branch(cwd: Path) -> str | None:
     return None
 
 
-def resolve_base(cwd: Path) -> BaseRef:
+def resolve_base(cwd: Path, *, fetch: bool = True) -> BaseRef:
     """Resolve the integration base for the repo at *cwd*.
 
     Preference order:
@@ -128,6 +128,10 @@ def resolve_base(cwd: Path) -> BaseRef:
        ``remote_checked=False`` and a reason — the offline/local-first path.
     3. ``BaseRef(None, False, reason)`` when nothing resolves (not a repo,
        git missing, or no recognizable default branch). Never raises.
+
+    ``fetch=False`` is the same order without the network: nothing is
+    fetched, the refs are read as they stand, and ``remote_checked`` is
+    False with a reason.
     """
     if not cwd.is_dir():
         return BaseRef(
@@ -151,12 +155,12 @@ def resolve_base(cwd: Path) -> BaseRef:
             ref=local, remote_checked=False, reason="no remote named 'origin'"
         )
 
-    fetch = _run_git(["fetch", "origin", "--quiet"], cwd)
-    if fetch is None or fetch.returncode != 0:
+    fetched = _run_git(["fetch", "origin", "--quiet"], cwd) if fetch else None
+    if fetch and (fetched is None or fetched.returncode != 0):
         detail = (
             "timed out"
-            if fetch is None
-            else (fetch.stderr.strip() or f"exit {fetch.returncode}")
+            if fetched is None
+            else (fetched.stderr.strip() or f"exit {fetched.returncode}")
         )
         local = _local_default_branch(cwd)
         if local is None:
@@ -168,28 +172,30 @@ def resolve_base(cwd: Path) -> BaseRef:
         return BaseRef(
             ref=local, remote_checked=False, reason=f"fetch failed ({detail})"
         )
+    unchecked = None if fetch else "origin not fetched"
+    state = "fetched but" if fetch else "not fetched and"
 
     head = _run_git(
         ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], cwd
     )
     if head is not None and head.returncode == 0 and head.stdout.strip():
-        return BaseRef(ref=head.stdout.strip(), remote_checked=True, reason=None)
+        return BaseRef(ref=head.stdout.strip(), remote_checked=fetch, reason=unchecked)
     for candidate in ("origin/main", "origin/master"):
         if _ref_exists(candidate, cwd):
-            return BaseRef(ref=candidate, remote_checked=True, reason=None)
+            return BaseRef(ref=candidate, remote_checked=fetch, reason=unchecked)
 
     # Remote reachable but its default branch is unrecognizable; degrade local.
     local = _local_default_branch(cwd)
     if local is None:
         return BaseRef(
             ref=None,
-            remote_checked=True,
-            reason="origin fetched but no origin/main|master or local default found",
+            remote_checked=fetch,
+            reason=f"origin {state} no origin/main|master or local default found",
         )
     return BaseRef(
         ref=local,
-        remote_checked=True,
-        reason="origin fetched but its default branch was unrecognizable",
+        remote_checked=fetch,
+        reason=f"origin {state} its default branch was unrecognizable",
     )
 
 

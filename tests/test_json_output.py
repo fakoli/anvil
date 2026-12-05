@@ -415,6 +415,7 @@ _APPLY_KEYS = {
     "next_ready",  # T014
     "proof_path",  # B48 part 2 — path to the emitted signed AcceptanceProof (or null)
     "merge_check",  # retro-opps T007 — base-freshness block (or null)
+    "observed_files",  # #299 — what the branch committed vs scope and report
     "claim_verdict",  # evidence-contracts T005 — per-claim gate verdict (or null)
     "intent_warnings",  # evidence-contracts T008 — advisory intent linter
     "rejection",  # immutable engine-derived rejection provenance (or null)
