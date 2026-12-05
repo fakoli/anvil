@@ -122,12 +122,16 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   a key appears twice. The reader keeps the last value only, so the merge
   wrote the file back without the others (a second `mcpServers` table, for
   example). Such a file is refused with exit 2, like one with comments, and
-  the error names the key. Three failures that ended in a traceback, or in an
+  the error names the key. Failures that ended in a traceback, or in an
   error that named no file, now end in one `Error:` line with the path: a
-  config or instruction file that is not UTF-8 text or cannot be read, a
-  directory where the config file belongs, and a write that fails (exit 1;
-  `--json`: code `write_failed`). Text outside ASCII in a merged config is
-  written as that text, not as `\uXXXX` escapes.
+  config or instruction file that is not UTF-8 text, a config that cannot be
+  read or whose directory cannot be searched, a directory where the config
+  file belongs, and a write that fails during the install or during
+  `--rollback` (exit 1; `--json`: code `write_failed`). After a failed
+  install write the line names `--rollback` only when the install was
+  recorded. Text outside ASCII in a merged config is written as that text,
+  not as `\uXXXX` escapes. The `--write` help no longer says that every
+  harness gets an instruction file; only codex does.
 - A checkout whose directory name ends in a space is read under its real
   path. Claim planning and the orphan-worktree scan cut white space off the
   paths git prints, so such a checkout was taken for the directory of the
