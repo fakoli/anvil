@@ -13210,7 +13210,7 @@ class SqliteBackend:
             raise EventRejected("claim.released: event actor mismatch.")
         self._reject_claim_replay_collision(conn, claim_id, "claim.released")
         row = conn.execute(
-            "SELECT status, bundle_claim_id, claimed_by FROM claims WHERE id = ?",
+            "SELECT status, bundle_claim_id, claimed_by, task_id FROM claims WHERE id = ?",
             (claim_id,),
         ).fetchone()
         if row is None:
@@ -13238,6 +13238,24 @@ class SqliteBackend:
                 warn_action="claim.released",
                 warn_target_id=claim_id or "",
             )
+        if current_status != "active":
+            # Force can release a claim that already went stale. By then
+            # another claim may hold the task, and the write below would
+            # return that claim's task to 'ready': its holder could no longer
+            # submit and nobody else could claim. Refused here, not skipped in
+            # the write, so logs written before this check replay unchanged.
+            holder = conn.execute(
+                "SELECT id, claimed_by FROM claims WHERE task_id = ? AND status = 'active' "
+                "ORDER BY id LIMIT 1",
+                (row[3],),
+            ).fetchone()
+            if holder is not None:
+                raise EventRejected(
+                    f"claim.released: claim '{claim_id}' is {current_status} and task "
+                    f"'{row[3]}' has since been claimed by '{holder[1]}' (claim "
+                    f"'{holder[0]}'). Releasing it would take the task away from that "
+                    "claim. A stale claim holds nothing, so there is nothing to release."
+                )
 
     def _write_claim_released(
         self,

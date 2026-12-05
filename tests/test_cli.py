@@ -6859,6 +6859,45 @@ class TestReleaseCommand:
         assert error["authenticated"] is False
 
 
+    def test_force_release_of_a_stale_claim_is_refused_once_the_task_is_claimed_again(
+        self, tmp_path: Path
+    ) -> None:
+        """One error line and exit 1, not a traceback, and the new holder keeps
+        the task. The release used to succeed and return the task to 'ready'
+        under the new holder's active claim."""
+        import sqlite3 as _sqlite3
+
+        _do_init_and_plan(tmp_path, with_git=False)
+        task_id = _get_first_ready_task_id(tmp_path)
+        assert task_id is not None
+        old_claim = self._claim_task(tmp_path, task_id)
+        db_path = tmp_path / ".anvil" / "state.db"
+        conn = _sqlite3.connect(str(db_path))
+        conn.execute(
+            "UPDATE claims SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (old_claim,),
+        )
+        conn.commit()
+        conn.close()
+        second = _invoke_cmd(tmp_path, ["claim", task_id, "--actor", "agent-second"])
+        assert second.exit_code == 0, second.output
+
+        release = ["release", old_claim, "--actor", "agent-test", "--force"]
+        refused = _invoke_cmd(tmp_path, release)
+        assert refused.exit_code == 1, refused.output
+        assert "has since been claimed by 'agent-second'" in " ".join(refused.output.split())
+        as_json = _invoke_cmd(tmp_path, [*release, "--json"])
+        assert as_json.exit_code == 1, as_json.output
+        assert json.loads(as_json.output)["error"]["code"] == "event_rejected"
+
+        conn = _sqlite3.connect(str(db_path))
+        claims = dict(conn.execute("SELECT claimed_by, status FROM claims").fetchall())
+        task_status = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()[0]
+        conn.close()
+        assert claims == {"agent-test": "stale", "agent-second": "active"}
+        assert task_status == "claimed"
+
+
 # ---------------------------------------------------------------------------
 # Phase 4 — renew command
 # ---------------------------------------------------------------------------
