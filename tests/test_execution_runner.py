@@ -93,7 +93,7 @@ def test_admission_repair_preserves_large_work_packet_and_current_proof(
         assert "active_claim" not in assignment["instructions"]
         packet = (retained / "packet.txt").read_bytes()
         assert len(packet) > 32000
-        assert json.loads(packet.split(b"\n\n", 1)[1])["active_claim"]["id"] == admitted["claim_id"]
+        assert json.loads(packet)["active_claim"]["id"] == admitted["claim_id"]
         evidence = backend.get_latest_evidence(task.id)
         assert evidence.proofs[0].evidence_core.claim_id == admitted["claim_id"]
     finally:
