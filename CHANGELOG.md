@@ -14,6 +14,13 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   directory named by `ANVIL_ANTIGRAVITY_PLUGIN`; `--rollback` runs
   `agy plugin uninstall anvil`. Without `--write` it prints the command only.
 - `anvil-state` is installed as a second name for the `anvil` command.
+- `anvil merge-check <task>` now also probes the task's branch against every
+  other active claim's branch. Two branches that are each clean against the
+  base but conflict with each other are reported while both are still in
+  flight, with the sibling's task, branch, holder and conflicting files
+  (`--json`: `data.siblings`). The list is advisory: it never changes the
+  exit code and `anvil apply` does not read it. A probe that cannot run is
+  listed as skipped with a reason, and at most 20 siblings are considered.
 
 ### Changed
 

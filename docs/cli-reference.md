@@ -2100,6 +2100,16 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   would-be merge result in a throwaway worktree (`--json`); exit 1 when
   stale, conflicted, or a merged-tree check fails. See also the
   `merge_check` config knob on [`anvil apply`](#apply).
+  The same textual probe also runs against every other active claim's
+  branch, and the siblings that conflict are listed with task, branch,
+  holder and conflicting files. JSON: `data.siblings` (`error.siblings`
+  when the check fails) holds `probed` (siblings that got a verdict),
+  `truncated`, `conflicts` (`[]` when nothing collides) and `skipped`.
+  The sibling list is advisory: it never changes the exit code and
+  `anvil apply` does not read it. A sibling probe that cannot run (branch
+  missing, git older than 2.38, timeout) appears under `skipped` with a
+  `reason`, never as a conflict. At most 20 siblings are considered, in
+  task-id order; `truncated` is `true` when more were left out.
 - `anvil progress <task> <phase>` — Record a structured progress phase
   (`build`, `tests`, …) as a `progress.noted` audit event; task status
   never changes and no claim is required (`--detail`, `--actor`, `--json`).

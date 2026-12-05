@@ -11512,7 +11512,7 @@ Task whose merged-tree check fails deterministically.
 """
 
 
-def _setup_merge_check_project(tmp_path: Path) -> None:
+def _setup_merge_check_project(tmp_path: Path, prd: str = _MERGE_CHECK_PRD) -> None:
     """git init + anvil init + the merge-check PRD, planned and promoted."""
     import subprocess as _subprocess
 
@@ -11529,7 +11529,7 @@ def _setup_merge_check_project(tmp_path: Path) -> None:
         cwd=str(tmp_path), check=True, capture_output=True,
     )
     _do_init(tmp_path, name="Merge Check Project")
-    _write_prd(tmp_path, _MERGE_CHECK_PRD)
+    _write_prd(tmp_path, prd)
     _invoke_cmd(tmp_path, ["prd", "parse"])
     _invoke_cmd(tmp_path, ["prd", "review"])
     _invoke_cmd(tmp_path, ["prd", "review", "--approve"])
@@ -11661,6 +11661,306 @@ class TestMergeCheck:
         assert result.exit_code == 1
         envelope = json.loads(result.output.strip().splitlines()[-1])
         assert envelope["error"]["code"] == "branch_not_found"
+
+
+# ---------------------------------------------------------------------------
+# merge-check sibling probe — active claim branches against each other
+# ---------------------------------------------------------------------------
+
+
+_SIBLING_PRD = _MERGE_CHECK_PRD + """
+### T003: Third task
+
+**Feature:** F001
+
+A third claimable task, so one check can have two siblings.
+
+**Acceptance criteria:**
+
+- echo runs.
+
+**Verification:**
+
+- `echo merged-ok`
+"""
+
+# The `data` keys `merge-check --json` emitted before the sibling probe.
+_MERGE_CHECK_KEYS = {
+    "task_id", "branch", "base_ref", "remote_checked", "base_reason",
+    "behind_count", "has_conflicts", "conflict_probe", "reason", "checks",
+    "checks_error", "ok",
+}
+_NO_SIBLINGS = {"probed": 0, "truncated": False, "conflicts": [], "skipped": []}
+
+
+def _claim_with_commit(
+    tmp_path: Path, task_id: str, files: dict[str, str]
+) -> dict[str, Any]:
+    """Claim *task_id* on a new branch off the default branch and commit
+    *files* there. Returns the claim record (its ``branch`` included)."""
+    default = "main" if _git_out(tmp_path, "branch", "--list", "main") else "master"
+    _git_out(tmp_path, "checkout", default)
+    result = _invoke_cmd(
+        tmp_path, ["claim", task_id, "--actor", f"agent-{task_id.lower()}", "--json"]
+    )
+    assert result.exit_code == 0, result.output
+    claim = json.loads(result.output.strip().splitlines()[-1])["data"]["claim"]
+    for name, content in files.items():
+        (tmp_path / name).write_text(content, encoding="utf-8")
+        _git_out(tmp_path, "add", name)
+    _git_out(tmp_path, "commit", "-m", f"{task_id} work")
+    return claim
+
+
+def _merge_check_json(tmp_path: Path, *args: str) -> tuple[int, dict[str, Any]]:
+    """Run ``merge-check --json``; returns (exit code, data or error block)."""
+    result = _invoke_cmd(tmp_path, ["merge-check", *args, "--json"])
+    envelope = json.loads(result.output.strip().splitlines()[-1])
+    return result.exit_code, envelope.get("data") or envelope["error"]
+
+
+def _conflict_entry(claim: dict[str, Any], *files: str) -> dict[str, Any]:
+    return {
+        "task_id": claim["task_id"],
+        "claim_id": claim["id"],
+        "branch": claim["branch"],
+        "claimed_by": claim["claimed_by"],
+        "files": list(files),
+    }
+
+
+@pytest.mark.slow
+class TestMergeCheckSiblings:
+    @pytest.mark.parametrize("mode", ["off", "advisory", "strict"])
+    def test_conflicting_sibling_reported_and_exit_code_unchanged(
+        self, tmp_path: Path, mode: str
+    ) -> None:
+        """Two claim branches, each clean against the base, that conflict
+        with each other: the sibling is named, and the exit code is the one
+        the same check returned before the sibling existed."""
+        _setup_merge_check_project(tmp_path)
+        _append_config(tmp_path, f'merge_check: "{mode}"\n')
+        own = _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+        runs = (("T001",), ("T001", "--run-checks"))
+
+        before = [_merge_check_json(tmp_path, *args) for args in runs]
+        assert [code for code, _ in before] == [0, 0]
+        for _, data in before:
+            assert data["siblings"] == _NO_SIBLINGS
+
+        sibling = _claim_with_commit(tmp_path, "T002", {"README.md": "from T002\n"})
+        events = (tmp_path / ".anvil" / "events.jsonl").read_bytes()
+        git_state = [
+            _git_out(tmp_path, *args)
+            for args in (("for-each-ref",), ("status", "--porcelain"), ("stash", "list"))
+        ]
+
+        after = [_merge_check_json(tmp_path, *args) for args in runs]
+        assert [code for code, _ in after] == [0, 0]
+        for (_, old), (_, new) in zip(before, after, strict=True):
+            assert new["siblings"] == {
+                "probed": 1,
+                "truncated": False,
+                "conflicts": [_conflict_entry(sibling, "README.md")],
+                "skipped": [],
+            }
+            # Every pre-existing key keeps its name and its value.
+            assert set(new) == _MERGE_CHECK_KEYS | {"siblings"}
+            assert {key: new[key] for key in _MERGE_CHECK_KEYS} == {
+                key: old[key] for key in _MERGE_CHECK_KEYS
+            }
+            assert (new["branch"], new["has_conflicts"]) == (own["branch"], False)
+
+        # Read-only: no event appended, no ref moved, working tree untouched.
+        assert (tmp_path / ".anvil" / "events.jsonl").read_bytes() == events
+        assert git_state == [
+            _git_out(tmp_path, *args)
+            for args in (("for-each-ref",), ("status", "--porcelain"), ("stash", "list"))
+        ]
+
+    @pytest.mark.parametrize("mode", ["advisory", "strict"])
+    def test_sibling_conflict_does_not_change_a_failing_exit(
+        self, tmp_path: Path, mode: str
+    ) -> None:
+        _setup_merge_check_project(tmp_path)
+        _append_config(tmp_path, f'merge_check: "{mode}"\n')
+        _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+        _advance_default_branch(tmp_path, 1)
+        before_code, before = _merge_check_json(tmp_path, "T001")
+        assert before_code == 1
+
+        sibling = _claim_with_commit(tmp_path, "T002", {"README.md": "from T002\n"})
+        after_code, after = _merge_check_json(tmp_path, "T001")
+
+        assert after_code == 1
+        assert (after["code"], after["message"]) == (before["code"], before["message"])
+        assert after["siblings"]["conflicts"] == [_conflict_entry(sibling, "README.md")]
+
+    def test_text_names_sibling_branch_holder_and_files(self, tmp_path: Path) -> None:
+        _setup_merge_check_project(tmp_path)
+        _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+
+        # A single active claim: nothing to say, so no section at all.
+        alone = _invoke_cmd(tmp_path, ["merge-check", "T001"])
+        assert alone.exit_code == 0, alone.output
+        assert "Sibling" not in alone.output
+
+        sibling = _claim_with_commit(tmp_path, "T002", {"README.md": "from T002\n"})
+        result = _invoke_cmd(tmp_path, ["merge-check", "T001"])
+
+        assert result.exit_code == 0, result.output
+        assert "Sibling claim branches (advisory" in result.output
+        assert (
+            f"CONFLICT  T002 ({sibling['branch']}, held by "
+            f"'{sibling['claimed_by']}'): README.md"
+        ) in result.output
+        assert "Result: OK" in result.output
+
+    def test_clean_sibling_is_not_listed(self, tmp_path: Path) -> None:
+        _setup_merge_check_project(tmp_path)
+        _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+        _claim_with_commit(tmp_path, "T002", {"other.txt": "from T002\n"})
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert code == 0
+        assert data["siblings"] == {**_NO_SIBLINGS, "probed": 1}
+        assert "Sibling" not in _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
+
+    def test_missing_sibling_branch_is_skipped_with_a_reason(
+        self, tmp_path: Path
+    ) -> None:
+        _setup_merge_check_project(tmp_path)
+        own = _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+        sibling = _claim_with_commit(tmp_path, "T002", {"README.md": "from T002\n"})
+        _git_out(tmp_path, "checkout", own["branch"])
+        _git_out(tmp_path, "branch", "-D", sibling["branch"])
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert code == 0
+        assert data["siblings"] == {
+            **_NO_SIBLINGS,
+            "skipped": [
+                {
+                    "task_id": "T002",
+                    "claim_id": sibling["id"],
+                    "branch": sibling["branch"],
+                    "reason": f"branch '{sibling['branch']}' not found",
+                }
+            ],
+        }
+        text = _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
+        assert f"skipped   T002 ({sibling['branch']}): branch" in text
+        assert "CONFLICT" not in text
+
+    def test_claims_on_the_checked_branch_are_not_siblings(
+        self, tmp_path: Path
+    ) -> None:
+        """Bundle members share one branch; probing it against itself would
+        only spend the cap."""
+        import importlib
+        from types import SimpleNamespace
+
+        claims = [
+            SimpleNamespace(task_id=task_id, id=claim_id, branch=branch)
+            for task_id, claim_id, branch in (
+                ("T003", "C003", "agent/other"),
+                ("T002", "C002", "agent/shared"),
+                ("T001", "C001", "agent/shared"),
+            )
+        ]
+        backend = SimpleNamespace(list_active_claims=lambda: claims)
+
+        siblings, truncated = importlib.import_module(
+            "anvil.cli.merge_check"
+        )._sibling_claims(backend, "T001", "agent/shared", tmp_path)
+
+        assert [(c.task_id, branch) for c, branch in siblings] == [
+            ("T003", "agent/other")
+        ]
+        assert truncated is False
+
+    def test_sibling_without_a_branch_is_skipped_not_probed(
+        self, tmp_path: Path
+    ) -> None:
+        import importlib
+        from types import SimpleNamespace
+
+        merge_check_mod = importlib.import_module("anvil.cli.merge_check")
+        claim = SimpleNamespace(task_id="T002", id="C002", claimed_by="agent-t002")
+
+        report = merge_check_mod._probe_siblings(
+            "agent/t001", [(claim, None)], False, tmp_path
+        )
+
+        assert report == {
+            **_NO_SIBLINGS,
+            "skipped": [
+                {
+                    "task_id": "T002",
+                    "claim_id": "C002",
+                    "branch": None,
+                    "reason": "no branch recorded for this claim",
+                }
+            ],
+        }
+
+    def test_cap_truncates_in_task_id_order(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import importlib
+
+        _setup_merge_check_project(tmp_path, _SIBLING_PRD)
+        _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+        # Claimed out of order: the probe order is by task id, not claim age.
+        _claim_with_commit(tmp_path, "T003", {"README.md": "from T003\n"})
+        second = _claim_with_commit(tmp_path, "T002", {"README.md": "from T002\n"})
+        monkeypatch.setattr(
+            importlib.import_module("anvil.cli.merge_check"), "_MAX_SIBLINGS", 1
+        )
+
+        code, data = _merge_check_json(tmp_path, "T001")
+
+        assert code == 0
+        assert data["siblings"] == {
+            "probed": 1,
+            "truncated": True,
+            "conflicts": [_conflict_entry(second, "README.md")],
+            "skipped": [],
+        }
+        text = _invoke_cmd(tmp_path, ["merge-check", "T001"]).output
+        assert "truncated: only the first 1 sibling claims" in text
+
+    def test_apply_ignores_a_conflicting_sibling_under_strict(
+        self, tmp_path: Path
+    ) -> None:
+        """`apply` shares the base probe, not the sibling one: a strict
+        approval still goes through and its block carries no sibling data."""
+        _setup_merge_check_project(tmp_path)
+        _append_config(tmp_path, "merge_check: strict\n")
+        own = _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+        submitted = _invoke_cmd(
+            tmp_path,
+            [
+                "submit", "T001",
+                "--commands", "echo merged-ok",
+                "--files-changed", "README.md",
+                "--actor", own["claimed_by"],
+            ],
+        )
+        assert submitted.exit_code == 0, submitted.output
+        _claim_with_commit(tmp_path, "T002", {"README.md": "from T002\n"})
+
+        result = _invoke_cmd(
+            tmp_path, ["apply", "T001", "--approve", "--reviewer", "rv", "--json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output.strip().splitlines()[-1])["data"]
+        assert data["status"] == "done"
+        assert data["merge_check"]["stale"] is False
+        assert "siblings" not in data["merge_check"]
 
 
 # ---------------------------------------------------------------------------

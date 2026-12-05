@@ -33,6 +33,7 @@ __all__ = [
     "BaseRef",
     "FreshnessReport",
     "check_freshness",
+    "probe_conflicts",
     "resolve_base",
 ]
 
@@ -177,27 +178,46 @@ def resolve_base(cwd: Path) -> BaseRef:
 
 def _conflict_probe(
     base_ref: str, branch: str, cwd: Path
-) -> tuple[bool | None, str]:
+) -> tuple[bool | None, str, list[str]]:
     """Textual-conflict probe via ``git merge-tree --write-tree``.
 
-    Returns ``(has_conflicts, probe_label)``. Writes tree objects to the
-    object db only — the working tree and index are never touched. Exit 0 =
-    clean merge, exit 1 = conflicts; anything else (including an "unknown
-    option" error on git < 2.38) reports the probe as skipped, not failed.
+    Returns ``(has_conflicts, probe_label, conflicting_paths)``. Writes tree
+    objects to the object db only — the working tree and index are never
+    touched. Exit 0 = clean merge, exit 1 = conflicts; anything else
+    (including an "unknown option" error on git < 2.38) reports the probe as
+    skipped, not failed.
     """
     result = _run_git(
         ["merge-tree", "--write-tree", "--name-only", base_ref, branch], cwd
     )
     if result is None:
-        return None, "skipped: merge-tree timed out or git missing"
+        return None, "skipped: merge-tree timed out or git missing", []
     if result.returncode == 0:
-        return False, "merge-tree"
+        return False, "merge-tree", []
     if result.returncode == 1:
-        return True, "merge-tree"
+        # stdout: tree oid, the conflicted paths, a blank line, then messages.
+        paths = result.stdout.split("\n\n", 1)[0].splitlines()[1:]
+        return True, "merge-tree", sorted(set(paths))
     detail = result.stderr.strip().splitlines()[0] if result.stderr.strip() else (
         f"exit {result.returncode}"
     )
-    return None, f"skipped: {detail}"
+    return None, f"skipped: {detail}", []
+
+
+def probe_conflicts(
+    branch: str, other: str, *, cwd: Path
+) -> tuple[bool | None, str, list[str]]:
+    """Textual-conflict probe between two branches, neither being the base.
+
+    The same merge-tree probe ``check_freshness`` runs, with *other* in the
+    base position. Returns ``(has_conflicts, probe_label, conflicting_paths)``.
+    A missing ref reads as skipped: merge-tree exits 1 for a nonexistent ref
+    too, which would otherwise be a false conflict. Never raises.
+    """
+    for ref in (other, branch):
+        if not _ref_exists(ref, cwd):
+            return None, f"skipped: branch '{ref}' not found", []
+    return _conflict_probe(other, branch, cwd)
 
 
 def check_freshness(
@@ -256,7 +276,7 @@ def check_freshness(
             behind = None
             reason = f"unparseable rev-list output: {count.stdout.strip()!r}"
 
-    has_conflicts, probe = _conflict_probe(resolved.ref, branch, cwd)
+    has_conflicts, probe, _ = _conflict_probe(resolved.ref, branch, cwd)
     return FreshnessReport(
         base=resolved,
         behind_count=behind,

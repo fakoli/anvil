@@ -16,6 +16,11 @@ Exit contract: 0 when the branch is fresh (or the freshness probe degraded —
 offline is not a failure; strict gating lives in the T007 apply knob),
 1 when the branch is verifiably stale, textually conflicted, or any
 merged-tree check exits non-zero.
+
+Sibling probe: the same textual probe also runs against every other active
+claim's branch, so two branches that are each clean against the base but
+conflict with each other are seen while both are still in flight. It is
+advisory — reported, never part of the exit contract above.
 """
 
 from __future__ import annotations
@@ -24,20 +29,35 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import typer
 
+from anvil.cli._actor_output import safe_actor_label
 from anvil.cli._helpers import _resolve_state_dir
 from anvil.cli._json import JSON_OPTION, emit_success, fail, fail_with
 from anvil.git_ops.branch import _GIT_TIMEOUT_SECONDS
-from anvil.git_ops.freshness import FreshnessReport, check_freshness, resolve_base
+from anvil.git_ops.freshness import (
+    FreshnessReport,
+    check_freshness,
+    probe_conflicts,
+    resolve_base,
+)
 from anvil.naming import safe_path_component
+
+if TYPE_CHECKING:
+    from anvil.state.models import Claim
 
 _COMMAND = "merge-check"
 
 # Generous per-command budget: verification commands are test suites, not
 # probes. A hung command must not wedge the CLI forever.
 _CHECK_TIMEOUT_SECONDS = 600
+
+# Sibling claims considered per run; the report says when this cut the list.
+# Each probe is timeout-bounded, so the worst case is every probe timing out
+# in turn. Add an overall deadline if that is ever seen in practice.
+_MAX_SIBLINGS = 20
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str] | None:
@@ -94,6 +114,78 @@ def _branch_for_task(
         if refs is not None and refs.returncode == 0 and refs.stdout.strip():
             return refs.stdout.strip().splitlines()[0]
     return None
+
+
+def _sibling_claims(
+    backend,  # noqa: ANN001
+    task_id: str,
+    branch: str,
+    project_root: Path,
+) -> tuple[list[tuple[Claim, str | None]], bool]:
+    """Other active claims with their branches, plus whether the cap cut any.
+
+    Sorted by task id so the probed set is deterministic. Claims already
+    recorded on *branch* (bundle members share one) are not siblings.
+    """
+    others = sorted(
+        (
+            c
+            for c in backend.list_active_claims()
+            if c.task_id != task_id and c.branch != branch
+        ),
+        key=lambda c: (c.task_id, c.id),
+    )
+    return (
+        [
+            (c, c.branch or _branch_for_task(backend, c.task_id, project_root))
+            for c in others[:_MAX_SIBLINGS]
+        ],
+        len(others) > _MAX_SIBLINGS,
+    )
+
+
+def _probe_siblings(
+    branch: str,
+    siblings: list[tuple[Claim, str | None]],
+    truncated: bool,
+    project_root: Path,
+) -> dict[str, Any]:
+    """Advisory report of *branch* against each sibling claim branch.
+
+    Object-db only, like the base probe. A sibling may be released, rejected
+    or rebased before it merges, so nothing here feeds the exit code.
+    """
+    probed = 0
+    conflicts: list[dict[str, object]] = []
+    skipped: list[dict[str, object]] = []
+    for claim, sibling_branch in siblings:
+        entry: dict[str, object] = {
+            "task_id": claim.task_id,
+            "claim_id": claim.id,
+            "branch": sibling_branch,
+        }
+        if sibling_branch is None:
+            skipped.append({**entry, "reason": "no branch recorded for this claim"})
+            continue
+        # One verdict per sibling. A second, non-textual verdict goes here,
+        # beside the textual one.
+        has_conflicts, label, files = probe_conflicts(
+            branch, sibling_branch, cwd=project_root
+        )
+        if has_conflicts is None:
+            skipped.append({**entry, "reason": label.removeprefix("skipped: ")})
+            continue
+        probed += 1
+        if has_conflicts:
+            conflicts.append(
+                {**entry, "claimed_by": claim.claimed_by, "files": files}
+            )
+    return {
+        "probed": probed,
+        "truncated": truncated,
+        "conflicts": conflicts,
+        "skipped": skipped,
+    }
 
 
 def _merged_tree_commit(
@@ -197,6 +289,7 @@ def _json_data(
     report: FreshnessReport,
     checks: list[dict[str, object]],
     checks_error: str | None,
+    siblings: dict[str, Any],
 ) -> dict[str, object]:
     return {
         "task_id": task_id,
@@ -210,6 +303,7 @@ def _json_data(
         "reason": report.reason,
         "checks": checks,
         "checks_error": checks_error,
+        "siblings": siblings,
     }
 
 
@@ -241,6 +335,9 @@ def merge_check(
     runs the task's verification commands against the would-be merge result
     in a throwaway worktree — the user's working tree and current branch are
     never touched.
+
+    Also lists the other active claim branches that textually conflict with
+    this one. That list is advisory and never changes the exit code.
 
     Exit 0 when fresh (or offline-degraded); exit 1 when verifiably stale,
     conflicted, or a merged-tree check fails.
@@ -284,11 +381,15 @@ def merge_check(
             raise typer.Exit(code=1)
 
         verification_commands = list(task.verification.commands)
+        sibling_claims, truncated = _sibling_claims(
+            backend, task_id, branch, project_root
+        )
     finally:
         backend.close()
 
     base = resolve_base(project_root)
     report = check_freshness(branch, cwd=project_root, base=base)
+    siblings = _probe_siblings(branch, sibling_claims, truncated, project_root)
 
     checks: list[dict[str, object]] = []
     checks_error: str | None = None
@@ -340,7 +441,7 @@ def merge_check(
     ok = not stale and not conflicted and not failed_checks
 
     if json_output:
-        data = _json_data(task_id, branch, report, checks, checks_error)
+        data = _json_data(task_id, branch, report, checks, checks_error, siblings)
         data["ok"] = ok
         if ok:
             emit_success(_COMMAND, data)
@@ -386,6 +487,24 @@ def merge_check(
             code = check["exit_code"]
             status = "PASS" if code == 0 else f"FAIL ({check['detail'] or f'exit {code}'})"
             typer.echo(f"  Check:     {status}  $ {check['command']}")
+    if siblings["conflicts"] or siblings["skipped"] or siblings["truncated"]:
+        typer.echo("  Sibling claim branches (advisory, never changes the result):")
+        for item in siblings["conflicts"]:
+            typer.echo(
+                f"    CONFLICT  {item['task_id']} ({item['branch']}, held by "
+                f"{safe_actor_label(item['claimed_by'])}): "
+                f"{', '.join(item['files'])}"
+            )
+        for item in siblings["skipped"]:
+            typer.echo(
+                f"    skipped   {item['task_id']} ({item['branch'] or 'no branch'}): "
+                f"{item['reason']}"
+            )
+        if siblings["truncated"]:
+            typer.echo(
+                f"    truncated: only the first {_MAX_SIBLINGS} sibling claims "
+                "(by task id) were considered"
+            )
 
     if ok:
         typer.echo("Result: OK — branch is fresh against its base.")
