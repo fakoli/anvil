@@ -120,6 +120,11 @@ manifests directly instead: `packaging/gemini/gemini-extension.json` and
 `packaging/openhands/config.toml.snippet`. Aider has no MCP client, so it's
 intentionally absent.
 
+A merge needs a file of plain JSON. Editor settings files, such as Zed's
+`settings.json`, often carry comments or trailing commas. `anvil install` does
+not rewrite such a file: it stops with exit 2, writes nothing, and names the
+command that prints the block to add by hand, `anvil mcp-config <harness>`.
+
 ## Or just use the CLI
 
 ```bash

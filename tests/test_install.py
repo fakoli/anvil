@@ -257,6 +257,52 @@ def test_write_json_preserves_unrelated_server(sandbox: dict[str, Path]) -> None
     assert "anvil" in data["mcpServers"]
 
 
+@pytest.mark.parametrize(
+    ("original", "reason"),
+    [
+        ('// my settings\n{\n  "theme": "One Dark",\n}\n', "is not plain JSON"),
+        ('{"theme": "One Dark", "vim_mode": true,}\n', "is not plain JSON"),
+        ('["not", "an", "object"]\n', "does not hold a JSON object"),
+        ('{"theme": "One Dark", "context_servers": ["a list"]}\n', "is not a JSON object"),
+    ],
+    ids=["comments", "trailing-comma", "array", "server-table-not-an-object"],
+)
+@pytest.mark.parametrize("flags", [[], ["--write"]], ids=["dry-run", "write"])
+def test_a_config_that_cannot_be_merged_is_refused_and_left_alone(
+    sandbox: dict[str, Path], original: str, reason: str, flags: list[str]
+) -> None:
+    """Editor settings files often carry comments or trailing commas. Install
+    used to treat such a file as empty, report "merged", and write a file
+    holding only the anvil server: every setting the user had was gone. It
+    is refused in dry-run and in --write, and nothing is touched."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(original)
+
+    result = runner.invoke(app, ["install", "zed", *flags], catch_exceptions=False)
+
+    assert result.exit_code == 2, result.stdout + result.stderr
+    message = " ".join(result.stderr.split())
+    assert reason in message
+    assert "anvil mcp-config zed" in message and "`context_servers`" in message
+    assert cfg.read_text() == original
+    assert sorted(p.name for p in cfg.parent.iterdir()) == ["settings.json"]
+    assert not (sandbox["project"] / "AGENTS.md").exists()
+    assert not (sandbox["home"] / ".anvil" / "install-log.json").exists()
+
+
+def test_an_empty_config_file_is_still_merged_into(sandbox: dict[str, Path]) -> None:
+    """An empty file holds nothing to lose, so it is not refused."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("\n")
+
+    result = runner.invoke(app, ["install", "zed", "--write"], catch_exceptions=False)
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert list(json.loads(cfg.read_text())) == ["context_servers"]
+
+
 def test_codex_never_touches_config_toml(sandbox: dict[str, Path]) -> None:
     """Codex goes native: anvil must NOT hand-edit ~/.codex/config.toml (the thing
     that corrupted it). A pre-existing config is left byte-for-byte untouched."""
