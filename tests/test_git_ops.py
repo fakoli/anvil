@@ -26,7 +26,12 @@ from anvil.git_ops.branch import (
     is_git_repo,
     use_named_branch,
 )
-from anvil.git_ops.freshness import BaseRef, check_freshness, resolve_base
+from anvil.git_ops.freshness import (
+    BaseRef,
+    check_freshness,
+    probe_conflicts,
+    resolve_base,
+)
 from anvil.git_ops.worktree import (
     ClaimGitMutationTracker,
     ClaimPlanError,
@@ -2275,3 +2280,224 @@ class TestCheckFreshness:
 
         assert _git(git_repo, "status", "--porcelain") == ""
         assert _default_branch(git_repo) == default
+
+
+def _two_branches(repo: Path, edits: dict[str, tuple[str, str]]) -> None:
+    """Create ``one`` and ``two`` off the default branch, each committing its
+    side of *edits* (``{file: (content_on_one, content_on_two)}``)."""
+    default = _default_branch(repo)
+    for index, name in enumerate(("one", "two")):
+        _git(repo, "checkout", "-b", name, default)
+        for filename, contents in edits.items():
+            _commit_file(repo, filename, contents[index], f"{name} edit")
+    _git(repo, "checkout", default)
+
+
+@pytest.mark.slow
+class TestProbeConflicts:
+    def test_branches_clean_against_base_conflict_with_each_other(
+        self, git_repo: Path
+    ) -> None:
+        """Each branch merges into the base cleanly; the pair does not."""
+        _two_branches(
+            git_repo,
+            {"README.md": ("one\n", "two\n"), "b.txt": ("one\n", "two\n")},
+        )
+        for name in ("one", "two"):
+            report = check_freshness(name, cwd=git_repo)
+            assert (report.behind_count, report.has_conflicts) == (0, False)
+
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            True, "merge-tree", ["README.md", "b.txt"],
+        )
+
+    def test_disjoint_branches_are_clean(self, git_repo: Path) -> None:
+        default = _default_branch(git_repo)
+        for name in ("one", "two"):
+            _git(git_repo, "checkout", "-b", name, default)
+            _commit_file(git_repo, f"{name}.txt", f"{name}\n", f"{name} file")
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            False, "merge-tree", [],
+        )
+
+    def test_missing_other_branch_is_skipped_not_a_conflict(
+        self, git_repo: Path
+    ) -> None:
+        _git(git_repo, "branch", "one")
+        assert probe_conflicts("one", "gone", cwd=git_repo) == (
+            None, "skipped: branch 'gone' not found", [],
+        )
+
+    @pytest.mark.parametrize(
+        ("branch", "other"),
+        [
+            ("gone", "one"),      # the caller's own branch is not checked here
+            ("one", "treetag"),   # resolves, but is a tree, not a commit
+            ("one", "^one"),      # resolves as a revision expression
+        ],
+    )
+    def test_exit_1_without_a_conflicted_path_is_skipped_not_a_conflict(
+        self, git_repo: Path, branch: str, other: str
+    ) -> None:
+        """merge-tree exits 1 for anything it cannot merge, not only for
+        conflicts. Without a conflicted path that is not a conflict."""
+        _git(git_repo, "branch", "one")
+        _git(git_repo, "tag", "treetag", "one^{tree}")
+
+        has_conflicts, label, files = probe_conflicts(branch, other, cwd=git_repo)
+
+        assert (has_conflicts, files) == (None, [])
+        assert label.startswith("skipped: ")
+        assert "not found" not in label  # the ref-exists check passed
+
+    def test_ref_deleted_mid_probe_is_skipped_not_a_conflict(
+        self, git_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_branches(git_repo, {"README.md": ("one\n", "two\n")})
+        real_run_git = freshness_mod._run_git
+
+        def delete_then_run(args: list[str], cwd: Path):  # type: ignore[no-untyped-def]
+            if args[0] == "merge-tree":
+                _git(git_repo, "branch", "-D", "two")
+            return real_run_git(args, cwd)
+
+        monkeypatch.setattr(freshness_mod, "_run_git", delete_then_run)
+        has_conflicts, label, files = probe_conflicts("one", "two", cwd=git_repo)
+
+        assert (has_conflicts, files) == (None, [])
+        assert label.startswith("skipped: ") and "two" in label
+
+    def test_base_probe_still_reads_every_exit_1_as_a_conflict(
+        self, git_repo: Path
+    ) -> None:
+        """The stricter reading is the sibling probe's alone: what
+        ``check_freshness`` and ``anvil apply`` see has not changed."""
+        _git(git_repo, "branch", "one")
+        _git(git_repo, "tag", "treetag", "one^{tree}")
+
+        assert freshness_mod._conflict_probe("treetag", "one", git_repo) == (
+            True, "merge-tree", [],
+        )
+
+    def test_git_missing_does_not_read_as_branch_not_found(
+        self, git_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _git(git_repo, "branch", "one")
+        monkeypatch.setattr(freshness_mod, "_run_git", lambda args, cwd: None)
+
+        assert probe_conflicts("one", "one", cwd=git_repo) == (
+            None, "skipped: git timed out or is missing", [],
+        )
+
+    def test_paths_are_raw_not_git_quoted(self, git_repo: Path) -> None:
+        """A non-ASCII path and one with a space come back as they are named,
+        whatever ``core.quotePath`` says."""
+        _two_branches(
+            git_repo,
+            {"café.txt": ("one\n", "two\n"), "a b.txt": ("one\n", "two\n")},
+        )
+        for quote_path in ("true", "false"):
+            _git(git_repo, "config", "core.quotePath", quote_path)
+            assert probe_conflicts("one", "two", cwd=git_repo) == (
+                True, "merge-tree", ["a b.txt", "café.txt"],
+            )
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a newline in a file name")
+    def test_path_with_a_newline_is_one_path(self, git_repo: Path) -> None:
+        _two_branches(git_repo, {"new\nline.txt": ("one\n", "two\n")})
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            True, "merge-tree", ["new\nline.txt"],
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a carriage return in a file name")
+    def test_carriage_return_in_a_path_is_kept(self, git_repo: Path) -> None:
+        """Text-mode decoding would hand the path back with a newline."""
+        _two_branches(git_repo, {"car\rriage.txt": ("one\n", "two\n")})
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            True, "merge-tree", ["car\rriage.txt"],
+        )
+
+    def test_ref_the_os_refuses_is_skipped_not_raised(self, git_repo: Path) -> None:
+        _git(git_repo, "branch", "one")
+        assert probe_conflicts("one", "a\0b", cwd=git_repo) == (
+            None, "skipped: git timed out or is missing", [],
+        )
+
+    def test_rename_delete_conflict_names_its_path(self, git_repo: Path) -> None:
+        default = _default_branch(git_repo)
+        _git(git_repo, "checkout", "-b", "one", default)
+        _git(git_repo, "mv", "README.md", "RENAMED.md")
+        _git(git_repo, "commit", "-m", "one renames")
+        _git(git_repo, "checkout", "-b", "two", default)
+        _git(git_repo, "rm", "README.md")
+        _git(git_repo, "commit", "-m", "two deletes")
+
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            True, "merge-tree", ["RENAMED.md"],
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a non-UTF-8 file name")
+    def test_undecodable_path_bytes_do_not_raise(self, git_repo: Path) -> None:
+        """git prints path bytes as they are. A name that is not valid UTF-8
+        is decoded with replacement, never a UnicodeDecodeError."""
+        name = os.fsdecode(b"caf\xe9.txt")  # Latin-1 bytes
+        try:
+            _two_branches(git_repo, {name: ("one\n", "two\n")})
+        except OSError:
+            pytest.skip("this filesystem refuses non-UTF-8 file names")
+
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            True, "merge-tree", ["caf�.txt"],
+        )
+        assert check_freshness("one", cwd=git_repo).has_conflicts is False
+        # The base probe reads the same kind of output, so it is spared too.
+        _commit_file(git_repo, name, "base\n", "base edit")
+        assert check_freshness("one", cwd=git_repo).has_conflicts is True
+
+    def test_old_git_is_skipped_not_a_conflict(
+        self, git_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_branches(git_repo, {"README.md": ("one\n", "two\n")})
+        real_run_git = freshness_mod._run_git
+
+        def fake_run_git(args: list[str], cwd: Path):  # type: ignore[no-untyped-def]
+            if args and args[0] == "merge-tree":
+                return subprocess.CompletedProcess(
+                    args=["git", *args],
+                    returncode=129,
+                    stdout="",
+                    stderr="error: unknown option `write-tree'",
+                )
+            return real_run_git(args, cwd)
+
+        monkeypatch.setattr(freshness_mod, "_run_git", fake_run_git)
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            None, "skipped: error: unknown option `write-tree'", [],
+        )
+
+    def test_timeout_is_skipped_not_a_conflict(
+        self, git_repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_branches(git_repo, {"README.md": ("one\n", "two\n")})
+        real_run_git = freshness_mod._run_git
+        monkeypatch.setattr(
+            freshness_mod,
+            "_run_git",
+            lambda args, cwd: (
+                None if args[0] == "merge-tree" else real_run_git(args, cwd)
+            ),
+        )
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            None, "skipped: merge-tree timed out or git missing", [],
+        )
+
+    def test_never_writes_working_tree_index_or_refs(self, git_repo: Path) -> None:
+        _two_branches(git_repo, {"README.md": ("one\n", "two\n")})
+        refs_before = _git(git_repo, "for-each-ref")
+        head_before = _git(git_repo, "symbolic-ref", "HEAD")
+
+        assert probe_conflicts("one", "two", cwd=git_repo)[0] is True
+
+        assert _git(git_repo, "status", "--porcelain") == ""
+        assert _git(git_repo, "for-each-ref") == refs_before
+        assert _git(git_repo, "symbolic-ref", "HEAD") == head_before
