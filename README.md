@@ -156,7 +156,7 @@ Each guide is a complete path.
 
 ## Works where your agents work
 
-- **Native integration:** Claude Code, Codex, OpenClaw, Pi.
+- **Native integration:** Claude Code, Codex, OpenClaw, Pi, Antigravity.
 - **MCP in one command** (`anvil install <name> --write`): Cursor, VS Code
   (Copilot), Windsurf, Zed, Amp, OpenCode, Roo.
 - **MCP by pasted config:** Cline, Continue, Goose, Gemini CLI, OpenHands.
@@ -257,7 +257,7 @@ Run the same locked lint gate as CI from the source checkout:
 
 ```bash
 cd bin
-uv sync --locked --extra custom
+uv sync --locked --extra openai --extra custom
 uv run --locked ruff check ..
 cd ..
 uv run --project bin pytest

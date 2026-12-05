@@ -560,7 +560,7 @@ Submit the missing evidence and re-run, or use --no-strict to override for this 
 <h3>Native integration</h3>
 <p class="tier__how">A plugin or package: skills or commands, hooks and tools</p>
 </div>
-<ul class="names names--lg"><li>Claude Code</li><li>Codex</li><li>OpenClaw</li><li>Pi</li></ul>
+<ul class="names names--lg"><li>Claude Code</li><li>Codex</li><li>OpenClaw</li><li>Pi</li><li>Antigravity</li></ul>
 </div>
 <div class="tier">
 <div>
@@ -606,7 +606,7 @@ Submit the missing evidence and re-run, or use --no-strict to override for this 
 <p class="card__text">GitHub Issues is a sync target, not the source of truth.</p>
 </li>
 </ul>
-<p class="aside"><strong>Status: beta.</strong> The core loop is stable and is used to build Anvil State itself. Some command surfaces may still change before 1.0. The <a href="roadmap/">roadmap</a> says what is shipped and what is planned.</p>
+<p class="aside"><strong>Status: beta.</strong> The core loop is stable and is used to build Anvil State itself. Some command surfaces may still change before 1.0. The <a href="roadmap/">roadmap</a> says what is planned; the <a href="https://github.com/fakoli/anvil/blob/main/CHANGELOG.md">changelog</a> says what shipped.</p>
 </div>
 </section>
 

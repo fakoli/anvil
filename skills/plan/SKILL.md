@@ -82,7 +82,7 @@ If the capability exists but the resolver returns a typed state-root, identity,
 or legacy-source migration error, surface that exact error and stop. Do not
 mislabel it as version skew and do not construct a fallback filename.
 
-### Step 0 — Scan for unresolved decisions (soft gate, v1.14.0)
+### Step 0 — Scan for unresolved decisions (soft gate)
 
 Before running `plan`, join the `Path:` directory from `anvil status` with the
 retained `PRD_RELATIVE`, then drive `anvil prd find-decisions --file "$PRD_FILE"`
@@ -120,7 +120,7 @@ This also applies to a harness using a local model. Do not invoke nested LLM
 providers; direct APIs require explicit user enablement and `llm_allow_api: true`.
 See [harness execution](../../docs/how-to/execute-in-your-harness.md).
 
-### Step 1 — Generate features and tasks (`plan` guarantees tasks as of v1.15.0)
+### Step 1 — Generate features and tasks (`plan` guarantees tasks)
 
 Invoke `anvil plan` yourself — via Bash, the MCP `plan_tasks` tool when available, or whichever execution primitive the runtime exposes:
 
@@ -130,7 +130,7 @@ anvil plan [--prd <PRD_ID>]  # omit only when PRD_ID is default
 
 Reads the parsed PRD from `state.db` and emits `feature.created` and `task.created` events. **Multi-PRD scoping:** `plan` (and its orphan-prune below) operates on the **selected PRD only** — pass `--prd <prd_id>` to plan a named release PRD; omit it for the default. Dependency inference and conflict-group detection run automatically — tasks that share `likely_files` entries are grouped into the same conflict group. **Read-only note:** conflict groups span **ALL PRDs**, not just the one you planned — `anvil next` will not route two file-overlapping tasks across PRDs into parallel claims, so a `v0.2` task colliding on a file with an active `default` claim stays blocked until that claim clears.
 
-**The CLI now GUARANTEES tasks AND orphan-free state (v1.15.0).** Two integrity guarantees were added together in v1.15.0:
+**The CLI GUARANTEES tasks AND orphan-free state.** Two integrity guarantees:
 
 1. If the PRD has features+requirements but no `## Tasks` section, `plan` calls the LLM itself to generate them (instead of silently returning `0 tasks` and forcing the agent to dispatch a separate planner subagent).
 2. If tasks were removed from the selected PRD between parses, `plan` emits `task.deleted` events automatically so state.db stays in sync (instead of leaving orphans behind). Same for features. The prune is scoped to the planned PRD's partition — other PRDs' tasks are never touched. Safe statuses (proposed / drafted / ready) prune silently; unsafe statuses (claimed / in_progress / needs_review / …) fail loudly with a clear list and the `--prune-force` escape hatch. Tasks with claims/evidence rows can NEVER be deleted at the SQL layer (the audit history is FK-protected by schema).
@@ -222,7 +222,7 @@ Two score signals still warrant explicit attention in chat (these are NOT auto-h
 
 ---
 
-### Step 3 — Auto-expand the queued tasks (v1.21.0)
+### Step 3 — Auto-expand the queued tasks
 
 **Harness mode:** follow Current-harness planning mode above and split the task
 in the resolved source within this session. The nested-provider commands in
@@ -253,7 +253,7 @@ anvil score [--prd <PRD_ID>]
 >
 > Re-scored: no remaining tasks at/above threshold. Anything you want re-merged or re-split before I run `review tasks`?
 
-**Recursion is automatic across re-scores (v1.23.0).** After expansion, an
+**Recursion is automatic across re-scores.** After expansion, an
 expanded parent becomes a *container* and rolls out of the queue — its stored
 complexity score is preserved (audit history), but it is no longer surfaced as
 actionable. The re-score in the recap step then evaluates the new *children*:
@@ -354,7 +354,7 @@ Ending this skill with a numbered list like "1. Run `score` 2. Expand T001 3. Ru
 
 ## Common Pitfalls
 
-- **Planning against an unreviewed PRD.** The claim gate requires the PRD to be `reviewed` *or* `approved` (only `draft`/`rejected` block) — but planning against a `draft` PRD produces a task graph that will be replaced on the next parse. Get the PRD to at least `reviewed` before running `plan`.
+- **Planning against an unreviewed PRD.** The claim gate requires an `approved` PRD bound to its exact parsed revision — and planning against a `draft` PRD produces a task graph that will be replaced on the next parse. Get the PRD to at least `reviewed` before running `plan`.
 - **Running `plan` twice without re-parsing.** A second `plan` invocation on unmodified state will either re-emit duplicate events or error with a conflict. If the PRD has changed, re-parse first. If nothing has changed, skip `plan`.
 - **Treating scores as fixed truth.** The scoring engine uses rule-based heuristics against task fields. A task with a one-word description will score misleadingly. If a score seems wrong (e.g., `blast_radius: 1` on a task that clearly touches a shared schema file), adjust the `**Likely files:**` field in `prd.md`, re-parse, and re-score.
 - **Skipping the pause after `plan`.** Jumping straight to `score` and `review tasks` without reviewing the task list means catching structural problems only after the queue is ready. A task graph that doesn't reflect real work is worse than no task graph.
@@ -385,4 +385,4 @@ Requires `>=0.6.1` for `prd source-name`. Adjacent command notes:
 | `anvil show TASK_ID` | Full task detail, including `Likely Files` |
 | `anvil expand TASK_ID --use-llm` | Proposes 2-5 sub-tasks; driven automatically by the Step 2 EXPANSION QUEUE |
 | `anvil next` | Picks the highest-priority claimable task without claiming it |
-| Planner agent (`agents/planner.md`) | Dispatched by `plan` when the PRD has no `## Tasks` section |
+| Planner agent (`agents/planner.md`) | Dispatched in Step 3 to work the EXPANSION QUEUE |

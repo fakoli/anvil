@@ -38,26 +38,27 @@ agreement with any one model.
 
 ## Baseline
 
-Measured at the time the gate was introduced (backlog T013):
+Last measured on 2026-12-05 (when the gate was introduced the three
+metrics were ~688, ~5097, and ~33200):
 
 | Metric | Baseline (tok) | Budget (tok) | Headroom |
 |--------|----------------|--------------|----------|
-| Always-loaded frontmatter, all skills | ~688 | 1000 | ~45% |
-| Largest single `SKILL.md` body (`plan`) | ~5097 | 6000 | ~18% |
-| All `SKILL.md` bodies combined | ~33200 | 40000 | ~20% |
+| Always-loaded frontmatter, all skills | ~633 | 1000 | ~58% |
+| Largest single `SKILL.md` body (`plan`) | ~5954 | 6000 | ~0.8% |
+| All `SKILL.md` bodies combined | ~35439 | 40000 | ~13% |
 
 Per-skill body baseline (full file, `ceil(chars / 4)`):
 
 | Skill | Tokens |
 |-------|--------|
-| `plan` | ~5097 |
-| `claim` | ~4886 |
-| `execute` | ~4686 |
-| `prd` | ~4340 |
-| `finish` | ~4131 |
-| `start-prd` | ~3565 |
-| `state-ops` | ~3474 |
-| `resolve-decisions` | ~3021 |
+| `plan` | ~5954 |
+| `prd` | ~5811 |
+| `claim` | ~4533 |
+| `finish` | ~4430 |
+| `execute` | ~4094 |
+| `resolve-decisions` | ~3688 |
+| `start-prd` | ~3642 |
+| `state-ops` | ~3287 |
 
 The gate reports per-skill token counts on failure, so a single CI run names
 every offending skill.

@@ -136,7 +136,7 @@ The canonical pattern: every provider module calls
 class is bound), and the package `__init__.py` imports each provider
 submodule so registrations fire on package load.
 
-See `sync/providers/github_issues.py:651` for the registration call and
+See the bottom of `sync/providers/github_issues.py` for the registration call and
 `sync/providers/__init__.py` for the side-effect import.
 
 ---
@@ -263,11 +263,13 @@ is currently committed; run the explicitly authorized local procedure in
 
 ## Per-provider configuration
 
-The `sync` CLI iterates *configured providers* — by default every provider
-in `PROVIDER_REGISTRY`, optionally narrowed to an explicit subset via
-`config.yaml`. The `sync.providers` top-level config key lets projects opt
-into a deliberate subset (or out of every provider) without deregistering
-modules.
+The bare `anvil sync` reconciliation scan iterates *configured providers* —
+by default every provider in `PROVIDER_REGISTRY`, optionally narrowed to an
+explicit subset via `config.yaml`. The `sync.providers` top-level config key
+lets projects opt into a deliberate subset (or out of every provider) for
+that scan without deregistering modules. It does not gate
+`anvil sync provider <id>` / `anvil sync github`: those push and pull
+against whichever registered provider is named on the command line.
 
 ### Schema
 
@@ -288,10 +290,10 @@ The presence-vs-absence-vs-empty-list distinction is load-bearing:
 |--------------------------|--------------------------|-------------------------------------------------------------|
 | key absent               | `None`                   | Fall back to `sorted(PROVIDER_REGISTRY)` (the default when no config is present). |
 | `sync.providers: [a, b]` | `("a", "b")`             | Use the explicit list, in order.                            |
-| `sync.providers: []`     | `()` (NOT `None`)        | Opt out of every provider — sync is a no-op.                |
+| `sync.providers: []`     | `()` (NOT `None`)        | Opt out of every provider — reconciliation reports no `missing_sync_mapping`. Provider push/pull commands still run. |
 
 The `()` vs `None` distinction matters: a frozen project that wants to
-suppress sync drift entirely needs `[]` (an explicit empty list); a
+suppress `missing_sync_mapping` entirely needs `[]` (an explicit empty list); a
 project that simply has not bothered to configure providers should still
 scan everything registered. The `Config.sync_providers: tuple[str, ...]
 | None` field pins both behaviours; tests cover both.
@@ -322,7 +324,7 @@ silences `missing_sync_mapping` entirely.
 
 ## `provider_id` naming
 
-**Snake_case.** Always. Examples:
+**Snake_case.** By convention. Examples:
 
 - `github_issues`
 - `github_projects`
@@ -330,11 +332,12 @@ silences `missing_sync_mapping` entirely.
 - `monday_boards`
 - `jira_issues`
 
-The `ExternalSystem` enum and the `sync_mappings.external_system` DB
-column take snake_case values. Kebab-case (`github-issues`) registers
-and looks up fine in the registry dict but fails at storage time with
-confusing reconciliation errors downstream. The Wave 1 critic flagged
-this twice; the registry's docstring repeats the warning.
+The first-party ids in the `ExternalSystem` reference enum are snake_case.
+Nothing enforces the convention: `sync_mappings.external_system` is a plain
+`TEXT` column and `SyncMapping.external_system` a plain `str`, so a
+kebab-case id (`github-issues`) registers, stores, pulls, and reconciles
+without error. Keep to snake_case anyway so ids stay consistent across
+providers.
 
 ---
 
@@ -371,8 +374,10 @@ with `raise ... from exc`.
 | Local↔remote diverged, strategy can't reconcile | `SyncConflict`     |
 | Any other provider failure                  | `SyncProviderError`    |
 
-The CLI's batch loops catch the base `SyncProviderError` and continue
-with the next task; the narrower subclasses exist for callers that want
+The CLI's batch loops catch any exception a provider raises per task
+(not only `SyncProviderError`), record `sync.push.failed` /
+`sync.pull.failed`, and continue with the next task; the narrower
+subclasses exist for callers that want
 to print a different message per failure mode (auth vs rate-limit vs
 transient network).
 

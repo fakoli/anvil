@@ -14,7 +14,7 @@ ready → claimed → in_progress → needs_review → accepted → done
                     blocked         rejected → drafted
 ```
 
-`claim` moves `ready → claimed`. The first hook-recorded file change auto-transitions to `in_progress`. `submit` moves to `needs_review`. `apply --approve` moves through `accepted → done`; `apply --reject` returns the task to `drafted` for rework.
+`claim` moves `ready → claimed`. The task stays `claimed` while you work; file changes are recorded but do not change its status. `anvil task-action T012 start --actor <owner>` is the optional explicit move to `in_progress`. `submit` moves a `claimed` or `in_progress` task to `needs_review`. `apply --approve` moves through `accepted → done`; `apply --reject` returns the task to `drafted` for rework.
 
 The full 12-status state machine — including the named gates that fire on each transition — is documented in [`../architecture.md#task-lifecycle`](../architecture.md). The concurrency primitives that make claims safe under multi-actor load are in [`../architecture.md#concurrency-model`](../architecture.md).
 
@@ -52,7 +52,7 @@ A task is excluded from the candidate set if any of the following hold:
 - An active claim exists for the task by any actor.
 - A task in any of its `conflict_groups` already has an active claim.
 
-The `--actor <name>` flag sets the identity recorded in the claim audit trail but does not affect ranking — `next` returns the same task regardless of actor.
+The `--actor <name>` flag does not change the ranking, but the accept-rate governor is evaluated for that actor. `next` offers nothing to an actor whose recent accept rate is below `accept_rate_floor` (default `0.8` over the trailing 7 days), and offers nothing to anyone while `needs_review` holds `needs_review_cap` (default `10`) tasks. A direct `anvil claim <task_id>` bypasses only that offer throttle.
 
 `next` reaps stale claims before scanning, so an expired claim by another actor will not hide a task from you on this call.
 
@@ -97,7 +97,7 @@ Run `anvil renew C9F3A2104 --actor alice` to extend the lease before it expires.
 
 | Flag | Effect |
 |---|---|
-| `--worktree` | Create or safely reuse the planned isolated worktree at `../wt-<task_id>/`. A dirty caller is allowed because isolated mode never moves it; an existing target worktree must be clean and bound to the planned branch. For `--separate-git-dir`, run this from the main checkout; a linked caller safely refuses because Git does not record the main checkout path. |
+| `--worktree` | Create or safely reuse the planned isolated worktree at `../wt-<task_id>/`, with the task ID lowercased (for example `../wt-t012/`). A dirty caller is allowed because isolated mode never moves it; an existing target worktree must be clean and bound to the planned branch. For `--separate-git-dir`, run this from the main checkout; a linked caller safely refuses because Git does not record the main checkout path. |
 | `--force` | Override file-overlap and conflict-group warnings; the conflict event is still logged. Use sparingly. |
 | `--actor <name>` | Local audit identity recorded on the claim. Precedence is explicit `--actor` > `ANVIL_ACTOR` > legacy `ANVIL_GATE_ACTOR` > derived `$USER`/signing fingerprint/`agent` plus a session discriminator. It is not cryptographic authentication. Claim output returns exact structured continuation argv/environment data. |
 | `--lease <minutes>` | Lease duration for this claim, overriding `default_lease_minutes` from project/global `config.yaml` (precedence: this flag > project config > global config > built-in default of `240`). |
@@ -147,11 +147,11 @@ anvil packet T012 --format json  # JSON → .anvil/packets/T012.json
 anvil packet T012 -f json        # short form
 ```
 
-The JSON form mirrors the markdown sections one-for-one and is what the MCP `generate_work_packet` tool returns to agents. The content the CLI writes to disk is also echoed to stdout so callers can pipe.
+The JSON form mirrors the markdown sections one-for-one and is what the MCP `generate_work_packet` tool returns to agents. The CLI also echoes the content to stdout, after a `Wrote packet to <path>` line and a blank line, so a JSON parser should read the written file rather than the piped output.
 
 ## Step 4 — Do the work
 
-Switch to the agent branch and edit the files in scope. Three hooks fire during the work session:
+Switch to the agent branch and edit the files in scope. Four hooks fire during the work session:
 
 - **`hook dispatch check-claim` (PreToolUse on Edit/Write/NotebookEdit)** — warns to stderr if the file you are about to edit overlaps another actor's claim scope. Non-blocking by hook contract.
 - **`hook dispatch record-file-change` (PostToolUse on Edit/Write/NotebookEdit)** — records the change against the active claim for orphan detection.
@@ -164,8 +164,9 @@ Switch to the agent branch and edit the files in scope. Three hooks fire during 
   The legacy `capture-evidence.sh` wrapper delegates to this path. Missing or
   stale context lands in `orphan.json`; see
   [`../evidence-buffer.md`](../evidence-buffer.md).
+- **`hook dispatch heartbeat` (PostToolUse on Edit/Write/NotebookEdit and Bash)** — renews your active claim's lease when qualifying progress has been recorded, and warns when a lease is close to expiry. Non-blocking.
 
-The first file change auto-transitions the task `claimed → in_progress`.
+File changes do not change the task's status: it stays `claimed` until `submit`, unless you run `anvil task-action T012 start --actor alice` to mark it `in_progress`.
 
 ## Step 5 — Renew the lease before it expires
 
@@ -187,6 +188,8 @@ Renewed claim 'C9F3A2104'.
 
 The heartbeat sets `last_heartbeat_at = now` and `lease_expires_at = now + default_lease_minutes` only when new hook-observed file progress or a pending verified attestation authorizes it. Only the exact persisted owner can renew an active claim. A mismatch refuses with the owner and structured `--actor` / `ANVIL_ACTOR` remedies. Pin `ANVIL_ACTOR` in the agent-loop environment, or carry the claim output's actor argument on each command. Pass `renew C9F3A2104 --lease <minutes>` to override the renewal duration.
 
+Renewal has a ceiling. Once a claim is older than the lease duration × `max_claim_age_multiplier` (default `4`, so 16 hours at the default lease), `renew` refuses and the claim goes stale when its lease runs out. Release and re-claim to continue, or raise the multiplier in `config.yaml` for long tasks.
+
 When work is produced outside Anvil's hooks, follow [Attesting progress from an
 external writer](attesting-external-progress.md) to construct the exact `file`
 or `commit` envelope. An accepted artifact is consumed by one renewal;
@@ -194,9 +197,9 @@ free-text progress notes never extend the lease.
 
 ### What happens if you do not renew
 
-When the lease passes its expiry, the **next mutating CLI or MCP call by any actor** runs `detect_and_release_stale()` at entry, which emits a `claim.stale` event for every expired claim. The SQL handler flips the claim's status to `stale` and the task's status back to `ready`. The audit trail records the original claimant — nothing is silently lost.
+When the lease passes its expiry, the **next queue or coordination call by any actor** (`next`, `claim`, `renew`, `packet`, `submit`, `apply`, …) runs `detect_and_release_stale()` at entry, which emits a `claim.stale` event for every expired claim. The SQL handler flips the claim's status to `stale` and the task's status back to `ready`. The audit trail records the original claimant — nothing is silently lost.
 
-A `renew` against an already-expired lease raises `ClaimError`: "lease expired ... please re-claim the task." Re-claiming is a fresh `claim T012`; the old claim row remains in history as `stale`.
+A `renew` against an already-expired lease is refused. The command reaps the expired claim first, then reports `Error: Claim 'C9F3A2104' has status 'stale'; only active claims can be renewed.` Re-claiming is a fresh `claim T012`; the old claim row remains in history as `stale`.
 
 You can force-release someone else's stale (or active) claim with `--force`:
 
@@ -256,7 +259,7 @@ of the external trust list.
 Actor identity is local audit attribution, not cryptographic authentication. It prevents accidental cross-agent lifecycle mutation; it is not an authorization boundary.
 
 1. Inserts the `Evidence` row.
-2. Transitions the task `in_progress → needs_review`.
+2. Transitions the task from `claimed` (or `in_progress`) to `needs_review`.
 3. Releases the active claim.
 
 The output prints an **evidence gate summary** so you see immediately whether the submission will pass the apply gate:
@@ -275,17 +278,26 @@ Evidence gate: PASSED — all required evidence present.
 If descriptive `task.verification.required_evidence` is unsatisfied you get:
 
 ```text
-Evidence gate: INCOMPLETE — missing items for required_evidence:
-  - test output
-  - PR link
+Evidence gate: INCOMPLETE
+  Missing descriptive required_evidence:
+    - test output
+    - PR link
 ```
 
-Re-run `submit` with the missing flag (`--commands` for test output, `--pr-url` for PR link, etc.). Each `submit` creates a new `Evidence` row; the latest one is what `apply` reviews.
+`submit` cannot be re-run to add the missing item. The first `submit` already released the claim and moved the task to `needs_review`, so a second one is refused with `no active claim found for task 'T012'`. Check command-proof coverage before you submit with `anvil evidence-preflight T012 --json`. To repair an incomplete submission, reject it (`anvil apply T012 --reject --reason "<text>"`), run `anvil review tasks` to promote the task back to `ready`, re-claim it, and submit again with the missing evidence (`--commands` for test output, `--pr-url` for PR link, etc.).
 
-Missing typed requirements are reported separately as
-`missing_claim_bound_proofs`. Supply a matching hook-observed proof or a valid
-claim-bound artifact; adding the expected words to `--output-file` cannot repair
-that gate.
+Missing typed requirements are listed separately (`missing_claim_bound_proofs`
+in `--json` output):
+
+```text
+Evidence gate: INCOMPLETE
+  Missing typed required_proofs:
+    - `pytest tests/test_submit.py -v` exits 0
+  --output-file is descriptive only and cannot satisfy typed proofs.
+```
+
+Supply a matching hook-observed proof or a valid claim-bound artifact; adding
+the expected words to `--output-file` cannot repair that gate.
 
 ### How the evidence gate matches
 
@@ -299,7 +311,7 @@ that gate.
 | "files changed" | `evidence.files_changed` non-empty |
 | anything else | substring match in `evidence.output_excerpt` or `evidence.known_limitations` |
 
-Match is case-insensitive. The word-boundary on "PR" exists because plain substring matching gave false positives on words like "improve", "approve", "process" (Greptile + Critic-1, PR #41).
+Match is case-insensitive. The word-boundary on "PR" exists because plain substring matching gave false positives on words like "improve", "approve", "process".
 
 ## Step 7 — Apply: `anvil apply T012`
 
@@ -339,7 +351,7 @@ Task 'T012' approved by 'alice' → done.
 anvil apply T012 --reject --reason "missing rate-limit test for the 429 path"
 ```
 
-`--reject` requires `--reason` (the CLI errors out otherwise). The task transitions `needs_review → rejected → drafted`, the reason is logged on the `task.applied` event, and the author can re-edit the PRD, re-run `prd parse`, re-score, and re-claim.
+`--reject` requires `--reason` (the CLI errors out otherwise). The task transitions `needs_review → rejected → drafted`, the reason is logged on the `task.applied` event, and the task rests at `drafted`. Run `anvil review tasks` to promote it back to `ready`, then re-claim it. If the rework needs a PRD change, re-run `anvil prd parse`, `anvil prd review`, `anvil prd review --approve` and `anvil plan` before `anvil review tasks`.
 
 `--approve` and `--reject` are mutually exclusive — passing both errors out.
 
@@ -347,12 +359,12 @@ anvil apply T012 --reject --reason "missing rate-limit test for the 429 path"
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `Task 'T012' cannot be claimed: status is 'claimed'` | Someone (you or another actor) already holds the claim. | `anvil list --status claimed` to find the holder. Wait, or `release C... --force` if it is stale. |
-| `Task 'T012' cannot be claimed: no PRD found` | You ran `claim` before `prd parse`. | Author `.anvil/prd.md`, run `prd parse`, then `prd review`. |
+| `Task 'T012' cannot be claimed: status is 'claimed'` | Someone (you or another actor) already holds the claim. | `anvil show T012` lists the holder and claim ID under Active Claims. Wait, or `release C... --force` if it is stale. |
+| `owning PRD is not bound to an exact approved canonical revision` | The task's PRD is parsed or reviewed but not approved. | Run `anvil prd review`, then `anvil prd review --approve`. |
 | `conflicts with active claims: ... overlapping files: [...]` | Another actor's claim's `expected_files` overlap yours. | Coordinate, wait, or `claim --force` if you are sure. The conflict is logged either way. |
-| `Claim 'C...' lease expired at ... please re-claim` | You let the heartbeat lapse. | `anvil claim T012` again — the stale claim auto-reaps on the next mutating call. |
-| `no active claim found for task 'T012'` on `submit` | The claim was released or expired before you submitted. | Re-claim, redo the work (or pick up from the branch) and submit again. |
-| `Evidence gate: INCOMPLETE — missing items` | `submit` did not satisfy `task.verification.required_evidence`. | Re-run `submit` with the missing flag (`--commands`, `--pr-url`, etc.). |
+| `Claim 'C...' has status 'stale'; only active claims can be renewed.` | You let the lease lapse; the expired claim was reaped. | `anvil claim T012` again. |
+| `no active claim found for task 'T012'` on `submit` | The claim was released or expired before you submitted. | Re-claim and submit again. A re-claim starts a new suffixed branch (for example `...-2`); pass `--branch <earlier agent branch>` to continue on the earlier one. |
+| `Evidence gate: INCOMPLETE` | `submit` did not satisfy the task's `required_evidence` or `required_proofs`. | `submit` already released the claim and cannot be re-run. Reject with `apply --reject --reason "<text>"`, run `anvil review tasks`, re-claim, and submit again with the missing evidence. |
 | `--reject requires --reason TEXT` | You passed `--reject` without `--reason`. | Add `--reason "<text>"`. |
 | `expected 'needs_review'` on apply | Task is not in `needs_review` — likely you ran `apply` before `submit`. | Run `submit` first. |
 
@@ -382,13 +394,15 @@ never discarded. A full claim → ship cycle produces this event sequence:
 
 ```text
 claim.created      → claim row inserted; task ready → claimed
-task.status_changed (claimed → in_progress, on first file change)
 file_changed       × N (one per recorded edit)
-bash_command_run   × M (one per captured verification command)
 claim.renewed      × K (one per heartbeat)
-evidence.submitted → Evidence row inserted; task in_progress → needs_review; claim auto-released
+evidence.submitted → Evidence row inserted; task claimed → needs_review; claim auto-released
 task.applied       → task needs_review → accepted → done (or → rejected → drafted)
 ```
+
+Captured verification commands are not events. They are buffered in
+`.anvil/.evidence-buffer/<claim-id>.json` and carried into `evidence.submitted`
+as proofs.
 
 This is the audit trail that backs anvil's replay guarantee — see [`../architecture.md#event-log-and-jsonl-replay`](../architecture.md).
 

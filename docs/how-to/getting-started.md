@@ -43,6 +43,9 @@ anvil --version
 # → anvil 0.6.27 (schema 26)
 ```
 
+A plugin or source-checkout install shows a `+…` build suffix after the
+version number.
+
 > **Not using Claude Code?** Install the CLI + MCP server from PyPI instead —
 > `uv tool install anvil-state` (or `pipx install anvil-state`) — then wire your
 > harness with `anvil install <harness>`. See
@@ -169,6 +172,7 @@ anvil plan
 # → Planned 1 features, 1 tasks.
 
 anvil score
+# PRD: default
 # TaskID       Complexity Parallel CtxLoad Blast Review Agent
 # -----------------------------------------------------------
 # T001                  2        4       2     4      3     2
@@ -176,6 +180,7 @@ anvil score
 # Scored 1 task(s).
 
 anvil review tasks
+# → PRD: default
 # → Promoted 1 task(s) to reviewed.
 # → Promoted 1 task(s) to ready.
 # → 2 total promotion(s). No tasks blocked.
@@ -197,16 +202,23 @@ anvil next
 # → Next recommended task: T001
 #     Title:    Implement uppercase CLI
 #     Priority: high
+#     Review tier: max
 #     Complexity: 2
+#     …
+#   Run `anvil claim T001` to acquire the lease.
 
 anvil claim T001
 # → Claimed task 'T001' as 'cc80db5f1e33f5f6'.
 #     Claim ID:    CBA2432F4
 #     Lease until: 2026-07-02T06:33:13.691911+00:00
 #     Branch:      agent/t001-implement-uppercase-cli
+#
+#     Actor:        'cc80db5f1e33f5f6'
+#     …
+#   Run `anvil renew CBA2432F4 --actor cc80db5f1e33f5f6` to extend the lease before it expires.
 ```
 
-Claim IDs are random — yours will not be `CBA2432F4` — and the lease defaults to 240 minutes; run `anvil renew <claim-id>` to extend it on long-running work. The claim also created the `agent/t001-implement-uppercase-cli` branch in **your project's** git repo (state lives in the workspace, branches live where the code is).
+Claim IDs are random — yours will not be `CBA2432F4` — and the lease defaults to 240 minutes; `anvil renew <claim-id>` extends it once progress has been observed (a `file_changed` event recorded by the file-change hook for one of the task's expected files, or an accepted progress attestation; in a plain shell without hooks, editing a file does not count). The claim also created the `agent/t001-implement-uppercase-cli` branch in **your project's** git repo (state lives in the workspace, branches live where the code is).
 
 ```bash
 anvil packet T001
@@ -223,6 +235,7 @@ Wrote packet to ~/.anvil/workspaces/my-project-183a2542/.anvil/packets/T001.md
 **Type:** feature
 **Agent suitability:** 2/5
 **Complexity:** 2/5
+**Review tier:** max — high or unconfirmed risk; reviewer runs full verification plus an adversarial review pass.
 
 ## Goal
 
@@ -259,22 +272,27 @@ anvil submit T001 \
 Evidence submitted for task 'T001'.
   Evidence ID:  EV893EFA1D
   Claim ID:     CBA2432F4 (auto-released)
-  Submitted by: cc80db5f1e33f5f6
+  Submitted by: 'cc80db5f1e33f5f6'
   Commands:     ['pytest tests/test_cli.py']
   Files:        ['src/upper/cli.py']
 
 Task 'T001' status → needs_review.
 Run `anvil apply T001` when ready for human review.
-Evidence gate: INCOMPLETE — missing items for required_evidence:
-  - `pytest tests/test_cli.py -v` exits 0
+Evidence gate: INCOMPLETE
+  Missing typed required_proofs:
+    - `pytest tests/test_cli.py -v` exits 0
+  --output-file is descriptive only and cannot satisfy typed proofs.
+  Actor:        'cc80db5f1e33f5f6'
+  …
 ```
 
 The `Evidence gate: INCOMPLETE` line is **advisory, not an error** — the submit succeeded and the task moved to `needs_review`. A plain-CLI submit records your commands as strings; the typed exit-code proofs the gate checks for are captured by the run hooks (e.g. when a harness executes the verification commands), so a bare CLI walkthrough is expected to show this line.
 
 ```bash
 anvil apply T001 --approve
+# → Merge check: local base 'main' used (no remote named 'origin').
 # → Task 'T001' approved by 'human' → done.
-# → Signed proof: ~/.anvil/workspaces/my-project-183a2542/.anvil/proofs/T001-E000015.json
+# → Signed proof: ~/.anvil/workspaces/my-project-183a2542/.anvil/proofs/T001-E000013.json
 ```
 
 ## What just happened?
@@ -284,7 +302,8 @@ the full audit trail: `project.created`, `state.initialized`, `prd.parsed`,
 `prd.reviewed`, `prd.approved`, one `planning.batch_applied` event containing
 the ordered feature/task/status/conflict graph, followed by scoring, task
 review, claim, evidence, and apply events. Replaying that log from an empty
-database reconstructs `state.db` byte-for-byte — the audit guarantee that
+database reconstructs the same canonical state (logically equivalent, not a
+byte-identical file) — the audit guarantee that
 makes `.anvil/` safe to back up by copy.
 
 `anvil status` sums it up, including the `Path:` line pointing at the workspace and a per-bucket task breakdown:
@@ -436,6 +455,8 @@ schema.
 | Claude Code plugin | `claude plugin marketplace update anvil`, then `claude plugin update anvil@anvil` | Fully restart Claude Code so SessionStart and MCP load the new plugin. |
 | Codex native integration | `codex plugin marketplace upgrade anvil`, then `anvil install codex --write` | Restart Codex after the refreshed marketplace and CLI/MCP install are verified. |
 | OpenClaw native integration | `anvil install openclaw --write` | Restart OpenClaw after the refreshed CLI/MCP install is verified. |
+| Pi native integration | `anvil install pi --write` | Restart Pi after the refreshed CLI/MCP install is verified. |
+| Antigravity native integration | `anvil install antigravity --write` | Restart Antigravity after the refreshed CLI/MCP install is verified. |
 | Other MCP client | `anvil mcp-config <client>` and replace the managed config block | Restart the client so it launches a fresh `anvil-mcp`. |
 
 Use this order:
@@ -485,16 +506,18 @@ the harness. Routine version recovery never requires deleting state; see
   restores every file `anvil install <harness> --write` modified from its
   backup and deletes anything anvil created (native installs also run the
   harness's own removal command, e.g. `codex mcp remove`). To remove the
-  Claude Code plugin itself, use Claude Code's own `/plugin` management UI —
-  the plugin never writes files outside Claude Code's own config, so there is
-  nothing else on disk to clean up.
+  Claude Code plugin itself, use Claude Code's own `/plugin` management UI.
+- **Uninstall the CLI**: `uv tool uninstall anvil-state` (or
+  `pipx uninstall anvil-state`). Project state stays in
+  `~/.anvil/workspaces/` and the signing key in `~/.anvil/keys/` until you
+  delete them yourself.
 
 ## Common stumbles
 
 - **"PRD must be in 'reviewed' status to approve"** — you ran `prd review --approve` without first running `prd review`. The two-step pattern is intentional. Run `anvil prd review` first, then `anvil prd review --approve`.
-- **"No ready tasks"** — your PRD's `## Tasks` section is empty, or `review tasks` blocked promotion because `**Acceptance criteria:**` or `**Verification:**` is missing on a task. Both fields are required by the `drafted → reviewed` gate. Re-check [`../prd-template.md`](../prd-template.md).
-- **"PRD file not found"** — `init` does not create `prd.md`. Author it at the absolute path `init` printed (under `~/.anvil/workspaces/…`) before running `prd parse`.
-- **`Warning: git branch not created — not a git repository` on claim** — the claim itself still succeeded, but there is no repo to hold the `agent/<task>-<slug>` branch. Run `git init` (plus a first commit) in your project, then `anvil release <claim-id>` and re-claim.
+- **"No claimable tasks available."** — your PRD's `## Tasks` section is empty, or `review tasks` blocked promotion because `**Acceptance criteria:**` or `**Verification:**` is missing on a task. Both fields are required by the `drafted → reviewed` gate. Re-check [`../prd-template.md`](../prd-template.md).
+- **"PRD source not found"** — `init` does not create `prd.md`. Author it at the absolute path `init` printed (under `~/.anvil/workspaces/…`) before running `prd parse`.
+- **`Warning: progress attestation is unavailable because this project is not an accessible Git repository.` on claim** — the claim itself still succeeded, but there is no repo to hold the `agent/<task>-<slug>` branch, so no `Branch:` line is printed. Run `git init` (plus a first commit) in your project, then `anvil release <claim-id>` and re-claim.
 - **`uv` not found** — install it: `pip install uv` or follow [docs.astral.sh/uv](https://docs.astral.sh/uv/).
 - **Want to start over?** — stop existing clients, then run `anvil init --force` to wipe and re-scaffold local-format State. Pending recovery and Git-backed State refuse before deletion; follow the reported native recovery command and preserve coordination files and backups. In the default layout, State lives in the HOME workspace, not a `.anvil/` in your project.
 

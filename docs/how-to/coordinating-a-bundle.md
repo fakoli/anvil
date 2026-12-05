@@ -25,7 +25,9 @@ source/proof handoff. Bundle custody adds the rules below.
   and `ANVIL_ACTOR` to the coordinator when capturing the real command result.
   Hook proofs retain their exact member claim/generation; submission additionally
   checks the active coordinator, member mapping, and both lease expiries.
-  Imported external claim-command artifacts still require an ordinary claim.
+  An imported claim-command artifact (`submit --command-proof-file`) must be
+  bound to the member authorization and submitted by the coordinator while
+  both leases are active.
 - Reviewers must be distinct from the coordinator, source authors and one
   another. Every whole task needs at least three independent adversarial angles;
   bundle policy may require more and sets the re-review budget.
@@ -36,7 +38,7 @@ This is the default and simplest mode. The coordinator performs each member in d
 order and keeps all integration decisions local.
 
 ```bash
-anvil bundle create B001 T001 T002 --prd release \
+anvil bundle create B001 release:T001 release:T002 --prd release \
   --coordinator lead --actor lead \
   --required-angle correctness --required-angle security \
   --required-angle integration
@@ -45,9 +47,9 @@ anvil bundle claim B001 --actor lead --shared-tree
 anvil bundle packet B001 --actor lead
 
 # Work and verify each member, then submit its evidence through the normal task surface.
-anvil submit T001 --commands "pytest tests/test_one.py -q" \
+anvil submit release:T001 --commands "pytest tests/test_one.py -q" \
   --files-changed src/one.py --actor lead
-anvil submit T002 --commands "pytest tests/test_two.py -q" \
+anvil submit release:T002 --commands "pytest tests/test_two.py -q" \
   --files-changed src/two.py --actor lead
 
 anvil bundle complete B001 --actor lead
@@ -60,19 +62,25 @@ anvil bundle review B001 --round 1 --angle integration \
 anvil bundle finalize-review B001 --actor lead
 
 # Apply each member only under explicit disposition authority and satisfied gates.
-anvil apply T001 --approve --strict --actor lead
-anvil apply T002 --approve --strict --actor lead
+anvil apply release:T001 --approve --strict --reviewer lead
+anvil apply release:T002 --approve --strict --reviewer lead
 
 anvil bundle checkpoint B001 --commit "$COMMIT_SHA" --actor lead
 anvil bundle reconcile B001 --commit "$COMMIT_SHA" --actor lead
 ```
+
+Tasks in a named PRD are addressed by their qualified ID, such as
+`release:T001`; `--prd release` does not qualify a bare `T001`. `apply` takes
+`--reviewer`, not `--actor`.
 
 On MCP, the equivalent operations are `create_bundle`, `claim_bundle`,
 `generate_bundle_packet`, ordinary `submit_completion_evidence` for each member,
 `submit_bundle_progress(..., phase="implemented", complete=true)`, three
 `record_bundle_review` calls, `finalize_bundle_review`, `checkpoint_bundle`, and
 `reconcile_bundle`. Renew or release a coordinator lease through `renew_claim` or
-`release_task` with `target_kind="bundle"`.
+`release_task` with `target_kind="bundle"`. `create_bundle` is on the opt-in
+planning surface: the server lists it only when started with
+`ANVIL_MCP_PLANNING=1`.
 
 `bundle finalize-review` records the bundle review result; it does not apply
 member acceptance or merge Git branches. Apply each member separately under
@@ -95,7 +103,7 @@ Delegation is optional and remains a harness concern. A useful pattern is:
 
    ```bash
    anvil bundle progress B001 delegated-review \
-     --member-task T002 --detail "delegate-a; return patch+tests by 14:30Z" \
+     --member-task release:T002 --detail "delegate-a; return patch+tests by 14:30Z" \
      --actor lead
    ```
 
@@ -130,7 +138,7 @@ There is no public transition from `replan_required` back to `planned`. Recovery
 uses a replacement bundle generation:
 
 ```bash
-anvil bundle create B002 T001 T002 --prd release \
+anvil bundle create B002 release:T001 release:T002 --prd release \
   --coordinator lead --actor lead
 anvil bundle supersede B001 --replacement B002 --actor lead
 ```
@@ -164,10 +172,10 @@ anvil bundle reconcile B001 --commit "$COMMIT_SHA" --pr-url "$PR_URL" --merged -
 Reconciliation advances `reviewed_unintegrated → integrated → merged`. The terminal
 transition releases the coordinator lease and its member authorizations in the same
 operation, so a merged bundle no longer retains active ownership. It is safe to retry with
-the same references. On state created before this correction, retrying reconciliation for
-an already-merged bundle performs a one-time release of any coordinator claim left active;
-later retries make no further changes. The public surface does not infer a delivery
-reference and does not expose a separate `merged → completed` command.
+the same references. If an already-merged bundle still has an active coordinator claim,
+retrying `reconcile --merged` releases it once; later retries make no further changes.
+The public surface does not infer a delivery reference and does not expose a separate
+`merged → completed` command.
 
 ## Adopting existing tasks without losing history
 

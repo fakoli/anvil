@@ -45,13 +45,13 @@ anvil's tier defaults follow this rule directly: `DEFAULT_TIER = "sonnet"` in `p
 
 Users always win:
 
-1. **Per-call argument** — pass `model=` or `tier=` to a provider constructor in code.
-2. **Env var** — set `ANTHROPIC_MODEL` (Anthropic-supported) or use Claude Code's `CLAUDE_CODE_SUBAGENT_MODEL=inherit` to force every subagent to the session model.
+1. **Per-call argument** — pass `--model <id>` to `anvil plan` / `score` / `expand`, or `model=` / `tier=` to a provider constructor in code.
+2. **Env var** — set `ANTHROPIC_MODEL` (Anthropic-supported; read by the Claude CLI/SDK, not by anvil's own code) or use Claude Code's `CLAUDE_CODE_SUBAGENT_MODEL=inherit` to force every subagent to the session model.
 3. **Project config** — set `llm_tier: opus` or `llm_model: <id>` in `.anvil/config.yaml` to apply project-wide.
 4. **Agent frontmatter** — the `model:` field in each agent's `.md` file sets the tier-default for that agent.
 5. **Module default** — `DEFAULT_TIER = "sonnet"` in `planning/llm.py`.
 
-Higher numbers override lower ones. If a user explicitly wants Opus everywhere, **that choice is respected** — the tier defaults are recommendations, not lock-ins.
+Earlier entries override later ones. If a user explicitly wants Opus everywhere, **that choice is respected** — the tier defaults are recommendations, not lock-ins.
 
 ---
 
@@ -89,7 +89,7 @@ Some teams genuinely want Opus everywhere — for compliance, audit, or because 
 llm_tier: opus
 ```
 
-This sets the floor: every provider built by `resolve_planner_provider(config)` uses Opus. Individual agent frontmatter `model:` values are independent of this (they govern Claude Code subagent dispatch, not the planning-augmentation calls anvil makes), so if you want Opus across the whole agent fleet too, also set `CLAUDE_CODE_SUBAGENT_MODEL=claude-opus-4-7` in your environment.
+This sets the floor: every Claude-family provider built by `resolve_planner_provider(config)` (`agent-sdk`, `anthropic`, `bedrock`) uses Opus; `custom` sends the Anthropic Opus id, and `codex` / `openai` reject a tier without an explicit `llm_model`. Individual agent frontmatter `model:` values are independent of this (they govern Claude Code subagent dispatch, not the planning-augmentation calls anvil makes), so if you want Opus across the whole agent fleet too, also set `CLAUDE_CODE_SUBAGENT_MODEL=claude-opus-4-7` in your environment.
 
 ---
 

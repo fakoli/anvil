@@ -26,11 +26,13 @@ never deletes, truncates, or rotates the buffer file itself. See
 ### evidence gate
 
 The check `anvil apply` (and the summary `anvil submit` prints immediately
-after submitting) runs against a task's `verification.required_evidence`,
-matching each required item — test output, PR link, screenshots, files
-changed — to a structured field on the submitted `Evidence` row by substring
-rule. A task with an unmet item reports `Evidence gate: INCOMPLETE` and
-`apply --approve --strict` refuses to accept it. See
+after submitting) runs against a task's `verification` contract: every typed
+`required_proofs` item needs a matching recorded proof (a command proof with a
+passing exit code), and each legacy free-text `required_evidence` item — test
+output, PR link, screenshots, files changed — is matched to the submitted
+`Evidence` row by an intent-specific rule. A task with an unmet item reports
+`Evidence gate: INCOMPLETE` and `apply --approve --strict` refuses to accept
+it. See
 [Claiming and shipping a task — how the evidence gate matches](how-to/claiming-and-shipping-a-task.md#how-the-evidence-gate-matches).
 
 ### harness
@@ -38,9 +40,9 @@ rule. A task with an unmet item reports `Evidence gate: INCOMPLETE` and
 Any coding-agent runtime or IDE integration that drives anvil through the
 CLI or the MCP server — Claude Code, Codex, Cursor, OpenClaw, and others.
 `anvil install <harness>` wires up the natively-supported ones end-to-end
-(codex, openclaw, and pi — the last via its package system);
+(codex, antigravity, openclaw, and pi — the last via its package system);
 every other harness gets MCP-only best-effort configuration via
-`anvil mcp-config <harness>`. See
+`anvil install <harness>` or `anvil mcp-config <client>`. See
 [Using Anvil on any coding harness](how-to/using-anvil-on-any-harness.md).
 
 ### lease
@@ -49,9 +51,9 @@ The time-boxed exclusivity window on a claim (`lease_expires_at`), renewed
 with `anvil renew` before it lapses. It defaults to 240 minutes unless
 overridden by `--lease` on `claim`/`renew`, `default_lease_minutes` in
 project or global `config.yaml`, or the built-in default (in that order of
-precedence). When a lease passes its expiry, the next mutating CLI or MCP
-call by any actor reaps it — the claim flips to `stale` and the task returns
-to `ready`. See
+precedence). When a lease passes its expiry, the next queue or coordination
+call by any actor (`next`, `claim`, `renew`, `packet`, `submit`, `apply`, …)
+reaps it — the claim flips to `stale` and the task returns to `ready`. See
 [Claiming and shipping a task — renew the lease](how-to/claiming-and-shipping-a-task.md).
 
 ### ledger
@@ -79,14 +81,15 @@ The complete context one agent needs to execute one task, and nothing
 else — goal, acceptance criteria, scope (likely files), dependencies,
 constraints, verification commands, and (when held) the active claim's
 lease and branch. `anvil packet <task-id>` renders it from canonical state
-to `.anvil/packets/<task-id>.md` (or `.json` with `--format json`). See
+to `<resolved-state-dir>/packets/<task-id>.md` (or `.json` with `--format json`). See
 [Claiming and shipping a task — get the work packet](how-to/claiming-and-shipping-a-task.md).
 
 ### PRD
 
 The markdown source of truth — `prd.md` for the default PRD, or a portable
 source under `prds/` for a named release — that `anvil prd parse` reads
-deterministically (no LLM) into `Requirement`, `Feature`, and `Task` rows.
+deterministically (no LLM) into `Requirement` rows; `anvil plan` then
+materializes its `Feature` and `Task` rows.
 A project can hold one `default` PRD plus multiple named release PRDs,
 all persisted in the same `state.db` / `events.jsonl`. See
 [PRD template](prd-template.md).
@@ -118,5 +121,6 @@ default this is a per-project HOME workspace at
 `~/.anvil/workspaces/<key>/.anvil/`, keyed by the repo's main git worktree
 so every worktree of a repo shares one `state.db`. Set
 `ANVIL_STATE_LAYOUT=local` to opt back into the legacy in-repo `.anvil/`
-layout, or `ANVIL_ROOT=<dir>` to pin state to an exact path. See
+layout, or `ANVIL_ROOT=<dir>` to pin the project root (state lives at
+`<dir>/.anvil/`). See
 [Where anvil stores its state](how-to/state-location.md).

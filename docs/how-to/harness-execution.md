@@ -97,6 +97,12 @@ prompt. Unsupported or clamped selections fail closed. `auto` and `dynamic`
 are not currently supported. Model configuration and capability refresh are
 optional; Default Run does not depend on their cache.
 
+`--wall-seconds N` (default 600, range 1–1800) sets the adapter budget on the
+preview of `run` or `continue`; Anvil State adds 180 seconds for checks and
+cleanup. Like the model options it is rejected on `--confirm`. `--actor NAME`
+selects the acting identity on preview and confirm when the resolved default
+is not the one you want.
+
 After a saved Run, inspect and commit the returned changes before continuing.
 Continue creates fresh instructions, budgets, native claims and proof while
 preserving the exact official conversation:

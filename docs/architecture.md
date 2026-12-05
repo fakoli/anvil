@@ -6,8 +6,9 @@
 >
 > This document is intentionally short — readable in ten minutes — and
 > describes only what exists on disk today. Every entity, command, tool, and
-> hook listed here has a file pointer; if it isn't pointed at, it doesn't
-> ship.
+> hook listed here has a file pointer. The lists are a summary:
+> [`cli-reference.md`](cli-reference.md) and [`mcp.md`](mcp.md) are the
+> complete inventories.
 
 ---
 
@@ -17,8 +18,8 @@ anvil is to agentic software work what Terraform is to infrastructure:
 a canonical state file holds the project record, derived views (work packets, markdown
 plans, dependency graphs) are projected from it, and the plan-then-apply
 rhythm gates execution behind review. The PRD is the configuration; the
-SQLite database is the state; `anvil apply` is the commit point that
-records evidence and transitions a task to `done`. Drift (stale claims,
+SQLite database is the state; `anvil submit` records evidence and
+`anvil apply` is the reviewed commit point to `done`. Drift (stale claims,
 orphan branches, sync conflicts) is detected and reconciled, not papered
 over.
 
@@ -134,7 +135,7 @@ Source: [`assets/diagrams/component.mmd`](https://github.com/fakoli/anvil/blob/m
 | Layer | What it owns | Key files |
 |---|---|---|
 | Plugin manifest | Discoverability, version, keywords | [`.claude-plugin/plugin.json`](https://github.com/fakoli/anvil/blob/main/.claude-plugin/plugin.json) |
-| CLI | Pure state operations — CRUD, scoring, packet generation, sync. No workflow choreography. | [`bin/src/anvil/cli/__init__.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/__init__.py) |
+| CLI | State operations — CRUD, scoring, packet generation, sync — plus the opt-in `anvil run` / `continue` execution runner and the local `anvil web` interface. Skill-level choreography stays in the plugin layer. | [`bin/src/anvil/cli/__init__.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/__init__.py) |
 | MCP server | Runtime-neutral capability surface — 39 registered stdio tools; the default execution surface serves 27 on the wire, and the 12 planning-tagged tools (including `assess_prd`) require `ANVIL_MCP_PLANNING=1` | [`bin/src/anvil/mcp_server.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/mcp_server.py) |
 | Hooks | Non-blocking enforcement the model would otherwise forget | [`hooks/hooks.json`](https://github.com/fakoli/anvil/blob/main/hooks/hooks.json), [`bin/src/anvil/cli/hooks.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/hooks.py) |
 | Skills | Workflow choreography — one-question-at-a-time, propose approaches, gate transitions | [`skills/*/SKILL.md`](https://github.com/fakoli/anvil/tree/main/skills) |
@@ -144,7 +145,7 @@ Source: [`assets/diagrams/component.mmd`](https://github.com/fakoli/anvil/blob/m
 | Claims manager | Atomic lease + heartbeat; stale detection at coordination entry points | [`bin/src/anvil/claims/manager.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/claims/manager.py), [`bin/src/anvil/claims/stale.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/claims/stale.py) |
 | Planning engine | Template-first PRD parser; deterministic behavioural-readiness assessor; optional LLM task generation; deterministic six-dim scorer | [`bin/src/anvil/planning/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/planning) |
 | Context engine | Renders work packets (markdown + JSON) from canonical state, including relevant typed PRD assumptions | [`bin/src/anvil/context/packets.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/context/packets.py) |
-| Review engine | Pure transition-gate functions (readiness, evidence) | [`bin/src/anvil/review/gates.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/review/gates.py) |
+| Review engine | Pure evidence-completeness gates plus evidence-contract evaluation (which reads artifacts and verification profiles); the readiness gate lives in `state/transitions.py` | [`bin/src/anvil/review/gates.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/review/gates.py) |
 | Git ops | Auto-create `agent/<task>-<slug>` branch on `claim`; optional worktree | [`bin/src/anvil/git_ops/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/git_ops) |
 | Sync engine | Bidirectional GitHub Issues projection via the `SyncProvider` Protocol | [`bin/src/anvil/sync/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/sync) |
 
@@ -193,7 +194,7 @@ complete public shape.
 | Model | Purpose |
 |---|---|
 | `Score` | Six-dimension scoring on a Task: complexity, parallelizability, context_load, blast_radius, review_risk, agent_suitability (each 1-5 or null) |
-| `Verification` | Embedded on Task: `commands`, `manual_steps`, `required_evidence` — the contract the evidence gate checks against |
+| `Verification` | Embedded on Task: `commands`, `manual_steps`, typed `required_proofs`, legacy free-text `required_evidence`, `artifact_assertions` — the contract the evidence gate checks against |
 
 ### Core top-level entities
 
@@ -208,9 +209,9 @@ complete public shape.
 | `Evidence` | Completion evidence submitted by an agent after finishing a Task |
 | `Decision` | An architectural or design decision recorded for audit and context |
 | `Review` | A human or agent review verdict on a PRD, Task, or Feature |
-| `Event` | An immutable append-only log entry; monotonic id `E000001`, `E000002`, ... |
+| `Event` | An immutable append-only log entry; monotonic id `E000001`, `E000002`, ... (default `events_storage: local`; `git` mode uses hash-chained `E-<hash>` ids) |
 | `SyncMapping` | Tracks a Task's relationship to an issue in an external system |
-| `ConflictGroup` | A named set of tasks whose `expected_files` overlap |
+| `ConflictGroup` | A named set of tasks whose `likely_files` partially overlap (a strict subset becomes a dependency edge instead) |
 
 Type aliases (`TaskID`, `FeatureID`, `RequirementID`, `ClaimID`, `EvidenceID`,
 `DecisionID`, `ReviewID`, `EventID`) are plain `str` newtypes — no runtime
@@ -248,8 +249,9 @@ stateDiagram-v2
     blocked --> in_progress: task_blocked_to_in_progress
 
     in_progress --> needs_review: task_in_progress_to_needs_review<br/>(evidence submitted)
+    claimed --> needs_review: evidence.submitted<br/>(submit without start)
 
-    needs_review --> accepted: task_needs_review_to_accepted<br/>gate: required_evidence present
+    needs_review --> accepted: task_needs_review_to_accepted<br/>gate: required proofs / evidence present
     needs_review --> rejected: task_needs_review_to_rejected<br/>(reason required)
 
     accepted --> done: task_accepted_to_done
@@ -270,13 +272,21 @@ stateDiagram-v2
         verdict. Rejection loops
         back through drafted.
     end note
+
+    note right of done
+        A reviewer can reopen accepted
+        work with apply --invalidate-accepted
+        (back to drafted).
+    end note
 ```
 
 Source: [`assets/diagrams/lifecycle.mmd`](https://github.com/fakoli/anvil/blob/main/assets/diagrams/lifecycle.mmd).
 
 > Note: the evidence gate on `needs_review → accepted` is computed and
 > reported at apply time but **enforced** only when `strict_evidence`
-> resolves true; the default path approves regardless.
+> resolves true; the default path approves regardless. Exception: tasks that
+> declare evidence contracts (task claims or artifact assertions) are always
+> enforced (`claim_unproven`), independent of `strict_evidence`.
 
 All 12 statuses are defined in `TaskStatus`. `closed` marks a task closed
 without completion (`anvil task-action TASK close --actor ACTOR --resolution
@@ -297,7 +307,7 @@ Three named gates appear in the transition module; each raises
 |---|---|---|
 | `readiness_gate` | drafted → reviewed | `task.acceptance_criteria` and `task.verification.commands` must both be non-empty |
 | `prd_status_gate` plus canonical claim binding | ready → claimed | The task's **owning** PRD (resolved via `task.prd_id`) must be `approved`, and that approval must bind the exact persisted revision, source digest, canonical material digest, and content event. A material reparse demotes the PRD to `draft`; active claims are not revoked. |
-| `evidence_gate` | needs_review → accepted | Every item in `task.verification.required_evidence` must appear as a substring of at least one Evidence field. Computed and reported at apply time, but enforced only when `strict_evidence` resolves true — the default path approves regardless |
+| `evidence_gate` | needs_review → accepted | Every typed `required_proofs` item needs a matching recorded proof (a command proof with a passing exit code); legacy free-text `required_evidence` items are matched by intent-specific rules. Computed and reported at apply time, but enforced only when `strict_evidence` resolves true — the default path approves regardless, except for tasks that declare evidence contracts (see the note above) |
 
 ### Who drives each transition
 
@@ -305,18 +315,19 @@ Three named gates appear in the transition module; each raises
 |---|---|---|
 | proposed → drafted → reviewed → ready | Planner agent or human via `plan` / `review` | `anvil plan`, `anvil review tasks` |
 | ready → claimed | Coding agent (or human) | `anvil claim T012` |
-| claimed → in_progress | Auto on first heartbeat or file change | (implicit) |
-| in_progress ↔ blocked | Agent or human | `anvil hook ... block` |
-| in_progress → needs_review | Coding agent submitting evidence | `anvil submit T012 ...` |
+| claimed → in_progress (optional) | Agent or human | `anvil task-action T012 start --actor A` |
+| in_progress ↔ blocked | Agent or human | `anvil task-action T012 block --reason … --actor A` / `resume` |
+| claimed or in_progress → needs_review | Coding agent submitting evidence | `anvil submit T012 ...` |
 | needs_review → accepted or rejected | Human reviewer or critic agent | `anvil apply T012 --approve` / `--reject` |
 | accepted → done | Auto on `apply --approve` | (implicit) |
-| rejected → drafted | Author revises and re-submits | `anvil plan` (re-edit) |
+| rejected → drafted | Automatic, same transaction as `apply --reject` | (implicit) |
 
 Only `drafted ↔ ready` and the `blocked` toggle are exposed via the
-`update_task_status` MCP tool; all other transitions require a more
-specific CLI verb (claim, submit, apply) so that the necessary
-side-effects (lease creation, evidence write, claim release) happen
-atomically.
+`update_task_status` MCP tool; on the CLI, `anvil task-action` (`ready`,
+`backlog`, `start`, `block`, `resume`, `close`) applies the direct moves. All
+other transitions require a more specific CLI verb (claim, submit, apply) so that
+the necessary side-effects (lease creation, evidence write, claim release)
+happen atomically.
 
 ---
 
@@ -327,7 +338,9 @@ critical section:
 
 1. Assign the monotonic id (`E000001`, `E000002`, ...) from log authority,
    append the materialized event to `events.jsonl`, and `fsync` first when
-   strict durability is configured.
+   strict durability is configured. (This is the default
+   `events_storage: local`; `git` mode uses hash-chained `E-<hash>` ids so a
+   committed log merges across branches — see `anvil migrate-events --to git`.)
 2. Run `BEGIN IMMEDIATE`, mutate the SQLite projection, insert the same event
    into the `events` table, and commit.
 
@@ -365,9 +378,8 @@ default HOME workspace, back it up with the rest of the resolved state
 directory or use `anvil backup`.
 
 Event ids are assigned inside the lock, not before it, to eliminate a
-read-before-lock race surfaced in PR #41 (Critic-3). The `Event.id`
-validator accepts a `"PENDING"` sentinel so callers can defer id
-assignment to the backend's `apply_event` method.
+read-before-lock race. Callers pass an id-less `EventDraft` to
+`Backend.append()`, which assigns the id inside the lock.
 
 ---
 
@@ -387,8 +399,16 @@ and `ANVIL_ROOT` supplies an explicit root:
 ├── prds/               # named release-scoped PRD sources
 │   ├── v0.2.md         #   portable source filename — one per named PRD
 │   └── v0.3.md
-└── packets/            # generated work packets (per-task markdown / json)
+├── packets/            # generated work packets (per-task markdown / json)
+├── proofs/             # signed AcceptanceProofs (created on demand)
+├── .evidence-buffer/   # hook-captured verification records (created on demand)
+├── audit.jsonl         # machine-local write audit trail (created on demand)
+├── scan.db             # `anvil scan` codebase model (created on demand)
+└── workflows/          # declarative workflow YAML (optional, edited by hand)
 ```
+
+A bare `anvil init` creates only `config.yaml`, `state.db`, `events.jsonl`,
+and `packets/`; the rest appears when first used.
 
 One state.db and one events.jsonl hold **every** PRD's rows, partitioned by
 `prd_id`; there is no per-PRD database. The default PRD keeps its source at
@@ -432,10 +452,11 @@ mechanisms layered together:
    before coordinated work. MCP additionally reaps on its documented progress,
    status-summary, and task-status entry points (the exact list is below).
    CLI `progress` remains an audit-only note that can be recorded without an
-   active claim, so it does not reap. Expired leases are released with
-   `release_reason="stale"`; read-only listers skip reaping for latency.
+   active claim, so it does not reap. Expired leases are marked
+   `status=stale` (`release_reason="lease_expired"`) and the task returns to
+   `ready`; read-only listers skip reaping for latency.
 4. **Conflict groups.** A `ConflictGroup` row names a set of tasks whose
-   `expected_files` overlap. `anvil next` and the
+   `likely_files` partially overlap. `anvil next` and the
    `get_next_task` MCP tool refuse to surface a task whose conflict group
    already has an active claim — preventing two agents from being routed
    to overlapping work even when neither task is itself claimed.
@@ -463,15 +484,23 @@ in [`bin/src/anvil/cli/__init__.py`](https://github.com/fakoli/anvil/blob/main/b
 - Listing / inspecting: `list`, `show`, `scan`, `drift`, `graph`, `conflicts`
 - Provider reads: `project snapshot`, `prd show` (bounded JSON-only contracts)
 - Task claiming and delivery: `next`, `claim`, `release`, `renew`, `progress`,
-  `packet`, `submit`, `apply`, `claim-guard`, `gate-check`
-- Coordinator bundles: `bundle create`, `list`, `show`, `status`, `claim`,
-  `renew`, `release`, `packet`, `progress`, `complete`, `review`,
-  `finalize-review`, `checkpoint`, `reconcile`, `supersede`
+  `packet`, `evidence-preflight`, `submit`, `apply`, `task-action`,
+  `claim-guard`, `gate-check`
+- Opt-in execution runner: `run`, `run-configure`, `run-status`,
+  `run-capabilities`, `continue`
+- Coordinator bundles: `bundle create`, `list`, `show`, `status`,
+  `execution-plan`, `claim`, `renew`, `release`, `packet`, `progress`,
+  `complete`, `review`, `finalize-review`, `checkpoint`, `reconcile`,
+  `supersede`, `withdraw`
+- Multi-repository root sets: `roots ...` (sub-app)
 - Workflows and proofs: `run-workflow`, `merge-check`, `proof verify`
+- Local web interface: `web` (loopback only; also the `anvil-web` script)
+- Optional cloud advice: `jev ...` (sub-app — never proof or action authority)
 - Notifications: `notify-digest`
 - Harness config: `mcp-config`, `install`
 - Backup / restore: `backup`, `restore`
-- Migration / replay: `migrate state`, `migrate-events`, `migrate-workspace`, `replay`
+- Migration / replay / repair: `migrate state`, `migrate-events`,
+  `migrate-workspace`, `replay`, `repair ...` (sub-app)
 - Hooks: `hook ...` (sub-app — the active manifest uses `hook dispatch`)
 - Sync: `sync ...` (sub-app — `sync github`, `sync github --health`, ...)
 
@@ -515,7 +544,7 @@ in well under their declared timeout.
 |---|---|---|---|
 | `detect-state` | SessionStart | `anvil hook dispatch detect-state` / [`detect-state.sh`](https://github.com/fakoli/anvil/blob/main/hooks/detect-state.sh) | Surface project state info into the session context |
 | `check-claim` | PreToolUse on `Edit / Write / NotebookEdit` | `anvil hook dispatch check-claim` / [`check-claim.sh`](https://github.com/fakoli/anvil/blob/main/hooks/check-claim.sh) | Warn (non-blocking) when the file overlaps another actor's active claim scope |
-| `record-file-change` | PostToolUse on `Edit / Write / NotebookEdit` | `anvil hook dispatch record-file-change` / [`record-file-change.sh`](https://github.com/fakoli/anvil/blob/main/hooks/record-file-change.sh) | Record the change against the active claim for orphan detection |
+| `record-file-change` | PostToolUse on `Edit / Write / NotebookEdit` | `anvil hook dispatch record-file-change` / [`record-file-change.sh`](https://github.com/fakoli/anvil/blob/main/hooks/record-file-change.sh) | Record the change against the active claim; this `file_changed` progress is what lets a lease renew |
 | `capture-evidence` | PostToolUse on `Bash` | `anvil hook dispatch capture-evidence` / [`capture-evidence.sh`](https://github.com/fakoli/anvil/blob/main/hooks/capture-evidence.sh) | When the command matches a verification pattern, buffer it as evidence for the active claim |
 | `heartbeat` | PostToolUse on `Edit / Write / NotebookEdit` and on `Bash` | `anvil hook dispatch heartbeat` / [`heartbeat.sh`](https://github.com/fakoli/anvil/blob/main/hooks/heartbeat.sh) | Renew the active claim's lease |
 
@@ -536,7 +565,7 @@ Defined in [`agents/*.md`](https://github.com/fakoli/anvil/tree/main/agents):
 
 - `planner` — drafts feature / task decomposition from a parsed PRD
 - `critic` — reviews PRD or task drafts; produces an approve / reject / needs_changes verdict
-- `sentinel` — pre-merge verification
+- `sentinel` — read-only evidence validator: checks that submitted evidence proves the acceptance criteria
 - `state-keeper` — operational hygiene: orphan claims, drift, schema migrations
 - `docs-scribe` — keeps `docs/` synchronised with shipped behaviour
 
@@ -565,9 +594,17 @@ points at a file you can grep.
 | Per-PRD status rollup | [`bin/src/anvil/state/rollup.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/state/rollup.py) |
 | Claims manager | [`bin/src/anvil/claims/manager.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/claims/manager.py) |
 | Stale reaping | [`bin/src/anvil/claims/stale.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/claims/stale.py) |
+| Accept-rate governor + review-debt metrics (pull seams only) | [`bin/src/anvil/claims/metrics.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/claims/metrics.py) |
+| Direct task moves (`task-action`) | [`bin/src/anvil/task_actions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/task_actions.py) |
+| Coordinator bundles | [`bin/src/anvil/bundles/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/bundles) |
+| Opt-in execution runner (`run`, `continue`) | [`bin/src/anvil/execution.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/execution.py), [`execution_runner.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/execution_runner.py) |
+| Local web interface (`anvil web`) | [`bin/src/anvil/web.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/web.py), [`web_actions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/web_actions.py) |
+| Multi-repository root sets (`roots`; owner-global journal) | [`bin/src/anvil/roots/registry.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/roots/registry.py) |
+| Optional Jev cloud advice (never authoritative) | [`bin/src/anvil/jev.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/jev.py) |
 | Planning (template + LLM + scoring) | [`bin/src/anvil/planning/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/planning) |
 | Context (work packets) | [`bin/src/anvil/context/packets.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/context/packets.py) |
 | Review gates | [`bin/src/anvil/review/gates.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/review/gates.py) |
+| Repository-owned verification profiles | [`bin/src/anvil/verification_profiles.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/verification_profiles.py) |
 | Git ops | [`bin/src/anvil/git_ops/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/git_ops) |
 | Brownfield scan / ingest (`<resolved-state-dir>/scan.db` → draft PRD + task graph) | [`bin/src/anvil/scan/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/scan) |
 | Declarative workflows (`<resolved-state-dir>/workflows/*.yaml` parse + run) | [`bin/src/anvil/workflows/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/workflows) |

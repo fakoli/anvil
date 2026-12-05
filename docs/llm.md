@@ -267,13 +267,15 @@ export CUSTOM_LLM_BASE_URL=http://localhost:8000/v1
 export CUSTOM_LLM_API_KEY=...   # if your endpoint requires a key
 ```
 
+Key resolution order: the variable named by `custom_api_key_env`, then `CUSTOM_LLM_API_KEY`, then `OPENAI_API_KEY`, then the placeholder `EMPTY`. An ambient `OPENAI_API_KEY` is therefore sent to the custom `base_url` when neither of the first two is set — unset it if it must not reach this endpoint.
+
 ```yaml
 # via config
 llm_provider: custom
 llm_allow_api: true
 custom_base_url: http://localhost:8000/v1
 custom_api_key_env: OPENROUTER_API_KEY   # name of env var to read the key from
-llm_model: anthropic/claude-sonnet-4-6   # REQUIRED for custom — no portable default
+llm_model: anthropic/claude-sonnet-4-6   # REQUIRED for custom (or llm_tier) — no portable default
 ```
 
 **Worked examples:**
@@ -311,7 +313,7 @@ llm_model: claude-sonnet-4-6
 
 - No `cache_control` field — OpenAI's API has no prompt-caching equivalent, so the caching behavior described above only applies to the direct-API and Bedrock paths. Servers that auto-cache (vLLM with prefix caching enabled, OpenRouter's transparent caching) still work, but anvil does not control it per-call the way it does on the Anthropic path.
 - No `cached_input_tokens` accounting — OpenAI's usage objects report a single `prompt_tokens`, mapped to `input_tokens` with `cached_input_tokens=0`.
-- Model name is pass-through. anvil does not translate tier names for custom endpoints — your `llm_model` value goes to the server verbatim. Different proxies use different naming conventions (`gpt-4o` for OpenAI, `meta-llama/Llama-3-70b-instruct` for OpenRouter, `claude-sonnet-4-6` for Anthropic-via-LiteLLM); set it to whatever your proxy expects.
+- Model name is pass-through: your `llm_model` value goes to the server verbatim. If `llm_model` is unset and `llm_tier` is set, anvil sends the Anthropic model id for that tier, which is only safe on an Anthropic-compatible proxy; with neither set, resolution fails. Different proxies use different naming conventions (`gpt-4o` for OpenAI, `meta-llama/Llama-3-70b-instruct` for OpenRouter, `claude-sonnet-4-6` for Anthropic-via-LiteLLM); set it to whatever your proxy expects.
 
 ### Tier vs explicit model id
 
@@ -323,7 +325,7 @@ Use `llm_model` (explicit id) only when:
 - You're on a custom endpoint that requires a non-standard model name (OpenRouter routes, vLLM-served local models).
 - You want a model outside the Opus/Sonnet/Haiku trio.
 
-Precedence within a provider: `llm_model` > `llm_tier` > the provider's default. For the API providers that default is `DEFAULT_TIER` (Sonnet); for `agent-sdk` it is the subscription's own default model (no tier is forced). See [`model-strategy.md`](model-strategy.md) for *why* Sonnet is the default tier.
+Precedence within a provider: the `--model` flag on `anvil plan` / `score` / `expand` > `llm_model` > `llm_tier` > the provider's default. For the API providers that default is `DEFAULT_TIER` (Sonnet); for `agent-sdk` it is the subscription's own default model (no tier is forced). See [`model-strategy.md`](model-strategy.md) for *why* Sonnet is the default tier.
 
 ### Cost-tier defaults
 
@@ -366,6 +368,7 @@ are never modified by the LLM.**
 
 ```text
 $ anvil score T012 --use-llm
+PRD: default
 TaskID      Complexity Parallel CtxLoad Blast Review Agent
 ------------------------------------------------------------
 T012                 4        2       3     2      3     4
@@ -373,13 +376,18 @@ T012                 4        2       3     2      3     4
 Scored 1 task(s).
 ```
 
+When `auto_expand` is on (the default) and any task is at or above `auto_expand_threshold`,
+an `EXPANSION QUEUE` section follows with the `anvil expand <id> --use-llm` follow-up for
+each queued task.
+
 `anvil show T012` then displays the appended trade-off paragraph under `Explanation`.
 
 ### `anvil expand TASK_ID --use-llm`
 
 Unlike `plan` and `score`, `expand` **requires** `--use-llm` — the deterministic engine
 never invents sub-tasks (manual authoring as `T001.1`, `T001.2` blocks in `prd.md` is the
-deterministic path). With `--use-llm` and a task of `complexity >= 4`, the LLM proposes
+deterministic path). With `--use-llm` and a task whose complexity is at or above the
+configured `auto_expand_threshold` (default 4, range 1–5), the LLM proposes
 2–5 independently-claimable sub-tasks. The command prints proposals for a human to paste
 into `prd.md`; **it does not mutate state.**
 
@@ -396,7 +404,7 @@ Acceptance criteria:
   - Validation logic is unit-tested in isolation
 ```
 
-Tasks with `complexity < 4` return no proposals — they are deemed simple enough to ship
+Tasks below the threshold return no proposals — they are deemed simple enough to ship
 as-is.
 
 #### `--format prd`
@@ -430,7 +438,7 @@ layer so future routes inherit the guard for free.
 ```
 
 The `**Feature:**` and `**Priority:**` fields are populated from the
-parent task's metadata (Phase 9 critic CONSIDER fix — eliminates the
+parent task's metadata (this removes the
 manual-edit step in the paste-into-`prd.md` workflow). The
 `**Verification:**` line is left as `- TODO: add verification command`
 on purpose so `git diff` shows the user where to paste in the real
@@ -463,8 +471,9 @@ class LLMProvider(Protocol):
 ```
 
 `LLMResponse` is a Pydantic v2 model with `text`, `input_tokens`, `cached_input_tokens`,
-`output_tokens`, `model`, and `finish_reason`. All fields are required; non-Anthropic
-providers MUST report `cached_input_tokens=0` rather than `None`.
+`output_tokens`, `model`, and `finish_reason`, plus `reasoning_tokens` and
+`cache_write_input_tokens`. The first six are required; the last two default to `0`.
+Non-Anthropic providers MUST report `cached_input_tokens=0` rather than `None`.
 
 ### Injecting a provider in tests
 
@@ -474,7 +483,7 @@ then inject it into any function that takes a `provider` keyword. On a key miss 
 provider raises `LLMProviderError` so the test fails loudly rather than silently hitting
 the real API.
 
-The canonical signature (Phase 9 C2):
+The canonical signature:
 
 ```python
 @classmethod
@@ -518,8 +527,8 @@ provider = RecordedLLMProvider({
 result = score_task(task, provider=provider)
 ```
 
-The Phase 7 contract documented `max_tokens` and `temperature` as "accepted
-but intentionally ignored"; **Phase 9 C2 reversed that** — tuning args now
+An earlier contract documented `max_tokens` and `temperature` as "accepted
+but intentionally ignored"; **that was reversed** — tuning args now
 participate in the canonical key. Two recordings under different
 `max_tokens` or `temperature` no longer collide; tests that pre-compute
 keys MUST pass the matching values the engine will use at lookup time.
@@ -539,10 +548,11 @@ Three functions take a `provider: LLMProvider | None = None` keyword-only argume
 
 A fourth is LLM-only:
 
-- `planning.inference.expand_task(task, *, provider=None) -> list[SubtaskProposal]`
+- `planning.inference.expand_task(task, *, provider=None, threshold=4) -> list[SubtaskProposal]`
 
-`expand_task` returns `[]` deterministically (no provider, or `complexity < 4`); with a
-provider and `complexity >= 4` it asks the LLM for 2–5 sub-task proposals. Malformed JSON
+`expand_task` returns `[]` deterministically (no provider, or `complexity < threshold`); with a
+provider and `complexity >= threshold` it asks the LLM for 2–5 sub-task proposals. The CLI
+passes the configured `auto_expand_threshold`. Malformed JSON
 responses fall back to `[]` with a stderr warning.
 
 ---
@@ -551,10 +561,14 @@ responses fall back to `[]` with a stderr warning.
 
 **Provider not usable.** The default `agent-sdk` provider always *resolves*
 (no key required), so `--use-llm` no longer exits 1 for a missing
-`ANTHROPIC_API_KEY`. Resolution fails with code 1 only when an explicitly
-pinned provider can't be built — e.g. `llm_provider: bedrock` without the
-`anthropic[bedrock]` extra, or a `custom` endpoint missing its `base_url` /
-model. The message names the fix. If the `claude` CLI is absent at call time,
+`ANTHROPIC_API_KEY`. Resolution fails with code 1 when the configured provider
+can't be used: an API provider (`anthropic`, `bedrock`, `custom`, `openai`)
+without `llm_allow_api: true`; `llm_fallback: true` without `llm_allow_api: true`;
+`llm_provider: harness` (anvil will not start a nested model); `llm_tier` set
+without `llm_model` on `codex` / `openai` (Claude tiers do not select an Astra
+model); `llm_provider: bedrock` without the `anthropic[bedrock]` extra; or a
+`custom` endpoint missing its `base_url` / model. The message names the fix.
+If the `claude` CLI is absent at call time,
 the `agent-sdk` provider raises a clear `LLMProviderError` telling you to
 install/login to Claude Code or pin a different provider.
 
@@ -586,8 +600,8 @@ so interruption or refusal leaves either the complete plan or no graph mutation.
 - Prompt caching (see [Configuration](#configuration) above) makes repeated runs cheap. A
   typical `score --use-llm` run against a 20-task batch hits the cache on tasks 2–20 and
   pays for one cold system block plus 20 small user blocks plus 20 small output blocks.
-- `expand` is the heaviest call (sub-task JSON, up to ~800 output tokens) but is invoked
-  once per high-complexity task and gated by `complexity >= 4`.
+- `expand` is the heaviest call (sub-task JSON, up to 2000 output tokens) but is invoked
+  once per high-complexity task and gated by `auto_expand_threshold` (default 4).
 - See [Cost-tier defaults](#cost-tier-defaults) for per-tier pricing and
   [`model-strategy.md`](model-strategy.md) for the per-agent tier rationale.
 

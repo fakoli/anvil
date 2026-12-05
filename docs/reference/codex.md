@@ -58,13 +58,13 @@ fact-check the claims before updating here.
 | --- | --- | --- |
 | **Plugin / marketplace** | ✅ shipped | `codex plugin marketplace add fakoli/anvil` pulls the **repo root** as the plugin |
 | **MCP server** | ✅ shipped | `codex mcp add anvil -- uv run --quiet --project …/bin python -P -m anvil.mcp_server` (39 tools); never via config edit |
-| **Skills** (`openai.yaml`) | ✅ this PR (B41) | 8 skills now named in the picker/Plugins panel |
+| **Skills** (`openai.yaml`) | ✅ shipped | 8 skills now named in the picker/Plugins panel |
 | **Hooks** | ✅ free via root plugin | root `hooks/hooks.json` uses shell-free `uv run --quiet … anvil.cli hook dispatch …` commands |
 | **Automations** | ✅ shipped, PAUSED | `anvil install codex --automations`; never auto-activated |
-| **Headless `exec`/`review` runners** | ⬜ B41 follow-on | `packaging/codex/loops/` (not built yet) |
-| **PostToolUse lease heartbeat** | ✅ shipped (B41) | `anvil hook heartbeat`, wired in `hooks.json` (non-blocking, cross-harness) |
-| **Stop-hook evidence gate** | ✅ verb shipped, OPT-IN (B41) | `anvil hook stop-gate`; NOT auto-wired (blocking) — opt in + `/hooks` trust + verify (below) |
-| **Sessions / fork / cloud** | ⬜ deferred | opt-in, experimental; see brief Phase 4 |
+| **Headless `exec`/`review` runners** | ⬜ not built | no Codex-specific runner scripts ship; the harness-neutral loop adapters are in `packaging/loops/` (`ci-drain.sh`, `codex-automation.md`, `claude-loop.md`) |
+| **PostToolUse lease heartbeat** | ✅ shipped | `anvil hook heartbeat`, wired in `hooks.json` (non-blocking, cross-harness) |
+| **Stop-hook evidence gate** | ✅ verb shipped, OPT-IN | `anvil hook stop-gate`; NOT auto-wired (blocking) — opt in + `/hooks` trust + verify (below) |
+| **Sessions / fork / cloud** | ⬜ deferred | opt-in, experimental |
 
 ---
 
@@ -105,7 +105,7 @@ Status legend: **✓ verified** (on-disk or CLI) · **▲ needs live smoke test*
   auto-claim). Corpus counts are point-in-time. ✓
 - **Namespacing:** plugin skills are auto-prefixed `plugin_name:` → anvil's appear as
   `anvil:claim`, etc. **Do not** repeat "Anvil" in `display_name` (double-prefix). ✓
-- **anvil:** 8 minimal files shipped this PR. Icons skipped (optional; avoids 8 duplicated
+- **anvil:** 8 minimal files shipped. Icons skipped (optional; avoids 8 duplicated
   binaries). `brand_color: "#60a5fa"` (reused from the repo's own skills diagram).
 - **Source:** `~/.codex/skills/{pdf,playwright}/agents/openai.yaml`; loader strings in the binary.
 
@@ -138,9 +138,9 @@ Status legend: **✓ verified** (on-disk or CLI) · **▲ needs live smoke test*
   `uv run --quiet --project "${CLAUDE_PLUGIN_ROOT}/bin" python -P -m anvil.cli hook dispatch …`
   instead of `bash …/*.sh`, so Windows Codex does not resolve the System32/WSL `bash.exe`
   stub and hang. The legacy `.sh` hooks remain in the repo as a Claude-compatible
-  fallback/test surface. **B41 (shipped):** a PostToolUse **lease heartbeat**
+  fallback/test surface. **Shipped:** a PostToolUse **lease heartbeat**
   (`anvil hook heartbeat`, wired, non-blocking) keeps a lazy lease fresh on tool activity.
-- **B41 Stop-gate (OPT-IN, blocking).** `anvil hook stop-gate` is the Codex/Claude analogue of the
+- **Stop-gate (OPT-IN, blocking).** `anvil hook stop-gate` is the Codex/Claude analogue of the
   OpenClaw finish-gate: on `Stop`, if a claimed task lacks submitted evidence it emits
   `{"decision":"block","reason":…}` + exit 2 to force a continuation. It is **NOT auto-wired** —
   anvil's bundled hooks are non-blocking by design (`docs/design.md`), and the Codex Stop-block
@@ -167,8 +167,8 @@ Status legend: **✓ verified** (on-disk or CLI) · **▲ needs live smoke test*
   model/sandbox/approval defaults, invoked `-p/--profile NAME`. ✓
 - **Valid models / reasoning** (`models_cache.json`): `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`,
   `gpt-5.3-codex-spark`, `codex-auto-review`; reasoning `low|medium|high|xhigh` (docs also list
-  `minimal`). **Validate against the cache; don't hardcode.** ✓ (note: automation templates still
-  say `gpt-5-codex`/`high` — likely stale, re-check).
+  `minimal`). **Validate against the cache; don't hardcode.** ✓ (note: anvil's automation templates
+  now pin `gpt-6-astra`/`high`, a model newer than this inventory — see the Astra note at the top).
 - **`-c key=value`** overrides any config via dotted TOML path, highest precedence, parsed as TOML
   (literal-string fallback). All per-run config goes through this — **never text-edit config.toml.** ✓
 - **Source:** `~/.codex/config.toml`, `~/.codex/models_cache.json`; config-reference URL above.
@@ -209,8 +209,10 @@ Status legend: **✓ verified** (on-disk or CLI) · **▲ needs live smoke test*
   line, and read the `-o`/`--json` output. Bare `codex review` must be parsed from stdout. ✓
 - **▲ `--output-schema` may be silently ignored when MCP servers are active** (anvil's MCP is
   configured) — prefer calling the anvil CLI inside the run + parsing the last message. Verify live.
-- **anvil:** B41 Phase 3 — `packaging/codex/loops/` (`anvil-exec-queue.sh`, `anvil-review-branch.sh`,
-  `anvil-sync.sh`). Not built yet.
+- **anvil:** no Codex-specific `exec`/`review` runner scripts ship (the planned
+  `packaging/codex/loops/` directory has not been built). The harness-neutral loop adapters live in
+  `packaging/loops/`: `ci-drain.sh` (drain the ready queue; its body shows a `codex exec` example),
+  `codex-automation.md` (one task per scheduled fire), and `claude-loop.md`.
 - **Source:** `codex exec --help`, `codex review --help`; noninteractive URL above.
 
 ### Sessions, resume & fork
@@ -235,7 +237,7 @@ Status legend: **✓ verified** (on-disk or CLI) · **▲ needs live smoke test*
   for that task id (help wording — **not** explicitly Cloud-scoped in `--help`); `codex cloud apply
   <TASK_ID> [--attempt N]` is the cloud-scoped form. Cloud task ids appear to be a different namespace
   from local session UUIDs (plausible, not confirmed). ▲
-- **anvil:** keep docs-only / opt-in (fights local-first; separate id namespace). Brief Phase 4.
+- **anvil:** keep docs-only / opt-in (fights local-first; separate id namespace).
 - **Source:** `codex cloud --help`; cloud-environments URL above.
 
 ### App-server & remote-control (experimental)
@@ -297,11 +299,13 @@ Status legend: **✓ verified** (on-disk or CLI) · **▲ needs live smoke test*
 2. **`codex review` has no `--json`/`-o`** — for a capturable verdict use `codex exec review` (which has
    both) and parse a `VERDICT PASS|FAIL` line; never promise structured JSON from bare `codex review`.
 3. **Don't ship custom prompt files** (deprecated, user-home-only) or claim the global **`notify`** key.
-4. **Validate model / reasoning_effort against `models_cache.json`** — don't hardcode `gpt-5-codex`.
+4. **Validate model / reasoning_effort against `models_cache.json`** — don't assume a model id
+   recorded on this page is still valid.
 
 ## Verify-before-building (live smoke tests still owed)
 
 - **Skill sigil** resolution inside an *active* automation run.
 - **`--output-schema`** behavior with anvil's MCP server active (`exec`) and with `resume`.
-- `medium` reasoning validity for the current model; whether automation templates' `gpt-5-codex` is stale.
+- `medium` reasoning validity for the current model; whether the automation templates' pinned
+  `gpt-6-astra` is present in the host's `models_cache.json`.
 - `codex exec review --json` verdict semantics.

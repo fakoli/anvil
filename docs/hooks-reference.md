@@ -78,9 +78,12 @@ behavior:
 
 Each default manifest command receives the Claude Code/Codex hook payload as
 JSON on stdin. The dispatcher parses it and calls `anvil hook ...`, which
-resolves project state exactly as every other command does — the HOME workspace
-by default, or `ANVIL_STATE_LAYOUT=local` / `ANVIL_ROOT` when set. The hooks do
-not assume an in-repo `./.anvil`.
+resolves project state from the payload's `cwd` — the HOME workspace by default,
+or the in-repo layout when `ANVIL_STATE_LAYOUT=local` is set. A payload `cwd`
+(Claude Code always sends one) takes precedence over `ANVIL_ROOT`, and every
+dispatcher except `detect-state` first requires `<cwd>/.anvil`,
+`<cwd>/bin/.anvil`, or `~/.anvil/workspaces` to exist, so state that lives only
+under `ANVIL_ROOT` is not seen. The hooks do not assume an in-repo `./.anvil`.
 
 ---
 
@@ -105,12 +108,14 @@ for Codex SessionStart hooks.
   the banner adds their versions and schemas plus an action for only the stale
   component. A schema mismatch also reports the database schema and never
   recommends deleting state.
-- If `.anvil/` exists but the CLI is missing or returns non-zero:
-  > `[anvil] Language: Python | state present, CLI not available — install anvil bin to enable status`
+- If the status check fails or returns non-zero:
+  > `[anvil] Language: Python | status check unavailable: <reason>`
+- If no workspace state resolves but a legacy in-repo `.anvil/` exists:
+  > `[anvil] Language: Python | legacy in-repo .anvil found — run \`anvil migrate-workspace\` to move it into the home workspace`
 
 **Side effects.** None. Read-only banner.
 
-**Performance.** The contained `anvil --version` response has a one-second
+**Performance.** The contained `anvil --version` response has a two-second
 budget after operating-system process setup. The manifest's five-second hard
 timeout bounds the complete hook, including synchronous process creation and
 the stdin handshake. Closing the hook process closes its Windows kill job; on
@@ -146,9 +151,10 @@ stderr) when the file being modified is in the `expected_files` scope of
 silent.
 
 **Payload extraction.** The dispatcher parses stdin JSON for:
-- `.tool_input.path` (Edit, Write) or `.tool_input.notebook_path`
+- `.tool_input.path`, `.tool_input.file_path` (what Claude Code sends for Edit
+  and Write), `.tool_input.Path`, or `.tool_input.notebook_path`
   (NotebookEdit) — the file being modified.
-- `.session_id` — used as the actor proxy only when neither `ANVIL_ACTOR` nor
+- `.session_id` (or `.conversationId`) — used as the actor proxy only when neither `ANVIL_ACTOR` nor
   legacy `ANVIL_GATE_ACTOR` is pinned. A pinned lifecycle actor wins.
 
 **Skip conditions (silent).** The dispatcher exits 0 with no output when any of
@@ -158,7 +164,7 @@ the following hold:
 - The file is an absolute path outside the project tree (not under `pwd`).
 
 **Warning format (stderr).** When a conflict is detected:
-> `[anvil:check-claim] WARNING: file 'src/foo.py' is in the scope of claim 'C00042' owned by 'session-bbb', not 'session-aaa'.`
+> `[anvil:check-claim] WARNING: file 'src/foo.py' is in the scope of claim 'C4F2A7B91' owned by 'session-bbb', not 'session-aaa'. Actor identity is local coordination and audit attribution, not cryptographic authentication.`
 
 **Side effects.** None — the CLI subcommand is read-only. It does **not**
 append an event to `events.jsonl`; the signal lives only in the agent's
@@ -166,7 +172,7 @@ terminal output for this check-claim path.
 
 **Performance.** The manifest launches one shell-free Python dispatcher, which
 opens SQLite, calls `list_active_claims()`, and closes. The 5-second manifest
-timeout is the hard ceiling; historical Theme 3 subprocess findings apply only
+timeout is the hard ceiling; historical subprocess findings apply only
 to the unwired legacy wrapper.
 
 **CLI call.** `anvil hook check-claim --file PATH --actor ACTOR`
@@ -187,7 +193,8 @@ the SQLite `events` table and `events.jsonl`. This feeds the
 conflict-detection and audit layers with real per-file write data.
 
 **Payload extraction.** The dispatcher parses stdin for `.tool_input.path` (or
-`.notebook_path`), `.tool_name`, and `.session_id`.
+`.file_path`, `.Path`, `.notebook_path`), `.tool_name`, and `.session_id` (or
+`.conversationId`).
 
 **Skip conditions (silent).** It exits 0 with no output when:
 - No state resolves for the selected project.
@@ -204,7 +211,7 @@ compatibility when the CLI is unavailable.
 
 **Performance.** The active manifest uses one shell-free dispatcher process.
 The backend serializes cooperating JSONL writers; historical wrapper-only
-performance findings remain in roadmap Theme 3.
+performance findings do not apply to it.
 
 **Source.** [`bin/src/anvil/cli/hooks.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/hooks.py)
 for the active dispatcher, and
@@ -233,9 +240,9 @@ excerpt; that flag cannot satisfy typed `required_proofs`.
 - `cargo test`
 - `bun test`
 
-This is the Phase 5 hardcoded set. The matcher is **not** sourced from any
-active task's `verification.commands` field — Phase 6+ moves the matcher
-to config. Commands that don't match any pattern are silently dropped (the
+The set is hardcoded (`_VERIFICATION_PATTERNS` in `cli/hooks.py`). The matcher
+is **not** sourced from any active task's `verification.commands` field or from
+config. Commands that don't match any pattern are silently dropped (the
 hook exits 0 without writing).
 
 **Default dispatcher.** The shipped manifest calls the shell-free Python
@@ -280,8 +287,9 @@ the descriptive `submit --output-file` path, and claim-bound proof import.
    actor-only active claim. Non-Git claims bind the current task and owning PRD
    snapshot; Git claims retain their immutable repository binding.
 2. **Direct-write fallback.** If the CLI is absent, returns non-zero, or
-   `mktemp` fails, a second `python3` call writes the record directly to
-   `orphan.json`. The fallback cannot reach `state.db` from shell cheaply
+   `mktemp` fails, the wrapper appends the record it already built to
+   `orphan.json` with `printf`, and only when an in-repo `.anvil/` already
+   exists. The fallback cannot reach `state.db` from shell cheaply
    enough to honour the <200ms budget, so it always writes to orphan. The
    user may attach it later via `submit --output-file` as descriptive output,
    but must rerun under a claim or import a valid claim-bound artifact to
@@ -330,6 +338,10 @@ exact owner through safely quoted `--actor` guidance or structured MCP fields.
 session, the normal renewal gate extends the lease only after new hook-observed
 file progress or a pending verified claim-bound attestation. A successful
 renewal appends `claim.renewed`; without qualifying progress it is a no-op.
+After the renewal pass, a claim whose remaining lease is below
+`lease_warning_minutes` (default 10) gets one stderr line,
+`[anvil:lease] WARNING: claim <id> (task <id>) lease expires in <N>m — ...`,
+debounced by a `<state>/tmp/lease-warn-<claim-id>` marker file.
 
 **Performance.** The active manifest uses one shell-free dispatcher process
 per entry and a 5-second hard timeout.
@@ -400,8 +412,8 @@ cost is Python startup plus the bounded SQLite operation. Each manifest entry
 has a 5-second hard timeout. If a hook reaches that ceiling, inspect the
 resolved `events.jsonl` or `.evidence-buffer/` rather than assuming a write
 completed; rerun a verification command under the packet environment when its
-capture record is absent. Historical wrapper subprocess findings are retained
-in roadmap Theme 3 but do not describe the active manifest.
+capture record is absent. Historical wrapper subprocess findings
+do not describe the active manifest.
 
 ### Temporarily disable a hook
 

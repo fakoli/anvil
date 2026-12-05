@@ -12,7 +12,7 @@ Read the canonical SQLite state that anvil maintains: project summary, task inve
 ## When to Use
 
 - When orienting before starting a work session — run `status` first, always.
-- Before claiming a task — confirm the PRD has passed review (`reviewed` or `approved`) and the task is `ready`.
+- Before claiming a task — confirm the PRD is `approved` and the task is `ready`.
 - When a claim was interrupted and the state of the queue is unclear.
 - When multiple agents are active and conflict risk is non-trivial.
 - When a task shows as `blocked` and the blocker chain needs tracing.
@@ -56,11 +56,16 @@ anvil for "myproject" (id: myproject)
 Path: /Users/you/.anvil/workspaces/myproject/.anvil
 Initialized: 2026-06-22T06:19:23.815479Z
 
+PRD default (approved)
+  Tasks:         2 total (2 ready, 0 claimed, 0 in_progress, 0 needs_review, 0 blocked, 0 done)
+  Active claims: 0
+
+PROJECT TOTAL
 PRD:           approved
-Tasks:         2 total (2 ready, 0 in_progress, 0 blocked)
+Tasks:         2 total (2 ready, 0 claimed, 0 in_progress, 0 needs_review, 0 blocked, 0 done)
 Active claims: 0
 Sync:          off
-Schema:        6
+Schema:        26
 ```
 
 The `Path:` line tells you where state actually lives for this project (the HOME
@@ -71,14 +76,14 @@ points at the *project* directory anvil derives the workspace from. **There is n
 path directly — that option does not exist (passing one prints `No such option
 '--workspace'`). Select state by project via `--cwd`, and read the resolved
 location off the `Path:` line.
-`PRD:` is one of `none`, `draft`, `reviewed`, or `approved`. The `Tasks:` line gives
-the total plus the ready / in_progress / blocked counts.
+`PRD:` is one of `none`, `draft`, `reviewed`, or `approved`. Each `Tasks:` line gives
+the total plus the ready / claimed / in_progress / needs_review / blocked / done counts.
 
 Run this first. The output orients every subsequent decision — it answers whether work is even possible before touching any other command.
 
 Key signals to look for:
 
-- `PRD: draft` — the claim gate is closed. No task can be claimed until the PRD reaches `reviewed` or `approved`. Proceed to the `prd` skill instead.
+- `PRD: draft` — the claim gate is closed. No task can be claimed until the PRD is `approved`. Proceed to the `prd` skill instead.
 - `Tasks: N total (0 ready, ...)` — all tasks are either upstream of ready or already active. Check blockers or the plan skill.
 - `(... 0 blocked)` becoming non-zero — identify which tasks are blocked before picking new work.
 - `Active claims: N` — determine whether adding another claim creates conflict risk.
@@ -112,7 +117,7 @@ Filters:
 - `--summary` — per-PRD rollup (`PRD | Open | Total | Breakdown`) instead of
   one row per task; combine with `--open` to see only PRDs with open work.
 - `--status ready` — tasks available to claim right now.
-- `--status in_progress` — tasks currently under active claims.
+- `--status claimed` — tasks under active claims (`in_progress` only after `task-action start`).
 - `--feature F001` — all tasks scoped to a specific feature.
 - `--type feature|bugfix|refactor|modify` — tasks of a single type.
 
@@ -158,7 +163,7 @@ Run `anvil claim T001` to acquire the lease.
 
 This is the standard agent-loop entry point. Run it instead of manually scanning `list` output when the goal is simply to find work. After `next` returns a task ID, run `show TASK_ID` to read the full detail before claiming.
 
-If `next` finds nothing claimable, it prints that the queue is empty (exit 0 — an empty queue is not an error; with `-q`/`--quiet` it prints nothing and exits 3 instead). Check `status` — the queue is either empty, fully claimed, or PRD-gated.
+If `next` finds nothing claimable, it prints that the queue is empty (exit 0 — an empty queue is not an error; with `-q`/`--quiet` it prints nothing and exits 3 instead). Check `status` — the queue is either empty, fully claimed, blocked, or withheld by the accept-rate governor. An unapproved PRD does not hide tasks from `next`; it makes `anvil claim` refuse.
 
 ### Step 5 — Check for conflicts
 
@@ -236,15 +241,15 @@ Example of a PRD-gated project:
 active-claims:0 ready-tasks:8 blockers:0 prd-status:draft
 ```
 
-The second example blocks claiming even though `ready-tasks` is non-zero — the PRD gate is enforced by the claims manager, not by the `ready-tasks` count. A `draft` (or `rejected`) PRD blocks; `reviewed` or `approved` clears the gate.
+The second example blocks claiming even though `ready-tasks` is non-zero — the PRD gate is enforced by the claims manager, not by the `ready-tasks` count. Only an `approved` PRD clears the gate; `draft`, `reviewed`, `rejected` block.
 
 ---
 
 ## Common Pitfalls
 
-- **Claiming before the PRD passes review.** The claims manager enforces this gate — `anvil claim` errors while the PRD is `draft` or `rejected`. A `reviewed` or `approved` PRD clears the gate. Run `anvil status` first and check the `PRD:` line before attempting any claim.
+- **Claiming before the PRD is approved.** The claims manager enforces this gate — `anvil claim` errors until the PRD is `approved`. Run `anvil status` first and check the `PRD:` line before attempting any claim.
 - **Manually editing the state database.** Do not open the SQLite `state.db` directly to fix state. Every mutation should go through the CLI so the change is recorded in the event log. Manual edits produce state that cannot be replayed or audited.
-- **Assuming stale claims block the queue.** Stale leases are detected and cleared automatically on the next CLI or MCP operation — no manual intervention is needed. Wait one cycle (run any `anvil` command) and the task returns to `ready`.
+- **Assuming stale claims block the queue.** Stale leases are detected and cleared automatically on the next queue or coordination call (`anvil next`, `claim`, `renew`, `submit`; read-only listings such as `anvil list` do not reap) — no manual intervention is needed.
 - **Confusing `conflicts` (file overlap) with `blockers` (dependency blockers).** `status` reports both separately. `blockers` are tasks stuck in `blocked` status due to unmet task dependencies. `conflicts` are active claims that overlap on files. Address them differently.
 - **Running `sync --fix --yes` without reading the report first.** Run `sync` (without `--fix`) first to read the orphan report, then decide whether auto-remediation is appropriate.
 

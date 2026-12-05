@@ -38,13 +38,13 @@ Start from reviewed, ready tasks under the current approved PRD. Create a bundle
 with an explicit coordinator and the intended member IDs:
 
 ```sh
-anvil bundle create B001 T001 T002 --prd release --coordinator lead --actor lead
+anvil bundle create B001 release:T001 release:T002 --prd release --coordinator lead --actor lead
 anvil bundle status B001 --json
 ```
 
-Use the task IDs returned by your project; named PRD tasks may be qualified,
-such as `release:T001`. The browser's configured writer actor must match the
-persisted coordinator. Its execution confirmation authorizes the displayed
+Use the task IDs returned by your project; tasks in a named PRD must be
+qualified, such as `release:T001`. The browser's configured writer actor must
+match the persisted coordinator. Its execution confirmation authorizes the displayed
 planned bundle, not arbitrary task selection or future task additions.
 
 Choose either the browser confirmation or the native claim command:
@@ -158,10 +158,8 @@ containers, qualify a thousand-worker fleet or perform production acceptance.
 
 The integration run also checks read-only access, coordinator identity,
 task/bundle confirmation-token separation, and task-approval refusal before the
-bundle review gate. A disposable Chrome check exercised batch preview and claim,
-CLI submission followed by board refresh, one member awaiting review while its
-independent sibling remains dispatchable, keyboard confirmation, a valid drag
-preview, and a 390-pixel viewport without document-level horizontal overflow.
+bundle review gate. It does not drive a browser; check browser behaviour by
+hand as described next.
 
 For an interactive browser check, use a disposable enrolled repository and
 exercise J1–J6 above. Confirm that only valid drag destinations highlight; the
@@ -171,7 +169,7 @@ pagination with more than 500 tasks, a narrow viewport, and an open review dialo
 while independent workers update the ledger. Record the source revision,
 fixture size, browser, observed outcome and any remaining gap.
 
-The initial native ledger campaign targeted p95 below 15 milliseconds for the explicitly
+The native ledger target is p95 below 15 milliseconds for the explicitly
 measured operation and workload. A new campaign declares its target before
 execution. Report lock wait, mutation duration, offered
 load, refusals and correctness checks alongside it. CLI startup, HTTP delivery,

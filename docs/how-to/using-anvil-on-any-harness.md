@@ -13,9 +13,11 @@ See the [glossary](../glossary.md).)
 
 `anvil install <harness>` wires this up for you, in two tiers:
 
-- **Supported end-to-end** — `claude-code`, `codex`, `openclaw`, and `pi`. `codex` and
+- **Supported end-to-end** — `claude-code`, `codex`, `antigravity`, `openclaw`, and `pi`. `codex` and
   `openclaw` install natively via their own CLI (skills, commands, and — for codex —
-  anvil's `AGENTS.md` spliced into a marked, removable block). `pi` installs the
+  anvil's `AGENTS.md` spliced into a marked, removable block). `antigravity` installs
+  anvil's packaged plugin via its own CLI (`agy plugin install` — the plugin bundles the
+  MCP server entry, skills, subagents, rules, and hooks, so nothing is spliced). `pi` installs the
   `anvil-pi` package via its own CLI (`pi install -l` — pi has no MCP client; tools
   arrive through the package extension, and pi reads `AGENTS.md` natively, so nothing
   is spliced). `claude-code` is the
@@ -59,7 +61,13 @@ trailer so it can't be mistaken for a write:
 
 Flags: `--root <dir>` pins `ANVIL_ROOT` in the written config; `--uv-run` emits
 the explicit `uv run` invocation instead of the bash wrapper (automatic for
-source checkouts on Windows; useful anywhere without bash).
+source checkouts on Windows; useful anywhere without bash). `antigravity` accepts
+neither. `--rollback` undoes a previous `--write` for any harness: a config file anvil
+merged into is restored from the `<file>.anvil-bak` backup taken at write time, a file
+anvil created is deleted, and native installs run the harness's own uninstall command.
+What was written is tracked in `~/.anvil/install-log.json`. The harness-specific
+`--automations` (Codex) and `--cron-recipes` / `--finish-gate` (OpenClaw) are covered
+in their sections below.
 
 ### Install the CLI (no checkout)
 
@@ -87,8 +95,9 @@ config this writes.
 |---|---|---|
 | `claude-code` | **supported** | the anvil **plugin** — install from the marketplace (MCP + skills + hooks), or add anvil to a project `.mcp.json` by hand (not an `anvil install` target — see below) |
 | `codex` | **supported** | native `codex plugin marketplace add` + `codex mcp add` (skills via plugin) **and** splice `AGENTS.md` |
+| `antigravity` | **supported** | native `agy plugin install <plugin dir>` (plugin ships MCP entry + skills + subagents + rules + hooks; the directory is the checkout's `packaging/antigravity`, or `ANVIL_ANTIGRAVITY_PLUGIN` when set) |
 | `openclaw` | **supported** | native `openclaw mcp add` + `openclaw plugins install` (plugin ships skills + instructions) |
-| `pi` | **supported** | native `pi install -l <package>` (anvil-pi extension tools + bounded snapshot; `ANVIL_PI_PACKAGE` picks a pinned `npm:`/`git:` spec when no checkout is present) |
+| `pi` | **supported** | native `pi install -l <package>` (anvil-pi extension tools + bounded snapshot; `ANVIL_PI_PACKAGE`, when set, overrides the package with a pinned `npm:`/`git:` spec — required when no checkout is present) |
 | `cursor` | MCP-only | merge MCP → `~/.cursor/mcp.json` |
 | `vscode` / `copilot` | MCP-only | merge MCP → `.vscode/mcp.json` |
 | `windsurf` | MCP-only | merge MCP → `~/.codeium/windsurf/mcp_config.json` |
@@ -134,7 +143,7 @@ For a milestone that should land as one reviewed delivery, create and claim an e
 bundle instead of handing each task off independently:
 
 ```bash
-anvil bundle create B001 T001 T002 --prd release --coordinator lead --actor lead
+anvil bundle create B001 release:T001 release:T002 --prd release --coordinator lead --actor lead
 anvil bundle claim B001 --actor lead --shared-tree
 anvil bundle packet B001 --actor lead
 ```
@@ -155,8 +164,10 @@ included):
 …or skip the plugin and wire anvil as a plain MCP server by adding its block to a
 project `.mcp.json` (Claude Code reads it natively) — there is no `anvil install
 claude-code` target. The SessionStart/PreToolUse/PostToolUse hooks are
-Claude-Code-only conveniences; every state operation stays reachable through the CLI
-or MCP server on any harness. See `docs/hooks-reference.md`.
+conveniences, and not Claude-Code-only: Codex discovers the same `hooks/hooks.json`
+from the plugin, Antigravity's plugin ships its own `hooks.json`, and OpenClaw (which
+does not run those hooks) has its own opt-in finish-gate plugin. Every state operation
+stays reachable through the CLI or MCP server on any harness. See `docs/hooks-reference.md`.
 
 ## Codex
 
@@ -194,6 +205,25 @@ anvil never auto-activates them. Review and turn them on in the Codex app
 (Automations). `--rollback` removes them. Templates live under
 `packaging/codex/automations/` (`anvil-work-queue`, `anvil-sync-reconcile`).
 
+## Antigravity
+
+Antigravity has its own plugin system, so anvil installs **natively** and writes none
+of your files. `anvil install antigravity --write` runs, on your behalf:
+
+```
+agy plugin install <checkout>/packaging/antigravity
+```
+
+The plugin bundles the `anvil-mcp` server entry, skills, subagents, `rules/AGENTS.md`,
+and `hooks.json`, and launches `anvil-mcp` from your PATH — install the CLI first
+(`uv tool install anvil-state`). The plugin directory comes from a source checkout;
+without one, set `ANVIL_ANTIGRAVITY_PLUGIN` to a copy of `packaging/antigravity`.
+`--root` and `--uv-run` are rejected for this harness — for a custom MCP entry use
+`anvil mcp-config antigravity`, which prints the block to paste into
+`~/.gemini/config/mcp_config.json`. Undo with `anvil install antigravity --rollback`
+(`agy plugin uninstall anvil`). If the `agy` CLI isn't on PATH, the command is printed
+for you to run.
+
 ## OpenClaw
 
 OpenClaw is its own agent platform with a full CLI — not a Claude `.mcp.json`
@@ -220,6 +250,13 @@ uninstall`). If the `openclaw` CLI isn't on PATH, the commands are printed to ru
 **Sandbox prerequisite.** If you enable OpenClaw sandboxing, add anvil's MCP tools to
 `sandbox.tools.allow` — otherwise anvil's MCP tools silently vanish in sandboxed
 turns. `anvil install openclaw` prints this reminder.
+
+### Native finish-gate plugin (opt-in)
+
+`anvil install openclaw --finish-gate` **prints** the recipe for installing anvil's
+native `before_agent_finalize` plugin, which blocks an agent from finalizing a turn
+while its claimed task has no submitted evidence. anvil registers nothing — you run the
+printed `openclaw` commands. Details are in `packaging/openclaw/README.md`.
 
 ### Gateway cron recipes (opt-in)
 

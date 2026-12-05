@@ -155,7 +155,7 @@ Common parse errors:
 - `Parse error [## Summary:0]: Missing required '## Summary' section.` (the heading is absent)
 - `Parse error [## Goals:0]: Missing required '## Goals' section.` (only the `## Goals` heading is required; an empty list under it still parses)
 - `Parse error [## Requirements:0]: Missing required '## Requirements' section.` (the heading is absent)
-- A duplicate requirement ID (the same `R00N:` twice) aborts the write with a unique-constraint error; renumber so each ID is distinct
+- A duplicate requirement ID (the same `R00N:` twice) fails with a `Duplicate requirement id` parse error; renumber so each ID is distinct
 
 **On success:** the command prints a summary line and stable `PRD source:` identity. Present the counts to the user and confirm they match expectations:
 
@@ -167,7 +167,7 @@ Parsed 6 requirements, 3 features, 8 tasks.
 
 If the counts are wrong, read `prd.md` and confirm all sections survived the parse without truncation. Re-run until the counts match intent.
 
-**After parse, scan for unresolved decisions before review (soft gate, v1.14.0).** Run `anvil prd find-decisions` (or call the `find_decisions` MCP tool) yourself. If it returns non-empty, do not just list the items — present the summary and ask the user how they want to handle them:
+**After parse, scan for unresolved decisions before review (soft gate).** Run `anvil prd find-decisions` (or call the `find_decisions` MCP tool) yourself. If it returns non-empty, do not just list the items — present the summary and ask the user how they want to handle them:
 
 > The parse succeeded, but the PRD has **N unresolved items** that will shape downstream planning:
 > - X `[NEEDS DECISION]` markers
@@ -233,7 +233,7 @@ Surface the output inline. The review gate is **per-PRD** — it transitions onl
 
 ### Step 4 — Approve when ready
 
-`prd review --approve` is a hard gate, scoped **per-PRD**. It transitions the selected PRD from `reviewed` to `approved`, and the `anvil claim` gate keys on the **owning PRD of the task**: a task is claimable only when *its* PRD is `reviewed` or `approved` — approving `default` does nothing for a `draft` `v0.2` task. Because approval is permanent in `events.jsonl`, the user MUST explicitly confirm before the agent runs it.
+`prd review --approve` is a hard gate, scoped **per-PRD**. It transitions the selected PRD from `reviewed` to `approved`, and the `anvil claim` gate keys on the **owning PRD of the task**: a task is claimable only when *its* PRD is `approved` — approving `default` does nothing for a `draft` `v0.2` task. Because approval is permanent in `events.jsonl`, the user MUST explicitly confirm before the agent runs it.
 
 Before asking, read the full PRD back to the user (or show a concise structural summary — sections present, requirement/feature/task counts, any items the review surfaced). Then ask:
 
@@ -267,7 +267,7 @@ Here is the safe sequence for a revision:
 **Coordinate before re-parsing a live project.** Which command does which prune is load-bearing — read both lines below carefully:
 
 - **`prd parse`** is non-destructive on a re-parse — which is exactly the case this section covers. Only the FIRST parse of a `prd_id` is a destructive create (`DELETE … WHERE prd_id=?`). A re-parse of an existing PRD emits `prd.revised`, which **supersedes** the changed requirements (stamps `revision_superseded` on the old row, INSERTs the new) and **never deletes** a requirement row — the requirements table is the append-only lineage of the PRD. A requirement removed from the file drops out of the live set but its lineage survives replay; it does not vanish. Other PRDs' requirements are untouched. There is no "force" required and no safety check — Requirements have no claim or evidence to protect.
-- **`plan`** prunes orphan Features and Tasks (v1.15.0). Any feature or task that existed in state.db but is no longer present in the new parse gets a `feature.deleted` / `task.deleted` event emitted by `plan`. NOT by `prd parse` — running `prd parse` alone leaves orphans until `plan` runs.
+- **`plan`** prunes orphan Features and Tasks. Any feature or task that existed in state.db but is no longer present in the new parse gets a `feature.deleted` / `task.deleted` event emitted by `plan`. NOT by `prd parse` — running `prd parse` alone leaves orphans until `plan` runs.
 
 Safety is built into the deletion path:
 

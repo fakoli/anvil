@@ -19,6 +19,9 @@ existing `llm_allow_api` permission; it does not enable planner fallback.
 Each evaluation separately requires permission to export that selected input.
 `anvil jev disable evidence_triage` removes only that capability; omitting the
 name stops all new Jev requests. `--no-jev` disables a single evaluation/audit.
+`--allow-api` writes `llm_allow_api: true` to the project configuration and
+`anvil jev disable` does not reset it; set it back to `false` yourself if API
+use should be off again.
 
 Provide `TYPESAFE_API_KEY` through the trusted CLI/service process environment
 or a protected `.env` file. When an enabled, export-authorized Jev call needs
@@ -65,12 +68,16 @@ the existing Anvil claim-bound artifact and review process.
 | `context_ranking` | `intent`, `candidates: [{id, text}]` | Relevance Score per optional candidate |
 | `incident_triage` | `observation` | Closed diagnostic category, including unknown |
 | `voice_intent` | `text` | Closed intent class, including unclear/unsupported |
+| `browser_element_resolution` | `schema`, `request_id`, `observation_id`, `source`, `target: {description, qualifiers}`, `scope: {kind, root}`, `coverage: {state, reason}`, `entities: [{id, role, text, nearby, state, predicate_reasons}]` | `selection`: an offered entity ID, or `NO_MATCH_IN_CANDIDATES`, `AMBIGUOUS`, `NEEDS_VISUAL_EVIDENCE` |
 
 Inputs reject unknown fields, duplicate/unsafe IDs, known credential patterns,
 and oversized content. IDs start with a letter and contain only letters,
 digits, underscores, or hyphens, up to 48 characters; `none` is reserved.
 Each text is at most 4,096 characters, a PRD request has at most 16 criteria,
-and a candidate list at most 24 items. The complete provider request is capped
+and a candidate list at most 24 items. `browser_element_resolution` has its
+own bounds: `schema` is `browser-element-resolution-projection/v1`, `source`
+is `dom`, and a request offers 1–64 entities with opaque IDs of up to 64
+bytes. The complete provider request is capped
 at 32 KiB; overhead can make the effective content bound lower.
 These limits do not imply that arbitrary permitted text is safe to export.
 
