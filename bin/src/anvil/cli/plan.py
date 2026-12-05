@@ -750,15 +750,21 @@ def plan(
                 "re-run with --prune-force to delete despite the status:",
                 err=True,
             )
+            # `anvil release` takes a claim id (a bundle member's coordinator claim).
+            claim_ids = {
+                c.task_id: c.bundle_claim_id or c.id
+                for c in backend.list_active_claims()
+            }
             for t in classification.unsafe_task_orphans:
+                claim_note = f" [claim {claim_ids[t.id]}]" if t.id in claim_ids else ""
                 typer.echo(
-                    f"  - {t.id} ({t.status.value}): {t.title}",
+                    f"  - {t.id} ({t.status.value}): {t.title}{claim_note}",
                     err=True,
                 )
             typer.echo(
                 "\nOptions per task:\n"
-                "  • Release the claim (`anvil release` or "
-                "`anvil release --force`) so status returns to `ready`\n"
+                "  • Release the claim (`anvil release <claim-id>` or "
+                "`anvil release <claim-id> --force`) so status returns to `ready`\n"
                 "  • Complete the work (`anvil apply --approve` for "
                 "needs_review tasks)\n"
                 "  • Re-add the task to prd.md so it's no longer an orphan\n"

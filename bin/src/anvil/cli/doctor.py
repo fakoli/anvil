@@ -67,6 +67,8 @@ from anvil.cli._helpers import (
 from anvil.cli._json import JSON_OPTION, emit_success, fail
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from anvil.state.sqlite import SqliteBackend
 
 __all__ = ["doctor"]
@@ -755,6 +757,13 @@ def _try_load_config(config_path: Path) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _release_commands(claim_ids: Iterable[str]) -> str:
+    """One runnable ``anvil release`` per claim id: the command takes a single id."""
+    return ", ".join(
+        f"`anvil release {claim_id} --force`" for claim_id in dict.fromkeys(claim_ids)
+    )
+
+
 def _check_claims(backend: SqliteBackend) -> _Finding:
     """Count active claims and how many have an expired (stale) lease.
 
@@ -779,7 +788,8 @@ def _check_claims(backend: SqliteBackend) -> _Finding:
             _ERROR,
             f"{len(stale)} stale claim(s) with expired leases "
             f"(of {len(active)} active). Release them with "
-            "`anvil release <task> --force`.",
+            # A bundle member is released through its coordinator claim.
+            f"{_release_commands(c.bundle_claim_id or c.id for c in stale)}.",
             detail,
         )
     return _Finding(
@@ -815,6 +825,9 @@ def _check_max_claim_age(
     max_age = lease * multiplier
 
     active = backend.list_active_claims()
+    over_age_claims = [
+        c for c in active if (now - c.created_at).total_seconds() / 60.0 >= max_age
+    ]
     over_age = [
         {
             "claim_id": c.id,
@@ -822,8 +835,7 @@ def _check_max_claim_age(
             "age_minutes": round((now - c.created_at).total_seconds() / 60.0, 1),
             "max_allowed_minutes": max_age,
         }
-        for c in active
-        if (now - c.created_at).total_seconds() / 60.0 >= max_age
+        for c in over_age_claims
     ]
     detail = {
         "max_claim_age_minutes": max_age,
@@ -835,8 +847,9 @@ def _check_max_claim_age(
             "max_claim_age",
             _WARNING,
             f"{len(over_age)} active claim(s) past max-claim-age ({max_age:g} min); "
-            "renewal is refused for these. Release with `anvil release <task> "
-            "--force` to free the task (and its conflict group) now.",
+            "renewal is refused for these. Release with "
+            f"{_release_commands(c.bundle_claim_id or c.id for c in over_age_claims)} "
+            "to free the task (and its conflict group) now.",
             detail,
         )
     return _Finding(
@@ -899,7 +912,7 @@ def _check_claims_direct(state_dir: Path) -> _Finding:
             _ERROR,
             f"{len(stale_ids)} stale claim(s) with expired leases "
             f"(of {active} active). Release them with "
-            "`anvil release <task> --force`.",
+            f"{_release_commands(stale_ids)}.",
             detail,
         )
     return _Finding(

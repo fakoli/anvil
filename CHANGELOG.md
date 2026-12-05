@@ -227,6 +227,44 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   or on a response that cannot be parsed. `plan` ends with zero tasks and exit
   0 there and `plan_tasks` returns instead of raising; `plan --json` reports
   `llm_tier: null`, since no provider ran.
+- On a PRD that is already approved, `anvil prd review` said "Pass --approve"
+  and `anvil prd review --approve` said "Run `anvil prd review` first", each
+  sending you to the other. Both now say the PRD is already approved and that
+  editing its source and running `anvil prd parse` is how to change it. The
+  exit code is still `1`.
+- `anvil bundle checkpoint` and `anvil bundle reconcile` without `--commit` or
+  `--pr-url` printed a multi-line model validation error. They now print one
+  line saying a commit SHA or a PR URL is required. `--json` carries the same
+  line in the `bundle_error` envelope, as do the matching MCP tools. The exit
+  code is still `1`.
+- A shared-tree `anvil claim` refused with `dirty_shared_tree` did not say
+  which files made the checkout dirty, and neither did the
+  `target_worktree_dirty` refusal for an existing claim worktree with
+  uncommitted changes. Both now name the files (the first ten, then
+  "+N more"), in the text error and in the JSON `error.message`.
+- `anvil run-configure --upgrade --preview` with nothing registered printed
+  "[Errno 2] No such file or directory: '.config'". It now says no execution
+  adapter is registered and gives the `anvil run-configure` command that
+  registers one. `anvil run-configure --upgrade --confirm <id>` with an
+  unknown preview ID printed a similar "[Errno 2]" line. It now says no such
+  preview exists and gives the command that creates one. The exit code is
+  still `1` for both.
+- For a sync mapping whose remote item was deleted, `anvil sync` suggested
+  unlinking the mapping, which no command does. It now suggests
+  `anvil sync provider <id> --pull --task <id>`, which clears the flag once
+  the item exists on the remote again, and says no command removes a mapping.
+- For a claim whose lease expired, `anvil sync` suggested
+  `anvil release <task-id> --force --reason "stale lease"`, which failed with
+  "Claim '<task-id>' not found" because `anvil release` takes a claim id. The
+  suggestion now carries the claim id and runs as printed. `anvil doctor` made
+  the same mistake (`anvil release <task> --force`) for stale and over-age
+  claims and now prints the command with each claim's id. For a member of a
+  bundle both name the coordinator claim, because a member claim cannot be
+  released on its own.
+- When `anvil plan` refuses to prune a task that has moved past `ready`, it
+  suggested `anvil release` with no argument, which is a usage error. It now
+  says `anvil release <claim-id>` and prints the claim id next to each such
+  task that holds a claim.
 
 ## [0.6.27] - 2026-11-16
 

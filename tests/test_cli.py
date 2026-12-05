@@ -3800,6 +3800,25 @@ class TestPrdReview:
         combined = result.output + (result.stderr if hasattr(result, "stderr") and result.stderr else "")
         assert "prd" in combined.lower() or "parse" in combined.lower()
 
+    @pytest.mark.parametrize("flags", [[], ["--approve"]])
+    def test_prd_review_on_approved_prd_says_it_is_already_approved(
+        self, tmp_path: Path, flags: list[str]
+    ) -> None:
+        """Neither review command may send the user to the other once approved."""
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _MINIMAL_PRD_CONTENT)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        _invoke_cmd(tmp_path, ["prd", "review"])
+        assert _invoke_cmd(tmp_path, ["prd", "review", "--approve"]).exit_code == 0
+
+        result = _invoke_cmd(tmp_path, ["prd", "review", *flags])
+
+        assert result.exit_code == 1
+        assert "already approved" in result.output
+        assert "Pass --approve" not in result.output
+        assert "Run `anvil prd review` first" not in result.output
+        assert "anvil prd parse" in result.output
+
     def test_custom_source_must_be_copied_to_managed_source_before_review(
         self, tmp_path: Path
     ) -> None:
@@ -9346,6 +9365,33 @@ class TestPlanOrphanPrune:
         # Orphan was NOT deleted — state.db preserves T002 with claim status.
         assert "T002" in self._list_task_ids(tmp_path)
 
+    def test_unsafe_orphan_names_the_claim_to_release(self, tmp_path: Path) -> None:
+        """`anvil release` takes a claim id, so the refusal must give it."""
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _TWO_TASK_PRD)
+        for cmd in (
+            ["prd", "parse"],
+            ["prd", "review"],
+            ["prd", "review", "--approve"],
+            ["plan"],
+            ["review", "tasks"],
+        ):
+            assert _invoke_cmd(tmp_path, cmd).exit_code == 0, cmd
+        claimed = _invoke_cmd(tmp_path, ["claim", "T002", "--json"])
+        assert claimed.exit_code == 0, claimed.output
+        claim_id = json.loads(claimed.stdout)["data"]["claim"]["id"]
+
+        _write_prd(tmp_path, _TWO_TASK_PRD_WITHOUT_T002)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        refused = _invoke_cmd(tmp_path, ["plan"])
+
+        assert refused.exit_code == 1, refused.output
+        assert f"T002 (claimed): Delete me [claim {claim_id}]" in refused.stderr
+        assert "`anvil release <claim-id>`" in refused.stderr
+        assert "`anvil release <claim-id> --force`" in refused.stderr
+        released = _invoke_cmd(tmp_path, ["release", claim_id])
+        assert released.exit_code == 0, released.output
+
     def test_prune_force_overrides_unsafe_status(self, tmp_path: Path) -> None:
         """--prune-force deletes orphans regardless of status. The events
         + evidence + reviews for T002 stay in events.jsonl as audit history;
@@ -11138,6 +11184,26 @@ class TestDoctorUnhealthy:
             f for f in env["data"]["findings"] if f["check"] == "state_db"
         )
         assert state_db["severity"] in ("ok", "info")
+
+    def test_doctor_release_hints_name_the_claim_and_run_as_printed(
+        self, tmp_path: Path
+    ) -> None:
+        """`anvil release` takes a claim id, not a task id."""
+        from anvil.cli.doctor import _check_claims_direct
+
+        _do_init(tmp_path)
+        _doctor_seed_ready_task(tmp_path)
+        _doctor_seed_stale_claim(tmp_path)
+
+        env = _doctor_json(_invoke_cmd(tmp_path, ["doctor", "--json"]))
+        messages = {f["check"]: f["message"] for f in env["data"]["findings"]}
+        command = "anvil release C001 --force"
+        assert f"`{command}`" in messages["claims"]
+        assert f"`{command}`" in messages["max_claim_age"]
+        assert f"`{command}`" in _check_claims_direct(tmp_path / ".anvil").message
+
+        released = _invoke_cmd(tmp_path, command.split()[1:])
+        assert released.exit_code == 0, released.output
 
 
 class TestDoctorNotInitialized:

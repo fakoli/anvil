@@ -390,6 +390,44 @@ def test_bundle_delivery_errors_match_stable_json_code(tmp_path) -> None:
     assert json.loads(result.output)["error"]["code"] == "bundle_error"
 
 
+def test_bundle_delivery_without_a_reference_names_the_missing_options(tmp_path) -> None:
+    _seed_cli_project(tmp_path)
+    created = _invoke(
+        tmp_path,
+        [
+            "bundle",
+            "create",
+            "B001",
+            "release:T001",
+            "--prd",
+            "release",
+            "--coordinator",
+            "coordinator",
+            "--actor",
+            "planner",
+            "--json",
+        ],
+    )
+    assert created.exit_code == 0, created.output
+
+    for subcommand in ("checkpoint", "reconcile"):
+        arguments = ["bundle", subcommand, "B001", "--actor", "coordinator"]
+        text = _invoke(tmp_path, arguments)
+        assert text.exit_code == 1
+        assert text.stdout == ""
+        line = text.stderr.rstrip("\n")
+        assert "\n" not in line, "a usage error is one line"
+        assert line.startswith("Error: ")
+        assert "--commit" in line and "--pr-url" in line
+
+        as_json = _invoke(tmp_path, [*arguments, "--json"])
+        assert as_json.exit_code == 1
+        envelope = json.loads(as_json.stdout)
+        assert envelope["ok"] is False and envelope["command"] == f"bundle {subcommand}"
+        assert envelope["error"]["code"] == "bundle_error"
+        assert envelope["error"]["message"] == line.removeprefix("Error: ")
+
+
 def test_bundle_supersede_uses_required_replacement_option(tmp_path) -> None:
     _seed_cli_project(tmp_path)
     for bundle_id, task_id in (
@@ -612,3 +650,44 @@ def test_bundle_lease_mutations_run_stale_reaper(tmp_path, monkeypatch) -> None:
         assert result.exit_code == 0, result.output
 
     assert len(calls) == 3
+
+
+def test_stale_bundle_member_hints_release_the_coordinator_claim(
+    tmp_path, monkeypatch
+) -> None:
+    """A member claim cannot be released on its own; the hints must not offer it."""
+    import shlex
+    import sqlite3
+    from datetime import UTC, datetime, timedelta
+
+    from anvil.clock import FrozenClock
+
+    _seed_cli_project(tmp_path)
+    for arguments in (
+        ["bundle", "create", "B001", "release:T001", "release:T002", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+    ):
+        prepared = _invoke(tmp_path, arguments)
+        assert prepared.exit_code == 0, prepared.output
+    with sqlite3.connect(tmp_path / ".anvil" / "state.db") as conn:
+        (coordinator_claim,) = conn.execute("SELECT id FROM bundle_claims").fetchone()
+    command = f'anvil release {coordinator_claim} --force --reason "stale lease"'
+    later = datetime.now(UTC) + timedelta(days=2)
+    monkeypatch.setattr("anvil.clock.SystemClock", lambda: FrozenClock(later))
+
+    scan = _invoke(tmp_path, ["sync"])
+    assert scan.exit_code == 0, scan.output
+    suggested = {
+        line.split("suggested: ", 1)[1]
+        for line in scan.output.splitlines()
+        if "suggested: " in line
+    }
+    assert suggested == {command}
+    doctor = _invoke(tmp_path, ["doctor"])
+    assert doctor.output.count("anvil release ") == 2
+    assert doctor.output.count(f"`anvil release {coordinator_claim} --force`") == 2
+
+    released = _invoke(tmp_path, shlex.split(command)[1:])
+    assert released.exit_code == 0, released.output
+    assert "No discrepancies found." in _invoke(tmp_path, ["sync"]).output

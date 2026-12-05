@@ -577,8 +577,10 @@ class TestStaleClaim:
             assert d.severity == Severity.error
             assert d.target_id == "C001"
             assert d.target_kind == "claim"
-            assert "--force" in d.suggested_fix
-            assert "T001" in d.suggested_fix
+            # `anvil release` takes the claim id, not the task id.
+            assert d.suggested_fix == (
+                'anvil release C001 --force --reason "stale lease"'
+            )
         finally:
             b.close()
 

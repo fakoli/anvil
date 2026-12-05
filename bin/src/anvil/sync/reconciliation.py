@@ -623,7 +623,8 @@ class ReconciliationEngine:
                     f"(now={now.isoformat()})."
                 ),
                 suggested_fix=(
-                    f'anvil release {claim.task_id} --force '
+                    # A bundle member is released through its coordinator claim.
+                    f'anvil release {claim.bundle_claim_id or claim.id} --force '
                     f'--reason "stale lease"'
                 ),
                 payload={
@@ -817,15 +818,15 @@ class ReconciliationEngine:
                 )
             elif externally_deleted:
                 reason = "external_deleted"
-                # The remote is gone; the operator must decide whether
-                # to delete the local task or unlink the mapping. The
-                # suggested fix points at the latter because deleting
-                # the task is a heavier mutation that we don't want to
-                # auto-suggest.
+                # The remote is gone. No command removes a mapping, and a
+                # push targets the recorded external id instead of creating a
+                # new item, so the only action to suggest is the pull that
+                # clears the flag once the item exists on the remote again.
                 fix = (
                     f"anvil sync provider {mapping.external_system} "
-                    f"--task {mapping.task_id} "
-                    "# remote deleted: unlink mapping or recreate remote"
+                    f"--pull --task {mapping.task_id} "
+                    "# remote deleted: this pull clears the flag once the item "
+                    "is restored on the remote; no command removes a mapping"
                 )
                 description = (
                     f"SyncMapping for task '{mapping.task_id}' "
