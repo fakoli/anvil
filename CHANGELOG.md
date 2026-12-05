@@ -107,6 +107,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 - With `durable_store: s3` and an `s3_profile` that does not exist,
   `anvil backup` and `anvil restore` ended in a traceback. They now print one
   `Error:` line that names the profile problem.
+- The MCP `release_task` tool, asked to release a bundle's coordinator claim
+  that another command had ended a moment earlier, answered `released: true`.
+  It now answers that there is no active bundle claim, as it does for a plain
+  repeat. `anvil backup` and `anvil restore` also print the one `Error:` line
+  when the S3 endpoint URL set in the environment (`AWS_ENDPOINT_URL_S3`) is
+  not a URL.
 - The `state-ops` skill described the claims `anvil sync` reports as "never
   force-released"; they are claims still `active` after their lease expired.
   The state layer's refusal to delete a task past `ready` no longer advises

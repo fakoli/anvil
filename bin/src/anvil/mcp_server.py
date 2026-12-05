@@ -1598,11 +1598,13 @@ def release_task(
             if claim is None or claim.status.value != "active":
                 raise ToolError(f"No active bundle claim found for '{task_id}'.")
             try:
-                _bundle_manager(backend, state_dir, actor, cwd=cwd).release(
+                released = _bundle_manager(backend, state_dir, actor, cwd=cwd).release(
                     task_id, reason=reason
                 )
             except BundleError as exc:
                 raise ToolError(f"bundle_error: {exc}") from exc
+            if not released:  # another command ended the claim since the check
+                raise ToolError(f"No active bundle claim found for '{task_id}'.")
             return ReleaseResponse(
                 released=True,
                 claim_id=claim.id,
