@@ -24,6 +24,7 @@ hook wiring remains harness-owned.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.resources
 import json
@@ -1173,16 +1174,41 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             # Surgically remove ONLY our block — preserves the user's content,
             # whether they wrote it before OR after our install. Never blanket-
             # delete a file the user may have adopted.
-            remaining = _strip_instruction(path.read_text(encoding="utf-8"))
+            # surrogateescape: bytes around the block that are not UTF-8 go
+            # back out as they came in.
+            text = path.read_text(encoding="utf-8", errors="surrogateescape")
+            remaining = _strip_instruction(text)
+            note = None
             if remaining is None:
                 _remove(path)
                 action = "deleted"
-            else:
-                path.write_text(remaining, encoding="utf-8")
+            elif remaining != text:
+                path.write_text(remaining, encoding="utf-8", errors="surrogateescape")
                 action = "stripped"
+            elif re.search("[\udc80-\udcff]", text):
+                # No block found, and the file is not UTF-8. Saved whole in
+                # another encoding, the block's own bytes change (its marker is
+                # not ASCII), so it may still be in there. An OSError, so that
+                # install() reports one line and the record and backup stand.
+                raise OSError(
+                    errno.EILSEQ,
+                    "it is not UTF-8 text, so anvil's block cannot be found in it; "
+                    "save the file as UTF-8",
+                    path_str,
+                )
+            else:
+                # Not rewritten: reading folds line endings, so writing the
+                # text back would change a file there is nothing to take out of.
+                action = "skipped"
+                note = (
+                    "no complete anvil block was found in it; the file is left as it is. "
+                    "If part of the block is still in it, take that out by hand."
+                )
             if bak is not None:
                 _remove(bak)
-            results.append({"path": path_str, "action": action})
+            results.append(
+                {"path": path_str, "action": action, **({"note": note} if note else {})}
+            )
         elif rec.get("created"):
             existed = path.exists() or path.is_symlink()
             _remove(path)
