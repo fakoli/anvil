@@ -828,6 +828,8 @@ def release(
 
     With ``--json`` emits ``{"ok": true, "command": "release", "data":
     {"claim_id": "...", "released": true, "reason": "..." | null}}``.
+    For a bundle's coordinator claim, ``released`` is false when the claim
+    had been released before or had expired, so that nothing was released.
     A ClaimError yields a ``{"ok": false, ...}`` envelope with exit 1, and so
     does a release the state checks refuse (code ``event_rejected``).
     """
@@ -861,7 +863,7 @@ def release(
             from anvil.bundles.manager import BundleError, BundleManager
 
             try:
-                BundleManager(
+                released = BundleManager(
                     backend,
                     clock,
                     actor=resolved_actor,
@@ -877,10 +879,19 @@ def release(
                     "release",
                     {
                         "claim_id": claim_id,
-                        "released": True,
+                        "released": released,
                         "reason": reason,
                         "actor_identity": actor_identity_data(resolved_actor),
                     },
+                )
+                return
+            if not released:
+                # Read again: another command may have ended the claim since
+                # the lookup above.
+                current = backend.get_bundle_claim(bundle_claim.bundle_id) or bundle_claim
+                typer.echo(
+                    f"Bundle claim '{claim_id}' is {current.status.value}; "
+                    "there was nothing left to release."
                 )
                 return
             typer.echo(f"Released bundle claim '{claim_id}'.")

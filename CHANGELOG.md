@@ -67,7 +67,9 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   It used to print "Wrote packet to <path>" and a blank line first; that
   notice now goes to stderr. A script that skipped those two lines must stop
   doing so. Markdown output is unchanged. `anvil run` reads the new form, and
-  the `packet.txt` it retains holds the JSON alone.
+  the `packet.txt` it retains holds the JSON alone. The pi extension's packet
+  tool, which shows stdout, adds the notice after the packet, so the path of
+  the written file stays in view when a long packet is cut.
 - The project is now presented as **Anvil State** in the documentation, plugin
   manifests, plugin listings, and the CLI help text. Nothing a client depends on
   moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
@@ -96,6 +98,23 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   small module per pytest process and asserts set membership, so its totals no
   longer need updating when tests are added; one duplicate deadline case that
   waited out the same ten-second minimum twice is gone.
+- Documentation and help text follow three recent fixes. The `--prune-force`
+  help (CLI and the MCP `plan_tasks` tool), the CLI and MCP references and the
+  `prd` and `plan` skills say that a task with any claim, evidence or bundle
+  membership on record is never deleted, with or without the flag, and that
+  putting it back in the PRD source is the way forward. They also say which
+  tasks the flag does apply to: ones past `ready` with no such record, since
+  every claimed, in-progress or in-review task has a claim on record, and that
+  an orphan another task was closed as a duplicate of is refused as well for as
+  long as that other task is still in state. The FAQ,
+  the claiming how-to and the `claim` skill say that a forced release takes a
+  task from an active claim, that a stale claim has already returned its task
+  (an expired one is marked stale by the next `anvil claim` or `anvil next`),
+  and that force-releasing a stale claim is refused when another claim holds
+  the task. The README says `anvil install` leaves a settings file with
+  comments alone and names `anvil mcp-config <client>`, which prints the entry
+  to add by hand, and the OpenCode packaging README no longer says an
+  `AGENTS.md` is written.
 
 ### Fixed
 
@@ -108,6 +127,18 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   in place of a leftover worktree, uncommitted files included. Both now use
   the path as git prints it. A main checkout whose own name ends in a space
   still cannot take a claim; the refusal is unchanged in kind.
+- `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
+  `"released": true` with `--json`, when the bundle's claim had already been
+  released or had gone stale. It now says there was nothing left to release
+  and reports `"released": false`. `anvil bundle release --json` carries the
+  same new `released` key, so a script can tell a release from a repeat.
+- With `durable_store: s3` and an `s3_profile` that does not exist,
+  `anvil backup` and `anvil restore` ended in a traceback. They now print one
+  `Error:` line that names the profile problem.
+- The `state-ops` skill described the claims `anvil sync` reports as "never
+  force-released"; they are claims still `active` after their lease expired.
+  The state layer's refusal to delete a task past `ready` no longer advises
+  releasing its claim, which does not make a task deletable.
 - `anvil release <claim>` on the claim of a bundle member no longer ends in a
   traceback. It is refused with one line, exit 1 (`--json`: code
   `claim_error`), that names the command that does release it:

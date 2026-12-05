@@ -158,7 +158,9 @@ Each guide is a complete path.
 
 - **Native integration:** Claude Code, Codex, OpenClaw, Pi, Antigravity.
 - **MCP in one command** (`anvil install <name> --write`): Cursor, VS Code
-  (Copilot), Windsurf, Zed, Amp, OpenCode, Roo.
+  (Copilot), Windsurf, Zed, Amp, OpenCode, Roo. A settings file with comments
+  in it (Zed's usually has them) is left alone; the command names
+  `anvil mcp-config <client>`, which prints the entry to add by hand.
 - **MCP by pasted config:** Cline, Continue, Goose, Gemini CLI, OpenHands.
 
 ## Recently shipped

@@ -297,12 +297,17 @@ def plan(
         False,
         "--prune-force",
         help=(
-            "Force-delete orphan tasks that have advanced past 'ready' "
-            "status (claimed / in_progress / needs_review / etc.). Without "
-            "this flag, orphans in those statuses cause plan to fail "
-            "loudly so the user can release/complete them first. With "
-            "this flag, the audit trail (events + evidence + reviews) is "
-            "preserved but the task row itself is deleted. Use with care."
+            "Delete orphan tasks that are past 'ready' status and have no "
+            "claim, evidence or bundle membership on record (a task closed "
+            "before it was ever claimed, for example). Without this flag "
+            "such an orphan causes plan to fail loudly. With it the task "
+            "row is deleted and the event history is kept. A task with any "
+            "claim, evidence or bundle membership on record (every claimed "
+            "/ in_progress / needs_review task has one) is never deleted, "
+            "with or without this flag: put it back in the PRD source "
+            "instead. A task that another task was closed as a duplicate of "
+            "is refused as well, for as long as that other task is still in "
+            "state. Use with care."
         ),
     ),
     propose_bundles: bool = typer.Option(  # noqa: B008

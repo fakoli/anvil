@@ -533,13 +533,15 @@ class BundleManager:
         *,
         force: bool = False,
         reason: str | None = None,
-    ) -> None:
+    ) -> bool:
+        """Release the coordinator claim. False when it was no longer active
+        (released, stale or force-released) and nothing was written."""
         claim = self._backend.get_bundle_claim(bundle_id)
         if claim is None:
             raise BundleError(f"Bundle '{bundle_id}' has no coordinator claim.")
         now = self._clock.now()
         try:
-            self._backend.append(
+            event = self._backend.append(
                 EventDraft(
                     timestamp=now,
                     actor=self._actor,
@@ -557,6 +559,7 @@ class BundleManager:
             )
         except BackendError as exc:
             raise BundleError(str(exc)) from exc
+        return event is not None
 
     def packet(self, bundle_id: str) -> BundleWorkPacket:
         bundle = self._backend.get_bundle(bundle_id)

@@ -23,12 +23,13 @@ Recommended pin: an exact tag; M3's `anvil install pi` writes this for you.
 | `anvil_status` | `anvil status --json` | read-only snapshot |
 | `anvil_next` | `anvil next --json` | next actionable packet |
 | `anvil_claim` | `anvil claim <id> --json` | optional `--actor`, `--lease`, `--force` |
-| `anvil_packet` | `anvil packet <id> --json` | full work packet |
+| `anvil_packet` | `anvil packet <id> --format json` | full work packet, then the path of the packet file it wrote |
 | `anvil_submit` | `anvil submit <id> --json` | `--commands` / `--files-changed` / repeated `--command-proof-file` passthrough |
 | `anvil_apply` | `anvil apply <id> --json` | evidence-gated accept |
 | `anvil_run` | `anvil <verb> --json` | escape hatch, verb-allowlisted (below) |
 
-- Successful output is truncated via pi's `truncateHead` at 12 KB; failure
+- Successful output is truncated via pi's `truncateHead` at 12 KB; the line
+  naming the written packet file follows it, capped at 2,000 chars. Failure
   stderr is surfaced after the `anvil error: ` prefix but capped at 2,000
   chars — every branch is bounded.
 - `anvil_run` args are capped (≤32 elements, ≤200 chars each, ≤4k total) and

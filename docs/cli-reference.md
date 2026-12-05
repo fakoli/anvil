@@ -596,12 +596,20 @@ regress tasks that have already advanced past `drafted`.
   heading or remove it (`--json` prints no note). With
   `--no-llm` the command fails loudly instead so tasks can be authored
   manually.
-- `--prune-force` *(flag)* — force-delete orphan tasks (removed from
-  `prd.md`) that have already advanced past `ready` status (claimed /
-  in_progress / needs_review / etc.). Without it, such orphans make `plan`
-  fail loudly so the user can release/complete them first; events/evidence/
-  reviews are preserved as audit history either way — only the task row is
-  deleted.
+- `--prune-force` *(flag)* — delete orphan tasks (removed from `prd.md`)
+  that are past `ready` status and have no claim, evidence or bundle
+  membership on record (a task closed before it was ever claimed, for
+  example). Without it, such an orphan makes `plan` fail loudly. The task row
+  is deleted, together with any sync mapping of the task; its events stay as
+  audit history. The flag does not delete a task that has any claim, evidence
+  or bundle membership on record, whatever its status: that history outlives
+  the task, `plan` is refused with or without the flag, and releasing the
+  claim or completing the work does not change that. Every `claimed`,
+  `in_progress` or `needs_review` task has a claim on record, so the flag
+  never applies to one. Put such a task back in the PRD source, then re-parse
+  and plan again. An orphan that another task was closed as a duplicate of is
+  refused as well, with or without the flag, for as long as that other task is
+  still in state.
 - `--bundles` *(flag)* — also report deterministic coordinator bundle
   proposals, review cost, checkpoints, and throughput-limit breaches.
 - `--acknowledge-bundle-limits` *(flag)* — audit explicit acceptance of an
@@ -617,8 +625,11 @@ regress tasks that have already advanced past `drafted`.
 - `1` — `prd.md` not found or unreadable; an explicitly-pinned provider
   (`llm_provider: bedrock`/`custom`) could not be built (missing extra or
   config); the LLM task-generation backstop failed; `--no-llm` was passed and
-  the PRD has features but no tasks; or an orphan task past
-  `ready` status was found without `--prune-force`. The default agent-sdk
+  the PRD has features but no tasks; an orphan task past
+  `ready` status was found without `--prune-force`; or an orphan task with a
+  claim, evidence or bundle membership on record, or one that a task still
+  in state was closed as a duplicate of, was found, with or without the flag.
+  The default agent-sdk
   provider needs no key, so a missing `ANTHROPIC_API_KEY` is *not* an error.
 
 **Example:**
@@ -1040,7 +1051,9 @@ Emits a `claim.released` event with the optional reason.
 
 **Exit codes:**
 
-- `0` — claim released.
+- `0` — claim released. Also `0` for a bundle's coordinator claim that was
+  already released, stale or force-released: the command says there was
+  nothing left to release, and `--json` reports `"released": false`.
 - `1` — `CLAIM_ID` not found, already released, or owned by another actor
   without `--force`; or the claim belongs to a bundle member, with or without
   `--force`. A member's claim is released with its bundle, by the coordinator:
@@ -1330,7 +1343,10 @@ While a bundle is `active`, `anvil bundle release B001 [--reason TEXT]` releases
 coordinator claim and marks the bundle `replan_required`. Only members with active
 authorizations return to `ready`; already-submitted members remain `needs_review`.
 Releasing after completion does not reset the review-state bundle or its submitted
-members, and the public surface cannot reacquire that coordinator claim. Release is not
+members, and the public surface cannot reacquire that coordinator claim. A repeat, or a
+release after the lease has expired, releases nothing: the command says there was nothing
+left to release, and `--json` carries `"released": false` beside the bundle and the claim
+(`true` when this call released the claim). Release is not
 pause/resume; see the recovery guide below.
 
 ### `anvil bundle packet` { #bundle-packet }
