@@ -128,9 +128,11 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   the path as git prints it. A checkout that a claim made by an earlier
   version recorded under the cut name still counts as the user's own and is
   not removed. A main checkout whose own name ends in a space still cannot
-  take a claim. The refusal's code changes: `dirty_shared_tree` while it has
-  uncommitted files and `worktree_topology_invalid` once it is clean
-  (`caller_dirty_unavailable` before).
+  take a claim. The refusal's code changes from `caller_dirty_unavailable`:
+  to `dirty_shared_tree` while the checkout has uncommitted files and the
+  claim is not asked for with `--worktree`, and to
+  `worktree_topology_invalid` in the other cases run (a clean checkout, or
+  `--worktree`).
 - `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
   `"released": true` with `--json`, when the bundle's claim had already been
   released or had gone stale. It now says there was nothing left to release
