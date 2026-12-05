@@ -396,6 +396,24 @@ class TestSyncBareReconciliation:
 # ---------------------------------------------------------------------------
 
 
+def test_fix_heading_counts_only_what_was_applied(capsys: pytest.CaptureFixture[str]) -> None:
+    """The heading used to read "Applied 2 fix(es):" above a FAIL line."""
+    from types import SimpleNamespace
+
+    from anvil.cli.sync import _print_fix_actions
+
+    def action(result: str, error: str | None = None) -> SimpleNamespace:
+        return SimpleNamespace(
+            kind="stale_claim", target_id="C1", command="anvil release C1",
+            result=result, error=error,
+        )
+
+    _print_fix_actions([action("applied"), action("failed", "refused"), action("skipped")])
+    out = capsys.readouterr().out
+    assert "Applied 1 of 3 fix(es):" in out
+    assert "[FAIL] stale_claim C1: anvil release C1 — refused" in out
+
+
 class TestSyncProviderAlias:
     """`sync github` resolves to provider_id=github_issues."""
 

@@ -142,6 +142,9 @@ def _require_safe_restore_paths(state_dir: Path) -> None:
             err=True,
         )
         raise typer.Exit(code=1) from None
+    except OSError as exc:
+        typer.echo(f"Error: restore cannot check {checking}: {exc}", err=True)
+        raise typer.Exit(code=1) from None
 
 
 def _publish_restore(
@@ -225,12 +228,16 @@ def _make_store(config: Config) -> DurableStore:
     from anvil.state.durable import S3DurableStore
 
     if config.durable_store == "s3":
-        return S3DurableStore(
-            bucket=config.s3_bucket or "",  # validated non-None by load_config
-            prefix=config.s3_prefix,
-            region=config.s3_region,
-            profile=config.s3_profile,
-        )
+        try:
+            return S3DurableStore(
+                bucket=config.s3_bucket or "",  # validated non-None by load_config
+                prefix=config.s3_prefix,
+                region=config.s3_region,
+                profile=config.s3_profile,
+            )
+        except RuntimeError as exc:  # boto3 is not installed
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from None
     typer.echo(
         f"Error: unknown durable_store value {config.durable_store!r}.",
         err=True,
