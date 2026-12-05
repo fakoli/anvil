@@ -1120,6 +1120,23 @@ class TestResolveClaimPlan:
         finally:
             compensate_claim_plan(mutation, cwd=submodule)
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory name ending in a space")
+    def test_names_ending_in_a_space_keep_the_root_their_state_lives_under(
+        self, tmp_path: Path
+    ) -> None:
+        """The canonical root names the workspace the state lives in. For these
+        two layouts it has always been read with the space cut off; read
+        exactly, such a project would look for its state in another workspace."""
+        project = tmp_path / "repo"
+        project.mkdir()
+        _git(project, "init", "--separate-git-dir", str(tmp_path / "gd "), ".")
+        assert canonical_git_root(project) == (tmp_path / "gd").resolve()
+
+        spaced = tmp_path / "proj "
+        spaced.mkdir()
+        _git(spaced, "init", ".")
+        assert canonical_git_root(spaced) == (spaced / ".git").resolve()
+
     def test_separate_git_dir_uses_real_main_worktree_root(
         self, tmp_path: Path
     ) -> None:
@@ -1503,6 +1520,28 @@ class TestResolveClaimPlan:
         assert plan.mode == "shared"
         assert plan.target_path == str(linked.resolve())
         assert any(item.kind == "caller_clean" for item in plan.revalidation_preconditions)
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory name ending in a space")
+    def test_claim_plan_reads_a_path_ending_in_a_space_as_git_prints_it(
+        self,
+        git_repo: Path,
+        tmp_path: Path,
+    ) -> None:
+        """Beside a worktree of the shorter name, the plan is for the caller's
+        own checkout. Cut at the space, its path names the sibling."""
+        sibling = tmp_path / "own"
+        caller = tmp_path / "own "
+        _git(git_repo, "worktree", "add", "-b", "side", str(sibling), "HEAD")
+        _git(git_repo, "worktree", "add", "-b", "spaced", str(caller), "HEAD")
+        (caller / "wip.txt").write_text("wip\n", encoding="utf-8")
+
+        with pytest.raises(ClaimPlanError, match="wip.txt") as exc:
+            resolve_claim_plan("T007", "Spaced", cwd=caller, shared_tree=True)
+        assert exc.value.code == "dirty_shared_tree"
+
+        (caller / "wip.txt").unlink()
+        plan = resolve_claim_plan("T007", "Spaced", cwd=caller, shared_tree=True)
+        assert plan.target_path == str(caller.resolve())
 
     def test_claim_plan_named_branch_uses_exact_tip_and_refuses_stale(
         self,
@@ -2859,6 +2898,15 @@ class TestRepositoryTop:
         assert repository_top(git_repo) == git_repo.resolve()
         assert repository_top(git_repo / "sub" / "deep") == git_repo.resolve()
         assert repository_top(linked / "sub") == linked.resolve()
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory name ending in a space")
+    def test_top_of_a_checkout_whose_name_ends_in_a_space(
+        self, git_repo: Path, tmp_path: Path
+    ) -> None:
+        spaced = tmp_path / "own "
+        _git(git_repo, "worktree", "add", "-b", "one", str(spaced))
+
+        assert repository_top(spaced) == spaced.resolve()
 
     def test_none_when_git_cannot_say(
         self, git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
