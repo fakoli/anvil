@@ -1480,7 +1480,7 @@ def expand_task(
         provider: Optional LLM provider.
         threshold: Inclusive complexity cut-off below which the task is
             deemed simple enough to ship as-is.  Defaults to 4; callers with
-            a loaded config pass ``Config.auto_expand_threshold`` (v1.21.0).
+            a loaded config pass ``Config.auto_expand_threshold``.
 
     Returns:
         A list of :class:`SubtaskProposal` (possibly empty).  Never raises.

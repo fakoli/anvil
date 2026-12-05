@@ -1269,7 +1269,7 @@ def apply(
     reject: bool = typer.Option(  # noqa: B008
         False,
         "--reject",
-        help="Reject: transition needs_review → rejected.",
+        help="Reject: transition needs_review → rejected → drafted.",
     ),
     reason: str | None = typer.Option(  # noqa: B008
         None,
@@ -1310,8 +1310,9 @@ def apply(
         help=(
             "Enforce the completion-evidence gate: refuse --approve when "
             "required evidence is missing (exit 1). Overrides config "
-            "strict_evidence for this invocation. Precedence: flag > config "
-            "> default (advisory). --reject is never affected."
+            "strict_evidence for this invocation. Precedence: flag > "
+            "ANVIL_STRICT_EVIDENCE > config > default (advisory). --reject "
+            "is never affected."
         ),
     ),
     expected_evidence_id: str | None = typer.Option(  # noqa: B008
@@ -1330,7 +1331,7 @@ def apply(
         hidden=True,
     ),
 ) -> None:
-    """Human review gate: transition needs_review → accepted (→ done) or → rejected.
+    """Human review gate: transition needs_review → accepted (→ done) or → rejected (→ drafted).
 
     With ``--json`` emits ``{"ok": true, "command": "apply", "data": {...}}``.
     Both modes return the SAME ``data`` key set so a consumer can read the
@@ -1351,13 +1352,13 @@ def apply(
     ``{"ok": false, ...}`` envelope with exit 1.
 
     Completion-evidence enforcement (T025/B25). When strict mode is in effect
-    (``--strict`` flag, or ``strict_evidence: true`` in config; precedence:
-    flag > config > default(False)), ``--approve`` REFUSES with exit 1 and the
+    (``--strict`` flag, ``ANVIL_STRICT_EVIDENCE``, or ``strict_evidence: true`` in config;
+    precedence: flag > env > config > default(False)), ``--approve`` REFUSES with exit 1 and the
     JSON error code ``evidence_incomplete`` (listing the missing required-
     evidence items) instead of transitioning the task to done. A complete gate,
     or a task that declares no ``required_evidence``, makes strict a no-op and
     apply proceeds normally. ``--reject`` is never affected. The DEFAULT (no
-    flag, no config) keeps the historical advisory behaviour byte-for-byte:
+    flag, no env var, no config) keeps the historical advisory behaviour byte-for-byte:
     the gate is shown but approval proceeds.
     """
     import os

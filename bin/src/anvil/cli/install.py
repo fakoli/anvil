@@ -135,7 +135,8 @@ HARNESSES: dict[str, Harness] = {
         "home", "none", "AGENTS.md", "project",
         note=(
             "MCP ships INSIDE the gemini-extension.json manifest "
-            "(see packaging/gemini/); install only drops AGENTS.md as contextFile."
+            "(see packaging/gemini/), which names AGENTS.md as its "
+            "contextFileName; install writes no files."
         ),
     ),
     # OpenClaw is its OWN platform (not a Claude bundle): it manages MCP, skills,
@@ -220,7 +221,7 @@ HARNESSES: dict[str, Harness] = {
             "`amp mcp add` is the CLI equivalent."
         ),
     ),
-    # YAML configs: no in-place merge writer, so install drops AGENTS.md and
+    # YAML configs: no in-place merge writer, so install writes no files and
     # points at `anvil mcp-config <harness>` + the committed reference (same
     # posture as gemini/openhands).
     "continue": Harness(
@@ -451,11 +452,11 @@ def _openclaw_rollback_commands() -> list[list[str]]:
 
 
 # OpenClaw runs anvil tools through a sandbox when sandboxing is on; without an
-# allowlist entry the 24 MCP tools silently vanish in sandboxed turns. A one-line
+# allowlist entry anvil's MCP tools silently vanish in sandboxed turns. A one-line
 # prerequisite note, surfaced on every openclaw install.
 _OPENCLAW_SANDBOX_NOTE = (
     "# OpenClaw sandbox: if you enable sandboxing, add anvil's MCP tools to "
-    "`sandbox.tools.allow` (else the 24 anvil tools vanish in sandboxed turns)."
+    "`sandbox.tools.allow` (else the anvil tools vanish in sandboxed turns)."
 )
 
 
@@ -1032,8 +1033,8 @@ def install(
         "--uv-run",
         help=(
             "Emit the explicit `uv run` invocation instead of the bash wrapper "
-            "in the written MCP block (automatic on Windows; useful elsewhere "
-            "on hosts without bash)."
+            "in the written MCP block (automatic on Windows and for codex; "
+            "not accepted for antigravity; useful elsewhere on hosts without bash)."
         ),
     ),
     root: str | None = typer.Option(  # noqa: B008

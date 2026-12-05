@@ -191,8 +191,9 @@ def sync_github(
         False,
         "--fix",
         help=(
-            "Reconcile remote state into local on conflicts (forces a pull "
-            "for tasks whose SyncMapping is in 'conflict' state)."
+            "Force the remote_wins decision on every conflict detected in "
+            "this pull. Records the decision only; remote content is not "
+            "applied to the local task."
         ),
     ),
     task: str | None = typer.Option(  # noqa: B008
@@ -259,7 +260,10 @@ def sync_provider(
     fix: bool = typer.Option(  # noqa: B008
         False,
         "--fix",
-        help="Reconcile remote → local on conflicts (forces a pull on conflict).",
+        help=(
+            "Force the remote_wins decision on every conflict detected in "
+            "this pull (decision recorded only; remote content is not applied)."
+        ),
     ),
     task: str | None = typer.Option(  # noqa: B008
         None, "--task", help="Scope sync to a single task id."
@@ -456,8 +460,8 @@ def _run_sync_once(
 
     ``--task T001`` scopes to a single task; otherwise every task gets a
     sync attempt. ``--prd <id>`` (T027) scopes the batch to one PRD's tasks
-    (default: every PRD). ``--fix`` swaps the conflict path to a forced pull
-    (remote_wins on every conflict).
+    (default: every PRD). ``--fix`` forces the remote_wins decision on every
+    conflict (recorded only; remote content is not applied).
     """
     # Default: do both. If only --push or --pull is set, do that side only.
     do_push = push or not pull

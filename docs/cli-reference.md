@@ -1009,7 +1009,7 @@ Emits a `claim.released` event with the optional reason.
 
 **Positional arguments:**
 
-- `CLAIM_ID` *(required)* — claim id to release (e.g. `C001`).
+- `CLAIM_ID` *(required)* — claim id to release (e.g. `CFF1F8489`).
 
 **Flags:**
 
@@ -1050,7 +1050,7 @@ leaves the lease unchanged.
 
 **Positional arguments:**
 
-- `CLAIM_ID` *(required)* — claim id to renew (e.g. `C001`).
+- `CLAIM_ID` *(required)* — claim id to renew (e.g. `CFF1F8489`).
 
 **Flags:**
 

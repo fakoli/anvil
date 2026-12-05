@@ -308,7 +308,8 @@ def prd_parse(
         "--file",
         help=(
             "Path to the PRD markdown file. "
-            "Defaults to .anvil/prd.md in the current directory."
+            "Defaults to the managed PRD source (prd.md for the default PRD) "
+            "in the resolved state directory."
         ),
     ),
     prd: str | None = typer.Option(  # noqa: B008
@@ -908,7 +909,8 @@ def prd_find_decisions(
         "--file",
         help=(
             "Path to the PRD markdown file. "
-            "Defaults to .anvil/prd.md in the current directory."
+            "Defaults to the managed PRD source (prd.md for the default PRD) "
+            "in the resolved state directory."
         ),
     ),
     prd: str | None = PRD_OPTION,
@@ -1124,7 +1126,8 @@ def prd_resolve_decision(
         "--file",
         help=(
             "Path to the PRD markdown file. "
-            "Defaults to .anvil/prd.md in the current directory."
+            "Defaults to the managed PRD source (prd.md for the default PRD) "
+            "in the resolved state directory."
         ),
     ),
     prd: str | None = PRD_OPTION,

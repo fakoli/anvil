@@ -43,13 +43,12 @@ PROVIDER_REGISTRY: dict[str, type[SyncProvider]] = {}
 def register_sync_provider(provider_id: str, cls: type[SyncProvider]) -> None:
     """Register ``cls`` under ``provider_id``.
 
-    ``provider_id`` SHOULD be snake_case to match the
-    :class:`anvil.state.models.ExternalSystem` enum and the
-    ``sync_mappings.external_system`` DB column shape (e.g.
-    ``"github_issues"``, NOT ``"github-issues"``). The registry does not
-    enforce casing — kebab-case strings register and look up fine — but
-    kebab keys will collide with no SyncMapping row at storage time and
-    produce confusing reconciliation failures downstream.
+    ``provider_id`` SHOULD be snake_case to match the first-party ids in the
+    :class:`anvil.state.models.ExternalSystem` enum (e.g.
+    ``"github_issues"``, NOT ``"github-issues"``). This is a convention only:
+    the registry does not enforce casing and
+    ``sync_mappings.external_system`` is a plain TEXT column, so kebab-case
+    ids register, look up, and persist SyncMapping rows without error.
 
     Raises
     ------

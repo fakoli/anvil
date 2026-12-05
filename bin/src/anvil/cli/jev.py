@@ -338,7 +338,9 @@ def audit(
     allow_export: bool = typer.Option(
         False, "--allow-export", help="Permit these selected inputs to be sent to TypeSafe."
     ),
-    no_jev: bool = typer.Option(False, "--no-jev"),
+    no_jev: bool = typer.Option(
+        False, "--no-jev", help="Disable Jev for this operation, before reading the input."
+    ),
     json_output: bool = JSON_OPTION,
     cwd: Path | None = typer.Option(None, "--cwd", hidden=True),
 ) -> None:

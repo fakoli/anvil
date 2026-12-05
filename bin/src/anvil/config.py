@@ -589,7 +589,7 @@ def confirm_execution_adapter_upgrade(preview_id: str) -> dict[str, object]:
                   "preview_id": preview_id, "runtime_qualified": False}
         write_receipt(directory / "result.json", result)
         return result
-# v1.21.0 — complexity score at/above which a task is queued for sub-task
+# Complexity score at/above which a task is queued for sub-task
 # expansion. Single source of truth: the Config dataclass default, the
 # scoring engine's expansion-queue builder, and every CLI/MCP call site that
 # runs without a config.yaml all read this constant. Mirrors the historical
@@ -806,7 +806,7 @@ class Config:
     # its prior (un-synced) behaviour without surprise.
     durability: Literal["relaxed", "strict"] = "relaxed"
 
-    # v1.15.0 — host-project branch-naming convention.
+    # Host-project branch-naming convention.
     #
     # The CLI's `claim` command creates a git branch per task. By default
     # the branch is `agent/<task_id_lower>-<slug>` — the `agent/` prefix
@@ -820,7 +820,7 @@ class Config:
     #     branch_prefix: feature   # → feature/<task>-<slug>
     #     branch_prefix: fix       # → fix/<task>-<slug>
     #     branch_prefix: ""        # → <task>-<slug>  (no prefix)
-    #     branch_prefix: agent     # default; preserves pre-v1.15.0 behaviour
+    #     branch_prefix: agent     # default; preserves the earlier behaviour
     #
     # Nested prefixes (e.g. `feature/agent`) are allowed verbatim — git
     # accepts slashes inside branch names. Validation: any string with no
@@ -835,7 +835,7 @@ class Config:
     # may still override an intentional cross-PRD claim with `--force`.
     cross_prd_guard: Literal["warn", "refuse"] = "warn"
 
-    # v1.21.0 — complexity score → auto-expansion loop.
+    # Complexity score → auto-expansion loop.
     #
     # After scoring, every task whose ``complexity`` is at/above
     # ``auto_expand_threshold`` is surfaced in an EXPANSION QUEUE section
@@ -854,13 +854,13 @@ class Config:
     auto_expand: bool = True
     auto_expand_threshold: int = DEFAULT_AUTO_EXPAND_THRESHOLD
 
-    # v1.22.0 — git-backed events (Phase A of the 2026-06-10 spec).
+    # Git-backed events.
     #
     # Selects the event-log id/replay strategy:
     #
     #   local (DEFAULT) — sequence-numbered event ids (E000001, …), strict
     #                     sequential replay, events.jsonl stays machine-scoped
-    #                     (gitignored). Pre-1.22.0 behaviour, byte-for-byte.
+    #                     (gitignored). The pre-git-mode behaviour, byte-for-byte.
     #   git             — hash-chained event ids ("E-" + sha256(parent ‖
     #                     canonical_json(payload) ‖ actor ‖ ts)[:12]) with a
     #                     Lamport counter in the envelope; replay is
@@ -953,7 +953,7 @@ class Config:
     # ``sync.providers`` YAML key. When ``None`` (key absent), every caller
     # that asks "which providers are configured?" SHOULD fall back to
     # ``sorted(anvil.sync.registry.PROVIDER_REGISTRY)`` — i.e. the
-    # full set of registered providers, matching v1.8.0 behaviour. When the
+    # full set of registered providers, matching the earlier behaviour. When the
     # operator pins an explicit list, ``ReconciliationEngine`` and the
     # generic ``sync provider`` dispatch scope to that allow-list — useful
     # for projects that have multiple providers registered (github_issues,
@@ -1334,7 +1334,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         "durability",
     )
 
-    # v1.15.0 — branch_prefix. Validate format: no whitespace, no leading
+    # branch_prefix. Validate format: no whitespace, no leading
     # or trailing slash. An empty string is acceptable (explicit no-prefix
     # mode). Internal slashes are allowed (nested prefixes like
     # `feature/agent`). Invalid values raise a config-load error so the
@@ -1363,7 +1363,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         "crossPrdGuard",
     )
 
-    # v1.21.0 — auto-expansion knobs. ``auto_expand`` follows the same loose
+    # Auto-expansion knobs. ``auto_expand`` follows the same loose
     # bool coercion as ``sync_github_enabled``; the threshold is validated
     # strictly (int, 1-5) so a typo'd ``auto_expand_threshold: 9`` surfaces
     # at load time rather than silently queueing nothing (no score is >5) or
@@ -1450,7 +1450,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         resolved,
     )
 
-    # v1.22.0 — events storage mode. Absent key → "local" (every pre-existing
+    # Events storage mode. Absent key → "local" (every pre-existing
     # project keeps sequence ids and strict replay). An invalid value raises
     # at load time like every other literal-typed field: a typo'd mode that
     # silently fell back to "local" would append E{N} ids into a hash-chained
@@ -1483,7 +1483,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
 
     sync_providers = _parse_sync_providers(data.get("sync"), resolved)
 
-    # v1.17.0 — LLM provider / tier validation. Enum-typed fields rejected
+    # LLM provider / tier validation. Enum-typed fields rejected
     # at load time so misconfigs surface during `init`, not during plan.
     llm_provider_raw = _str_or_none(data.get("llm_provider"))
     if llm_provider_raw is not None:
@@ -1648,7 +1648,7 @@ def read_events_storage(path: str | Path) -> Literal["local", "git"]:
     concern applies:
 
     * Missing file → ``"local"`` — scratch projects without a config keep
-      pre-1.22.0 behaviour.
+      the pre-git-mode behaviour.
     * Unparseable YAML / non-mapping shape → warn + ``"local"``. The repo's
       standing contract is that a broken config never blocks a CLI command
       (see ``tests/test_cli_sync.py::TestMalformedConfigFallsBackToRegistry``
@@ -1830,7 +1830,7 @@ def _parse_sync_providers(
     tuple[str, ...] | None
         * ``None`` — the ``sync`` key is absent, OR the ``sync`` block has
           no ``providers`` key. Callers SHOULD fall back to
-          ``sorted(PROVIDER_REGISTRY)`` (v1.8.0 behaviour: every
+          ``sorted(PROVIDER_REGISTRY)`` (the earlier behaviour: every
           registered provider counts).
         * ``tuple[str, ...]`` — the operator pinned an explicit list of
           provider ids. May be empty (``sync.providers: []``) to opt out
@@ -1985,7 +1985,7 @@ git_ops_mode: auto
 durability: relaxed
 
 # ---------------------------------------------------------------------------
-# Event-log storage  (local | git)   — v1.22.0, git-backed events Phase A
+# Event-log storage  (local | git)
 #   local — DEFAULT. Sequence event ids (E000001 …), strict replay,
 #           events.jsonl stays machine-scoped (gitignored).
 #   git   — hash-chained event ids + order-tolerant replay; events.jsonl is
@@ -1997,7 +1997,7 @@ durability: relaxed
 events_storage: local
 
 # ---------------------------------------------------------------------------
-# Branch naming convention (v1.15.0)
+# Branch naming convention
 #
 # Prefix applied to branches created by `anvil claim`. Defaults to
 # `agent` (advertises that an agent worked the task). Override to match
@@ -2024,7 +2024,7 @@ branch_prefix: agent
 crossPrdGuard: warn
 
 # ---------------------------------------------------------------------------
-# Auto-expansion (v1.21.0)
+# Auto-expansion
 #
 # After `anvil score`, every task whose complexity score is at or
 # above `auto_expand_threshold` is listed in an EXPANSION QUEUE section

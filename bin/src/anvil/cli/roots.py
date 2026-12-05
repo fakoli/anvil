@@ -247,10 +247,10 @@ def _replace_verification_policy(repository_id: str, path: Path, origin: str, co
 
 @roots_app.command("enroll")
 def enroll(
-    repository_id: str = typer.Option(..., "--repository-id"),  # noqa: B008
-    path: Path = typer.Option(..., "--path"),  # noqa: B008
-    origin: str = typer.Option(..., "--origin"),  # noqa: B008
-    verification_command: list[str] | None = typer.Option(None, "--verification-command"),  # noqa: B008
+    repository_id: str = typer.Option(..., "--repository-id", help="Owner repository id to enroll the checkout under."),  # noqa: B008
+    path: Path = typer.Option(..., "--path", help="Absolute path of the live Git checkout to enroll."),  # noqa: B008
+    origin: str = typer.Option(..., "--origin", help="Declared origin: a credential-free https or ssh URL matching the checkout's origin remote, or local:ID for a checkout without one."),  # noqa: B008
+    verification_command: list[str] | None = typer.Option(None, "--verification-command", help="Verification command in this repository's policy (repeatable; at most 16)."),  # noqa: B008
     replace_verification_policy: bool = typer.Option(False, "--replace-verification-policy", help="Replace an existing exact owner's complete nonempty verification policy only while idle."),  # noqa: B008
     json_output: bool = JSON_OPTION,
 ) -> None:
@@ -289,11 +289,11 @@ def enroll(
 @roots_app.command("claim")
 def claim(
     task_id: str,
-    request_file: Path = typer.Option(..., "--request-file"),  # noqa: B008
-    actor: str | None = typer.Option(None, "--actor"),  # noqa: B008
-    lease_minutes: float | None = typer.Option(None, "--lease"),  # noqa: B008
+    request_file: Path = typer.Option(..., "--request-file", help="Root-set request JSON file (schema anvil.root-set-request/v1)."),  # noqa: B008
+    actor: str | None = typer.Option(None, "--actor", help="Claim actor. Precedence: --actor > ANVIL_ACTOR > ANVIL_GATE_ACTOR > derived local identity."),  # noqa: B008
+    lease_minutes: float | None = typer.Option(None, "--lease", help="Lease duration in minutes for this claim; overrides default_lease_minutes from config."),  # noqa: B008
     json_output: bool = JSON_OPTION,
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    cwd: Path | None = typer.Option(None, "--cwd", help="Project directory. Defaults to ANVIL_ROOT when set, else the current working directory.", hidden=True),  # noqa: B008
 ) -> None:
     """Acquire one canonical task claim after reserving every enrolled root."""
     command = "roots claim"
@@ -580,10 +580,10 @@ def _matching_root_claim(backend, task_id: str, actor: str, request_id: str, req
 @roots_app.command("request-digest")
 def request_digest_command(
     task_id: str,
-    request_file: Path = typer.Option(..., "--request-file"),  # noqa: B008
-    actor: str = typer.Option(..., "--actor"),  # noqa: B008
+    request_file: Path = typer.Option(..., "--request-file", help="The original root-set request JSON file used for the claim."),  # noqa: B008
+    actor: str = typer.Option(..., "--actor", help="Actor that made the root-set claim request."),  # noqa: B008
     json_output: bool = JSON_OPTION,
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    cwd: Path | None = typer.Option(None, "--cwd", help="Project directory. Defaults to ANVIL_ROOT when set, else the current working directory.", hidden=True),  # noqa: B008
 ) -> None:
     """Derive the immutable lookup digest for an original root-set request."""
     command = "roots request-digest"
@@ -618,11 +618,11 @@ def _root_evidence_status(backend, *, task_id: str, claim, evidence: dict[str, A
 @roots_app.command("evidence-status")
 def evidence_status(
     task_id: str,
-    request_file: Path = typer.Option(..., "--request-file"),  # noqa: B008
-    manifest_file: Path = typer.Option(..., "--manifest-file"),  # noqa: B008
-    actor: str = typer.Option(..., "--actor"),  # noqa: B008
+    request_file: Path = typer.Option(..., "--request-file", help="The original root-set request JSON file used for the claim."),  # noqa: B008
+    manifest_file: Path = typer.Option(..., "--manifest-file", help="Root-set evidence manifest JSON file (schema anvil.root-set-evidence/v1)."),  # noqa: B008
+    actor: str = typer.Option(..., "--actor", help="Actor that made the root-set claim request."),  # noqa: B008
     json_output: bool = JSON_OPTION,
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    cwd: Path | None = typer.Option(None, "--cwd", help="Project directory. Defaults to ANVIL_ROOT when set, else the current working directory.", hidden=True),  # noqa: B008
 ) -> None:
     """Read the exact per-root evidence result after an uncertain response."""
     command = "roots evidence-status"
@@ -656,12 +656,12 @@ def evidence_status(
 @roots_app.command("submit-evidence")
 def submit_evidence(
     task_id: str,
-    request_file: Path = typer.Option(..., "--request-file"),  # noqa: B008
-    manifest_file: Path = typer.Option(..., "--manifest-file"),  # noqa: B008
-    command_proof_file: list[Path] | None = typer.Option(None, "--command-proof-file"),  # noqa: B008
-    actor: str = typer.Option(..., "--actor"),  # noqa: B008
+    request_file: Path = typer.Option(..., "--request-file", help="The original root-set request JSON file used for the claim."),  # noqa: B008
+    manifest_file: Path = typer.Option(..., "--manifest-file", help="Root-set evidence manifest JSON file (schema anvil.root-set-evidence/v1)."),  # noqa: B008
+    command_proof_file: list[Path] | None = typer.Option(None, "--command-proof-file", help="Claim-bound command proof artifact to verify and attach to the evidence (repeatable)."),  # noqa: B008
+    actor: str = typer.Option(..., "--actor", help="Actor that made the root-set claim request."),  # noqa: B008
     json_output: bool = JSON_OPTION,
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    cwd: Path | None = typer.Option(None, "--cwd", help="Project directory. Defaults to ANVIL_ROOT when set, else the current working directory.", hidden=True),  # noqa: B008
 ) -> None:
     """Submit immutable per-root evidence without flattening root identity."""
     command = "roots submit-evidence"
@@ -774,11 +774,11 @@ def submit_evidence(
 
 @roots_app.command("status")
 def status(
-    request_id: str = typer.Option(..., "--request-id"),  # noqa: B008
-    request_digest_value: str = typer.Option(..., "--request-digest"),  # noqa: B008
-    actor: str | None = typer.Option(None, "--actor"),  # noqa: B008
+    request_id: str = typer.Option(..., "--request-id", help="The request_id of the original root-set request."),  # noqa: B008
+    request_digest_value: str = typer.Option(..., "--request-digest", help="Immutable request digest, as returned by `roots claim` or `roots request-digest`."),  # noqa: B008
+    actor: str | None = typer.Option(None, "--actor", help="Actor that made the root-set claim request. Precedence: --actor > ANVIL_ACTOR > ANVIL_GATE_ACTOR > derived local identity."),  # noqa: B008
     json_output: bool = JSON_OPTION,
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    cwd: Path | None = typer.Option(None, "--cwd", help="Project directory. Defaults to ANVIL_ROOT when set, else the current working directory.", hidden=True),  # noqa: B008
 ) -> None:
     """Read one request using its original actor and immutable digest."""
     try:
@@ -803,13 +803,13 @@ def status(
 
 @roots_app.command("reconcile")
 def reconcile(
-    request_id: str = typer.Option(..., "--request-id"),  # noqa: B008
-    request_digest_value: str = typer.Option(..., "--request-digest"),  # noqa: B008
-    actor: str | None = typer.Option(None, "--actor"),  # noqa: B008
-    confirm_runner_stopped: bool = typer.Option(False, "--confirm-runner-stopped"),  # noqa: B008
-    cancel_if_no_claim: bool = typer.Option(False, "--cancel-if-no-claim"),  # noqa: B008
+    request_id: str = typer.Option(..., "--request-id", help="The request_id of the original root-set request."),  # noqa: B008
+    request_digest_value: str = typer.Option(..., "--request-digest", help="Immutable request digest, as returned by `roots claim` or `roots request-digest`."),  # noqa: B008
+    actor: str | None = typer.Option(None, "--actor", help="Actor that made the root-set claim request. Precedence: --actor > ANVIL_ACTOR > ANVIL_GATE_ACTOR > derived local identity."),  # noqa: B008
+    confirm_runner_stopped: bool = typer.Option(False, "--confirm-runner-stopped", help="Confirm the runner has stopped; required to release the owner reservation once its claim is no longer active."),  # noqa: B008
+    cancel_if_no_claim: bool = typer.Option(False, "--cancel-if-no-claim", help="Release a pending reservation only when the owner journal proves no State append was attempted; prepared Git targets are retained."),  # noqa: B008
     json_output: bool = JSON_OPTION,
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    cwd: Path | None = typer.Option(None, "--cwd", help="Project directory. Defaults to ANVIL_ROOT when set, else the current working directory.", hidden=True),  # noqa: B008
 ) -> None:
     """Bind a pending request only when canonical State proves the same claim."""
     command = "roots reconcile"

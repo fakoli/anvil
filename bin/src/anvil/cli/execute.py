@@ -33,13 +33,31 @@ from anvil.execution import (
 
 
 def run_configure(
-    script: Path | None = typer.Option(None, "--script"),  # noqa: B008
-    interpreter: Path | None = typer.Option(None, "--interpreter"),  # noqa: B008
-    profile: Path | None = typer.Option(None, "--profile"),  # noqa: B008
-    write: bool = typer.Option(False, "--write"),  # noqa: B008
-    upgrade: bool = typer.Option(False, "--upgrade"),  # noqa: B008
-    preview: bool = typer.Option(False, "--preview"),  # noqa: B008
-    confirm: str | None = typer.Option(None, "--confirm"),  # noqa: B008
+    script: Path | None = typer.Option(  # noqa: B008
+        None, "--script", help="Path to the installed adapter script to register."
+    ),
+    interpreter: Path | None = typer.Option(  # noqa: B008
+        None, "--interpreter", help="Path to the interpreter that runs the adapter script."
+    ),
+    profile: Path | None = typer.Option(  # noqa: B008
+        None, "--profile", help="Path to the adapter profile file to register."
+    ),
+    write: bool = typer.Option(  # noqa: B008
+        False,
+        "--write",
+        help="Save the registration to the global config; without it, only preview it.",
+    ),
+    upgrade: bool = typer.Option(  # noqa: B008
+        False,
+        "--upgrade",
+        help="Upgrade the existing registration; requires --preview or --confirm PREVIEW.",
+    ),
+    preview: bool = typer.Option(  # noqa: B008
+        False, "--preview", help="With --upgrade: show the upgrade preview and its preview ID."
+    ),
+    confirm: str | None = typer.Option(  # noqa: B008
+        None, "--confirm", help="With --upgrade: apply the upgrade previewed under this ID."
+    ),
     json_output: bool = JSON_OPTION,
 ) -> None:
     """Register once, or explicitly preview and confirm a pinned adapter upgrade."""
@@ -157,14 +175,54 @@ def _print_execution_preview(result: dict, confirm_command: str) -> None:
 
 def run(
     task_id: str = typer.Argument(...),  # noqa: B008
-    preview: bool = typer.Option(False, "--preview"),  # noqa: B008
-    confirm: str | None = typer.Option(None, "--confirm"),  # noqa: B008
-    provider: str | None = typer.Option(None, "--provider"),  # noqa: B008
-    model: str | None = typer.Option(None, "--model"),  # noqa: B008
-    thinking: str | None = typer.Option(None, "--thinking"),  # noqa: B008
-    wall_seconds: int | None = typer.Option(None, "--wall-seconds"),  # noqa: B008
-    actor: str | None = typer.Option(None, "--actor"),  # noqa: B008
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    preview: bool = typer.Option(  # noqa: B008
+        False,
+        "--preview",
+        help="Save and show the exact request without dispatching; prints its preview ID.",
+    ),
+    confirm: str | None = typer.Option(  # noqa: B008
+        None, "--confirm", help="Dispatch the request saved under this preview ID."
+    ),
+    provider: str | None = typer.Option(  # noqa: B008
+        None,
+        "--provider",
+        help="Model provider (with --preview; requires --model). Omit for the default.",
+    ),
+    model: str | None = typer.Option(  # noqa: B008
+        None,
+        "--model",
+        help="Model (with --preview; requires --provider). Omit for the default.",
+    ),
+    thinking: str | None = typer.Option(  # noqa: B008
+        None,
+        "--thinking",
+        help=(
+            "Thinking level (with --preview): off, minimal, low, medium, high, "
+            "xhigh, or max. Omit for the default."
+        ),
+    ),
+    wall_seconds: int | None = typer.Option(  # noqa: B008
+        None,
+        "--wall-seconds",
+        help="Adapter time budget in seconds (with --preview; 1-1800, default 600).",
+    ),
+    actor: str | None = typer.Option(  # noqa: B008
+        None,
+        "--actor",
+        help=(
+            "Acting identity. Precedence: --actor > ANVIL_ACTOR > "
+            "ANVIL_GATE_ACTOR > derived local identity."
+        ),
+    ),
+    cwd: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--cwd",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
+        hidden=True,
+    ),
     json_output: bool = JSON_OPTION,
 ) -> None:
     """Preview a ready task, then confirm that exact request to dispatch Run."""
@@ -205,15 +263,57 @@ def run(
 
 def continue_run(
     run_id: str = typer.Argument(...),  # noqa: B008
-    preview: bool = typer.Option(False, "--preview"),  # noqa: B008
-    confirm: str | None = typer.Option(None, "--confirm"),  # noqa: B008
-    task_id: str | None = typer.Option(None, "--task"),  # noqa: B008
-    provider: str | None = typer.Option(None, "--provider"),  # noqa: B008
-    model: str | None = typer.Option(None, "--model"),  # noqa: B008
-    thinking: str | None = typer.Option(None, "--thinking"),  # noqa: B008
-    wall_seconds: int | None = typer.Option(None, "--wall-seconds"),  # noqa: B008
-    actor: str | None = typer.Option(None, "--actor"),  # noqa: B008
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    preview: bool = typer.Option(  # noqa: B008
+        False,
+        "--preview",
+        help="Save and show the exact request without dispatching; prints its preview ID.",
+    ),
+    confirm: str | None = typer.Option(  # noqa: B008
+        None, "--confirm", help="Dispatch the request saved under this preview ID."
+    ),
+    task_id: str | None = typer.Option(  # noqa: B008
+        None, "--task", help="Task to work on (with --preview). Defaults to the prior run's task."
+    ),
+    provider: str | None = typer.Option(  # noqa: B008
+        None,
+        "--provider",
+        help="Model provider (with --preview; requires --model). Omit for the default.",
+    ),
+    model: str | None = typer.Option(  # noqa: B008
+        None,
+        "--model",
+        help="Model (with --preview; requires --provider). Omit for the default.",
+    ),
+    thinking: str | None = typer.Option(  # noqa: B008
+        None,
+        "--thinking",
+        help=(
+            "Thinking level (with --preview): off, minimal, low, medium, high, "
+            "xhigh, or max. Omit for the default."
+        ),
+    ),
+    wall_seconds: int | None = typer.Option(  # noqa: B008
+        None,
+        "--wall-seconds",
+        help="Adapter time budget in seconds (with --preview; 1-1800, default 600).",
+    ),
+    actor: str | None = typer.Option(  # noqa: B008
+        None,
+        "--actor",
+        help=(
+            "Acting identity. Precedence: --actor > ANVIL_ACTOR > "
+            "ANVIL_GATE_ACTOR > derived local identity."
+        ),
+    ),
+    cwd: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--cwd",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
+        hidden=True,
+    ),
     json_output: bool = JSON_OPTION,
 ) -> None:
     """Preview and confirm fresh work in an exact saved conversation."""
@@ -248,9 +348,26 @@ def continue_run(
 
 def run_status(
     run_id: str | None = typer.Argument(None),  # noqa: B008
-    preview: str | None = typer.Option(None, "--preview"),  # noqa: B008
-    actor: str | None = typer.Option(None, "--actor"),  # noqa: B008
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    preview: str | None = typer.Option(  # noqa: B008
+        None, "--preview", help="Inspect the request saved under this preview ID instead of RUN_ID."
+    ),
+    actor: str | None = typer.Option(  # noqa: B008
+        None,
+        "--actor",
+        help=(
+            "Actor that made the preview (only with --preview). Precedence: --actor > "
+            "ANVIL_ACTOR > ANVIL_GATE_ACTOR > derived local identity."
+        ),
+    ),
+    cwd: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--cwd",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
+        hidden=True,
+    ),
     json_output: bool = JSON_OPTION,
 ) -> None:
     """Inspect retained execution status without changing native task state."""
@@ -273,10 +390,30 @@ def run_status(
 
 
 def run_capabilities(
-    refresh: bool = typer.Option(False, "--refresh"),  # noqa: B008
-    provider: str | None = typer.Option(None, "--provider"),  # noqa: B008
-    model: str | None = typer.Option(None, "--model"),  # noqa: B008
-    cwd: Path | None = typer.Option(None, "--cwd", hidden=True),  # noqa: B008
+    refresh: bool = typer.Option(  # noqa: B008
+        False,
+        "--refresh",
+        help="Dispatch a no-prompt metadata refresh instead of reading the saved choices.",
+    ),
+    provider: str | None = typer.Option(  # noqa: B008
+        None,
+        "--provider",
+        help="Provider to select for the refresh (requires --refresh and --model).",
+    ),
+    model: str | None = typer.Option(  # noqa: B008
+        None,
+        "--model",
+        help="Model to select for the refresh (requires --refresh and --provider).",
+    ),
+    cwd: Path | None = typer.Option(  # noqa: B008
+        None,
+        "--cwd",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
+        hidden=True,
+    ),
     json_output: bool = JSON_OPTION,
 ) -> None:
     """Read verified model choices, or explicitly dispatch a no-prompt refresh."""

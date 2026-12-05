@@ -303,9 +303,9 @@ def _initialize_project_state(
     # state.initialized events would be appended to the old events.jsonl,
     # producing duplicate IDs and a log that no longer replays to current DB.
     # packets/ is preserved (user-generated work packets are not canonical
-    # state). snapshots/ may exist if `anvil snapshot` was run; if
-    # present it is also preserved for the same reason (PS-2: init no longer
-    # pre-creates it).
+    # state). snapshots/ may exist from an older init that pre-created it
+    # (there is no `anvil snapshot` command); if present it is also left
+    # untouched (init no longer pre-creates it).
     if state_dir.exists() and force:
         db_file = state_dir / "state.db"
         if db_file.exists():
@@ -324,8 +324,8 @@ def _initialize_project_state(
     (state_dir / "packets").mkdir(exist_ok=True)
     (state_dir / "events.jsonl").touch()
     # Note: snapshots/ used to be pre-created here, but nothing in the
-    # codebase ever writes to it (PS-2). When `anvil snapshot` ships
-    # it will create the directory on first use.
+    # codebase ever writes to it. No `anvil snapshot` command exists;
+    # if one is added it can create the directory on first use.
 
     # Write config.yaml via the config module.
     # write_default_config generates a UUID for project_id internally; the --id

@@ -45,7 +45,9 @@ from pathlib import Path
 #   * always-loaded frontmatter total ≈ 688 tokens  → budget 1000
 #   * largest single SKILL.md         ≈ 5097 tokens  → ceiling 6000
 #   * all SKILL.md bodies combined    ≈ 33200 tokens → budget 40000
-# Headroom (~15-45%) absorbs ordinary edits; doubling a skill trips the gate.
+# Headroom was ~15-45% at that baseline. It has shrunk since: the largest
+# SKILL.md is now under 1% below its ceiling, so even a small edit to it can
+# trip the gate. Current figures: docs/context-budget.md.
 # ---------------------------------------------------------------------------
 
 #: Max tokens for the combined always-loaded skill frontmatter (the command

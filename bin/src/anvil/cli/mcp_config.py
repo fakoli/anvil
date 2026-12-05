@@ -2,9 +2,9 @@
 
 Anvil's MCP server is harness-neutral, but every MCP client wants the config in a
 slightly different envelope. This command prints the ready-to-paste block for a
-target client. Generated config uses the lean 24-tool execution surface by
+target client. Generated config uses the lean execution tool surface by
 default; add ``ANVIL_MCP_PLANNING=1`` to the emitted server environment when a
-client needs all 36 tools. The server
+client needs the planning tools too. The server
 command adapts to the install method (see ``_server_spec``): from a source checkout
 or plugin bundle it points at that tree's bin/anvil-mcp by absolute path; from an
 installed package (uv tool/pipx/pip) it emits the ``anvil-mcp`` console script on
@@ -252,7 +252,8 @@ def mcp_config(
         "--uv-run",
         help=(
             "Emit the explicit `uv run` invocation instead of the bash wrapper "
-            "(automatic on Windows; useful elsewhere on hosts without bash)."
+            "(automatic on Windows and for the codex and antigravity clients; "
+            "useful elsewhere on hosts without bash)."
         ),
     ),
     root: str | None = typer.Option(  # noqa: B008
