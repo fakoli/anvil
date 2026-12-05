@@ -60,8 +60,10 @@ __all__ = [
     "emit_planning_batch",
     "emit_prune_events",
     "has_tasks_section",
+    "orphan_prune_advice",
     "parse_dep_edge",
     "plan_batch_dep_edits",
+    "planning_refusal_text",
     "validate_dep_source_owners",
 ]
 
@@ -156,6 +158,47 @@ def classify_orphans(
         unsafe_task_orphans=unsafe,
         feature_orphans=feature_orphans,
     )
+
+
+def orphan_prune_advice(
+    backend: Backend, classification: OrphanClassification, *, force_option: str
+) -> str:
+    """What a caller can truthfully do about orphan tasks past ``ready``.
+
+    ``task.deleted`` refuses a task with any claim, evidence or bundle
+    membership row, forced or not (``SqliteBackend._check_task_deleted``), and
+    one refused deletion refuses the whole planning batch.
+    """
+    protected = (
+        {claim.task_id for claim in backend.list_claims()}
+        | {evidence.task_id for evidence in backend.list_evidence()}
+        | {tid for bundle in backend.list_bundles() for tid in bundle.task_ids}
+    )
+    orphans = classification.safe_task_orphans + classification.unsafe_task_orphans
+    kept = [task.id for task in orphans if task.id in protected]
+    if not kept:
+        return (
+            "Put each task back in the PRD source, or re-run with "
+            f"{force_option} to delete them despite the status."
+        )
+    advice = (
+        f"{', '.join(kept)} cannot be deleted, not even with {force_option}: "
+        "claim, evidence or bundle history outlives the task. Put each one "
+        "back in the PRD source, then re-parse and plan again. Releasing a "
+        "claim or completing the work stops or finishes the work; it does "
+        "not make the task deletable."
+    )
+    if any(task.id not in protected for task in classification.unsafe_task_orphans):
+        advice += f" After that, {force_option} deletes the other orphan(s)."
+    return advice
+
+
+def planning_refusal_text(exc: Exception) -> str:
+    """A planning-batch refusal plus the rejected operation's own reason, if any."""
+    from anvil.state.backend import EventRejected
+
+    cause = exc.__cause__
+    return f"{exc} - {cause}" if isinstance(cause, EventRejected) else str(exc)
 
 
 def emit_prune_events(

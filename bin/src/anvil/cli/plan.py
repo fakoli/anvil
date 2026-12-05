@@ -694,6 +694,8 @@ def plan(
             build_prune_event_drafts,
             classify_orphans,
             emit_planning_batch,
+            orphan_prune_advice,
+            planning_refusal_text,
         )
 
         # T017: the partition this plan run owns. ``parsed.prd.id`` is the
@@ -729,6 +731,9 @@ def plan(
         )
 
         if classification.unsafe_task_orphans and not prune_force:
+            advice = orphan_prune_advice(
+                backend, classification, force_option="--prune-force"
+            )
             if json_output:
                 orphan_detail = "; ".join(
                     f"{t.id} ({t.status.value}): {t.title}"
@@ -738,35 +743,34 @@ def plan(
                     "plan",
                     f"{len(classification.unsafe_task_orphans)} orphan task(s) "
                     "were removed from prd.md but have advanced past `ready` "
-                    "status. Re-run with --prune-force to delete despite the "
-                    f"status, or address each one: {orphan_detail}",
+                    f"status: {orphan_detail}. {advice}",
                     code="unsafe_orphans",
                 )
             typer.echo(
                 f"Error: {len(classification.unsafe_task_orphans)} orphan "
                 "task(s) were removed from prd.md but have advanced past "
-                "`ready` status. Re-parse would lose claim/evidence history "
-                "if these were deleted silently. Address each one, OR "
-                "re-run with --prune-force to delete despite the status:",
+                "`ready` status:",
                 err=True,
             )
+            # `anvil release` takes a claim id (a bundle member's coordinator claim).
+            claim_ids = {
+                c.task_id: c.bundle_claim_id or c.id
+                for c in backend.list_active_claims()
+            }
             for t in classification.unsafe_task_orphans:
+                claim_note = f" [claim {claim_ids[t.id]}]" if t.id in claim_ids else ""
                 typer.echo(
-                    f"  - {t.id} ({t.status.value}): {t.title}",
+                    f"  - {t.id} ({t.status.value}): {t.title}{claim_note}",
                     err=True,
                 )
-            typer.echo(
-                "\nOptions per task:\n"
-                "  • Release the claim (`anvil release` or "
-                "`anvil release --force`) so status returns to `ready`\n"
-                "  • Complete the work (`anvil apply --approve` for "
-                "needs_review tasks)\n"
-                "  • Re-add the task to prd.md so it's no longer an orphan\n"
-                "  • Run `anvil plan --prune-force` to delete the "
-                "row anyway (events + evidence + reviews are preserved as "
-                "audit history; the task row itself is removed).",
-                err=True,
-            )
+            typer.echo(f"\n{advice}", err=True)
+            if claim_ids.keys() & {t.id for t in classification.unsafe_task_orphans}:
+                typer.echo(
+                    "To stop work that is under way, release its claim: "
+                    "`anvil release <claim-id>` (or `anvil release <claim-id> "
+                    "--force`).",
+                    err=True,
+                )
             raise typer.Exit(code=1)
 
         # Freeze verification before inference copies tasks or any event lands.
@@ -997,9 +1001,10 @@ def plan(
                 expected_prd_source_sha256=expected_prd_source_sha256,
             )
         except EventRejected as exc:
+            refusal = planning_refusal_text(exc)
             if json_output:
-                fail("plan", f"planning graph refused — {exc}", code="event_rejected")
-            typer.echo(f"Error: planning graph refused - {exc}", err=True)
+                fail("plan", f"planning graph refused — {refusal}", code="event_rejected")
+            typer.echo(f"Error: planning graph refused - {refusal}", err=True)
             raise typer.Exit(code=1) from exc
 
         # Echo summary inside the try block so it only runs on full success;

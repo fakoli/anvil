@@ -3224,6 +3224,18 @@ def review_prd(
                 payload["prd_id"] = prd.id
             return payload
 
+        if from_status == "approved":
+            # Without this, each form of the call sends the caller to the other.
+            reparse = (
+                "parse_prd"
+                if prd.id in _DEFAULT_PRD_IDS
+                else f"parse_prd(prd_id='{prd.id}')"
+            )
+            raise ToolError(
+                "PRD is already approved; there is nothing left to review or "
+                f"approve. To change it, edit the PRD source and call {reparse}; "
+                "a material change returns it to draft."
+            )
         if approve:
             if from_status != "reviewed":
                 raise ToolError(
@@ -3620,6 +3632,8 @@ def plan_tasks(
             build_prune_event_drafts,
             classify_orphans,
             emit_planning_batch,
+            orphan_prune_advice,
+            planning_refusal_text,
         )
 
         classification = classify_orphans(
@@ -3636,12 +3650,11 @@ def plan_tasks(
             )
             raise ToolError(
                 f"{len(classification.unsafe_task_orphans)} orphan task(s) "
-                "removed from prd.md have advanced past `ready` status; "
-                "deleting silently would lose claim/evidence history. "
-                f"Blocked: {blocked}. Release the claims (or complete the "
-                "work) and re-call plan_tasks, OR re-call with "
-                "prune_force=True to delete despite the status (audit "
-                "history is preserved either way)."
+                "removed from prd.md have advanced past `ready` status. "
+                f"Blocked: {blocked}. "
+                + orphan_prune_advice(
+                    backend, classification, force_option="prune_force=True"
+                )
             )
 
         operations, prune_result = build_prune_event_drafts(
@@ -3730,7 +3743,7 @@ def plan_tasks(
                 expected_prd_source_sha256=stored_prd.source_sha256,
             )
         except EventRejected as exc:
-            raise ToolError(str(exc)) from exc
+            raise ToolError(planning_refusal_text(exc)) from exc
 
         return PlanTasksResponse(
             feature_count=len(result.features),

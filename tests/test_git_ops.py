@@ -1271,6 +1271,64 @@ class TestResolveClaimPlan:
 
         assert exc.value.code == "dirty_shared_tree"
 
+    def test_claim_plan_dirty_shared_refusal_names_the_files(
+        self, git_repo: Path
+    ) -> None:
+        # With quoting off Git prints a right-to-left override raw; the refusal
+        # must not.
+        override = chr(0x202E)
+        _git(git_repo, "config", "core.quotePath", "false")
+        (git_repo / f"a{override}odd.txt").write_text("dirty\n", encoding="utf-8")
+        for index in range(12):
+            (git_repo / f"dirty-{index:02}.txt").write_text("dirty\n", encoding="utf-8")
+
+        with pytest.raises(ClaimPlanError) as exc:
+            resolve_claim_plan("T002", "Shared", cwd=git_repo)
+
+        message = str(exc.value)
+        assert exc.value.code == "dirty_shared_tree"
+        assert "uncommitted: a\\u202eodd.txt, dirty-00.txt, dirty-01.txt" in message
+        assert message.endswith("dirty-08.txt, +3 more")
+        assert "dirty-09.txt" not in message
+        assert override not in message
+        assert "\n" not in message
+
+    def test_claim_plan_dirty_reused_worktree_refusal_names_the_files(
+        self, git_repo: Path, tmp_path: Path
+    ) -> None:
+        owner = tmp_path / "branch-owner"
+        _git(git_repo, "worktree", "add", "-b", "owned", str(owner), "HEAD")
+        for index in range(12):
+            (owner / f"dirty-{index:02}.txt").write_text("dirty\n", encoding="utf-8")
+
+        with pytest.raises(ClaimPlanError) as exc:
+            resolve_claim_plan(
+                "T009",
+                "Owned",
+                cwd=git_repo,
+                branch="owned",
+                worktree=True,
+                target_path=owner,
+            )
+
+        message = str(exc.value)
+        assert exc.value.code == "target_worktree_dirty"
+        assert "uncommitted: dirty-00.txt, dirty-01.txt" in message
+        assert message.endswith("dirty-09.txt, +2 more")
+
+    def test_claim_plan_dirty_refusal_lists_ten_files_without_a_remainder(
+        self, git_repo: Path
+    ) -> None:
+        for index in range(10):
+            (git_repo / f"dirty-{index:02}.txt").write_text("dirty\n", encoding="utf-8")
+
+        with pytest.raises(ClaimPlanError) as exc:
+            resolve_claim_plan("T002", "Shared", cwd=git_repo)
+
+        assert str(exc.value).endswith("uncommitted: " + ", ".join(
+            f"dirty-{index:02}.txt" for index in range(10)
+        ))
+
     @pytest.mark.parametrize("ahead", ["local", "remote"])
     def test_worktree_base_selects_known_descendant(
         self,

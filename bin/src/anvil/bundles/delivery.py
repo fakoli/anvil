@@ -52,6 +52,13 @@ class BundleDeliveryManager:
             raise BundleDeliveryError(f"Bundle '{bundle_id}' not found.")
         if self._actor != bundle.coordinator:
             raise BundleDeliveryError("Only the bundle coordinator may checkpoint.")
+        if not commit_sha and not pr_url:
+            # BundleCheckpoint refuses this too, but as a multi-line model error.
+            # The CLI and the MCP tools both land here, so both spellings are named.
+            raise BundleDeliveryError(
+                "A delivery reference is required: pass a commit SHA (--commit, "
+                "or commit_sha over MCP) or a PR URL (--pr-url, or pr_url over MCP)."
+            )
         now = self._clock.now()
         checkpoint = BundleCheckpoint(
             commit_sha=commit_sha,

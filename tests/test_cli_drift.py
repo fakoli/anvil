@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from datetime import UTC, timedelta
 from datetime import datetime as _datetime
@@ -332,6 +333,28 @@ class TestStaleClaimDrift:
         item = next(i for i in env["data"]["drift"] if i["category"] == "stale_claim")
         assert item["task"] == "T001"
         assert item["severity"] == "error"
+
+    def test_stale_claim_suggested_release_runs_as_printed(
+        self, project: Path
+    ) -> None:
+        """`anvil release` takes a claim id, so the suggestion must name the claim."""
+        _seed_ready_task(project, task_id="T001")
+        _seed_stale_claim(project, claim_id="C001", task_id="T001")
+        scan = runner.invoke(app, ["sync", "--cwd", str(project)], catch_exceptions=False)
+        assert scan.exit_code == 0, scan.output
+        suggested = next(
+            line.split("suggested: ", 1)[1]
+            for line in scan.output.splitlines()
+            if "suggested: " in line
+        )
+        argv = shlex.split(suggested)
+        assert argv[0] == "anvil"
+
+        r = runner.invoke(
+            app, [*argv[1:], "--cwd", str(project)], catch_exceptions=False
+        )
+        assert r.exit_code == 0, r.output
+        assert "Released claim 'C001'." in r.output
 
 
 # ---------------------------------------------------------------------------
