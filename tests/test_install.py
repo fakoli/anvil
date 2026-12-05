@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -314,6 +315,25 @@ def test_the_by_hand_command_carries_the_install_flags(sandbox: dict[str, Path])
     assert f"`anvil mcp-config zed --uv-run --root {sandbox['project']}`" in "".join(
         result.stderr.split("\n")
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting")
+def test_the_by_hand_command_quotes_a_root_the_shell_would_change(
+    sandbox: dict[str, Path],
+) -> None:
+    """A space, a quote or a `$` in --root must reach `mcp-config` unchanged."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("// settings\n{}\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["install", "zed", "--root", "/srv/it's $HOME"], catch_exceptions=False
+    )
+
+    assert result.exit_code == 2, result.stdout + result.stderr
+    message = " ".join(result.stderr.split())
+    named = message.split("`")[1]
+    assert shlex.split(named) == ["anvil", "mcp-config", "zed", "--root", "/srv/it's $HOME"]
 
 
 def test_a_null_server_table_is_filled_in(sandbox: dict[str, Path]) -> None:

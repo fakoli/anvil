@@ -28,6 +28,7 @@ import importlib.resources
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -322,7 +323,9 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
     # The command that prints the same block this install would have merged.
     by_hand_cmd = f"anvil mcp-config {client}" + (" --uv-run" if use_uv_run else "")
     if root:
-        by_hand_cmd += f' --root "{root}"' if " " in root else f" --root {root}"
+        # Quoted for the shell it will be pasted into.
+        quoted = subprocess.list2cmdline([root]) if os.name == "nt" else shlex.quote(root)
+        by_hand_cmd += f" --root {quoted}"
     by_hand = (
         f"Add the server by hand: `{by_hand_cmd}` prints the "
         f"`{_SERVER_ID}` entry to put under `{top_key}`."
