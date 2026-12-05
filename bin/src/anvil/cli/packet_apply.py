@@ -653,6 +653,28 @@ def _compute_next_ready(backend: object, actor: str) -> dict[str, object] | None
 # ---------------------------------------------------------------------------
 
 
+def _save_packet(state_dir: Path, task_id: str, fmt: str, work_packet: Any) -> tuple[Path, str]:
+    """Write the packet under ``packets/`` and return its path and text. A path
+    that cannot be written ends the command in one line, not in a traceback."""
+    packets_dir = state_dir / "packets"
+    if fmt == "json":
+        out_path = packets_dir / f"{safe_path_component(task_id)}.json"
+        content = json.dumps(work_packet.json_data, indent=2)
+    else:
+        out_path = packets_dir / f"{safe_path_component(task_id)}.md"
+        content = work_packet.markdown
+    try:
+        packets_dir.mkdir(exist_ok=True)
+        out_path.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        typer.echo(
+            f"Error: could not write the packet to {out_path} ({exc.strerror or exc}).",
+            err=True,
+        )
+        raise typer.Exit(code=1) from exc
+    return out_path, content
+
+
 def packet(
     task_id: str = typer.Argument(..., help="Task ID to render a work packet for (e.g. T001)."),  # noqa: B008
     bundle_mode: bool = typer.Option(  # noqa: B008
@@ -741,15 +763,7 @@ def packet(
             except BundleError as exc:
                 typer.echo(f"Error: {exc}", err=True)
                 raise typer.Exit(code=1) from exc
-            packets_dir = state_dir / "packets"
-            packets_dir.mkdir(exist_ok=True)
-            if fmt == "json":
-                out_path = packets_dir / f"{safe_path_component(task_id)}.json"
-                content = json.dumps(work_packet.json_data, indent=2)
-            else:
-                out_path = packets_dir / f"{safe_path_component(task_id)}.md"
-                content = work_packet.markdown
-            out_path.write_text(content, encoding="utf-8")
+            out_path, content = _save_packet(state_dir, task_id, fmt, work_packet)
             # JSON stdout is the packet alone, so it can be piped to a parser.
             typer.echo(f"Wrote packet to {out_path}", err=fmt == "json")
             if fmt != "json":
@@ -878,17 +892,7 @@ def packet(
             else nullcontext()
         )
         with use_context:
-            packets_dir = state_dir / "packets"
-            packets_dir.mkdir(exist_ok=True)
-
-            if fmt == "json":
-                out_path = packets_dir / f"{safe_path_component(task_id)}.json"
-                content = json.dumps(work_packet.json_data, indent=2)
-            else:
-                out_path = packets_dir / f"{safe_path_component(task_id)}.md"
-                content = work_packet.markdown
-
-            out_path.write_text(content, encoding="utf-8")
+            out_path, content = _save_packet(state_dir, task_id, fmt, work_packet)
     finally:
         if use_backend is not None:
             use_backend.close()

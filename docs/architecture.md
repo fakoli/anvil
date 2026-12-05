@@ -447,7 +447,7 @@ mechanisms layered together:
    claim-bound attestation. Accepted attestations are generation-bound and
    consumed once; audit-only free-text progress does not extend a lease.
 3. **Stale-claim reaping.** CLI `next`, claim/release/renew, packet,
-   submit/apply, and bundle-lease paths call
+   submit/apply, `bundle create`, and bundle-lease paths call
    [`detect_and_release_stale()`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/claims/stale.py)
    before coordinated work. MCP additionally reaps on its documented progress,
    status-summary, and task-status entry points (the exact list is below).

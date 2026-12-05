@@ -242,6 +242,36 @@ def _native_preview(server, repository, token, task_id, action):
     return _request(server, prefix + "/preview", request, token=token)
 
 
+def test_close_fields_the_closure_refuses_are_answered_as_invalid(native_action_project):
+    """These pairs reached the closure model, and its error came back as "The
+    result could not be confirmed" although nothing had been written."""
+    backend, config_path, repository = native_action_project
+    before = backend.get_task("T002")
+    with _running_server(config_path, allow_writes=True, actor="human") as server:
+        token = _request(server, "/api/catalog")[1]["csrf_token"]
+        for fields, message in (
+            ({"resolution": "duplicate", "reason": "same"}, "Name the task this one duplicates."),
+            (
+                {"resolution": "cancelled", "reason": "why", "duplicate_of": "T001"},
+                "Only a duplicate names another task.",
+            ),
+            ({"reason": "why"}, "Choose a resolution for this close."),
+        ):
+            status, preview = _native_preview(server, repository, token, "T002", "close")
+            assert status == 200, preview
+            status, result = _request(
+                server, f"/api/repositories/{repository.id}/transition",
+                {"preview_id": preview["preview_id"], "confirmed": True, **fields},
+                token=token,
+            )
+            assert status == 409, result
+            assert result["error"] == {"code": "invalid_request", "message": message}
+            after = backend.get_task("T002")
+            assert (after.status, after.updated_at, after.closure) == (
+                before.status, before.updated_at, before.closure,
+            )
+
+
 def test_native_approval_and_duplicate_closure_use_canonical_state(native_action_project):
     backend, config_path, repository = native_action_project
     with _running_server(config_path, allow_writes=True, actor="human") as server:

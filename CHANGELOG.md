@@ -118,6 +118,14 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- The web console answered "The result could not be confirmed" for a close
+  that named resolution `duplicate` without a target, a target with another
+  resolution, or no resolution, although nothing had been written. It now
+  answers `invalid_request` and says which field is wrong.
+- `anvil packet` with a `packets/` directory that cannot be written ended in
+  a traceback. It ends in one `Error:` line that names the path.
+- The lists of commands that reap expired claims in `docs/mcp.md` and
+  `docs/architecture.md` now name `create_bundle` and `bundle create`.
 - `anvil bundle create` (and the MCP `create_bundle` tool) refused a member
   task as taken when the task claim holding it, or the claim of the `active`
   bundle holding it, had a lease that had run out but had not been reaped

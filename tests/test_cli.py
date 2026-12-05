@@ -7872,6 +7872,29 @@ class TestPacketCommand:
         assert blank == ""
         assert body == content + "\n"
 
+    @pytest.mark.parametrize("fmt", [[], ["-f", "json"]], ids=["md", "json"])
+    def test_packet_that_cannot_be_written_ends_in_one_line(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: list[str]
+    ) -> None:
+        """A packets directory that cannot be written ended in a traceback."""
+        _do_init_and_plan(tmp_path, with_git=False)
+        task_id = _get_first_ready_task_id(tmp_path)
+        assert task_id is not None
+        real = Path.write_text
+
+        def read_only(self: Path, *args: Any, **kwargs: Any) -> int:
+            if self.parent.name == "packets":
+                raise PermissionError(13, "Permission denied", str(self))
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", read_only)
+        result = _invoke_cmd(tmp_path, ["packet", task_id, *fmt])
+
+        assert result.exit_code == 1, result.output
+        assert result.stdout == ""
+        assert result.stderr.startswith("Error: could not write the packet to ")
+        assert result.stderr.rstrip().endswith("(Permission denied).")
+
     def test_packet_unknown_task_exits_nonzero(self, tmp_path: Path) -> None:
         """packet T999 (unknown task) exits non-zero with error message."""
         _do_init(tmp_path, name="Packet Test Project")
