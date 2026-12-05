@@ -266,8 +266,19 @@ def test_write_json_preserves_unrelated_server(sandbox: dict[str, Path]) -> None
         ('["not", "an", "object"]\n', "does not hold a JSON object"),
         ('{"theme": "One Dark", "context_servers": ["a list"]}\n', "is not a JSON object"),
         ('\ufeff{"theme": "One Dark"}\n', "is not plain JSON"),
+        (
+            '{"context_servers": {"mine": {"command": "a"}},\n'
+            ' "context_servers": {"other": {"command": "b"}}}\n',
+            "holds the key `context_servers` more than once",
+        ),
+        (
+            '{"theme": {"size": 12, "name": "One Dark", "name": "One Light"}}\n',
+            "the key `name` more than once",
+        ),
+        ('{"tab_size": ' + "9" * 5000 + "}\n", "cannot be read as JSON"),
     ],
-    ids=["comments", "trailing-comma", "array", "server-table-not-an-object", "byte-order-mark"],
+    ids=["comments", "trailing-comma", "array", "server-table-not-an-object", "byte-order-mark",
+         "server-table-twice", "nested-key-twice", "number-too-long"],
 )
 @pytest.mark.parametrize("flags", [[], ["--write"]], ids=["dry-run", "write"])
 def test_a_config_that_cannot_be_merged_is_refused_and_left_alone(
@@ -276,7 +287,10 @@ def test_a_config_that_cannot_be_merged_is_refused_and_left_alone(
     """Editor settings files often carry comments or trailing commas. Install
     used to treat such a file as empty, report "merged", and write a file
     holding only the anvil server: every setting the user had was gone. It
-    is refused in dry-run and in --write, and nothing is touched."""
+    is refused in dry-run and in --write, and nothing is touched.
+
+    A key that appears twice is refused too: the parser keeps the last value,
+    so the merge wrote the file back without the others."""
     cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
     cfg.parent.mkdir(parents=True)
     cfg.write_text(original, encoding="utf-8")
@@ -288,7 +302,9 @@ def test_a_config_that_cannot_be_merged_is_refused_and_left_alone(
     assert reason in message
     assert "anvil mcp-config zed" in message and "`context_servers`" in message
     # Only a file that would be started over is said to be replaced whole.
-    assert ("replace the whole file" in message) == (reason != "is not a JSON object")
+    assert ("replace the whole file" in message) == (
+        reason != "is not a JSON object" and "more than once" not in reason
+    )
     assert cfg.read_text(encoding="utf-8") == original
     assert sorted(p.name for p in cfg.parent.iterdir()) == ["settings.json"]
     assert not (sandbox["home"] / ".anvil" / "install-log.json").exists()
@@ -297,6 +313,148 @@ def test_a_config_that_cannot_be_merged_is_refused_and_left_alone(
     assert as_json.exit_code == 2, as_json.stdout + as_json.stderr
     assert json.loads(as_json.stdout)["error"]["code"] == "bad_request"
     assert cfg.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("flags", [[], ["--write"]], ids=["dry-run", "write"])
+def test_a_config_that_cannot_be_read_is_refused_in_one_line(
+    sandbox: dict[str, Path], flags: list[str]
+) -> None:
+    """A file that is not UTF-8 text ended in an error that named no file. A
+    file that cannot be read, and a directory where the config file belongs,
+    ended in a traceback."""
+    cfg = sandbox["home"] / ".cursor" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    latin1 = b'{"mcpServers": {"caf\xe9": {"command": "x"}}}\n'
+    cfg.write_bytes(latin1)
+
+    result = runner.invoke(app, ["install", "cursor", *flags], catch_exceptions=False)
+    assert result.exit_code == 2, result.stdout + result.stderr
+    message = "".join(result.stderr.split())
+    assert "".join(str(cfg).split()) in message and "isnotUTF-8text" in message
+    assert cfg.read_bytes() == latin1
+
+    real = Path.read_text
+
+    def unreadable(self: Path, *args: object, **kwargs: object) -> str:
+        if self == cfg:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", unreadable)
+        result = runner.invoke(app, ["install", "cursor", *flags], catch_exceptions=False)
+    assert result.exit_code == 2, result.stdout + result.stderr
+    assert "cannotberead(Permissiondenied)" in "".join(result.stderr.split())
+
+    # A directory on the way that cannot be searched: looking at the file fails.
+    looked = Path.is_file
+
+    def unsearchable(self: Path) -> bool:
+        if self == cfg:
+            raise PermissionError(13, "Permission denied", str(cfg))
+        return looked(self)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "is_file", unsearchable)
+        result = runner.invoke(app, ["install", "cursor", *flags], catch_exceptions=False)
+    assert result.exit_code == 2, result.stdout + result.stderr
+    message = "".join(result.stderr.split())
+    assert "".join(str(cfg).split()) in message
+    assert "cannotberead(Permissiondenied)" in message
+
+    cfg.unlink()
+    cfg.mkdir()
+    result = runner.invoke(app, ["install", "cursor", *flags], catch_exceptions=False)
+    assert result.exit_code == 2, result.stdout + result.stderr
+    assert "isadirectory" in "".join(result.stderr.split())
+    assert cfg.is_dir()
+    assert not (sandbox["home"] / ".anvil" / "install-log.json").exists()
+
+
+def test_a_write_that_fails_ends_in_one_line_and_can_be_run_again(
+    sandbox: dict[str, Path],
+) -> None:
+    """The place the config goes cannot be created (a file stands where its
+    directory belongs). That ended in a traceback."""
+    blocker = sandbox["home"] / ".cursor"
+    blocker.write_text("in the way")
+
+    result = runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    assert result.exit_code == 1, result.stdout + result.stderr
+    message = " ".join(result.stderr.split())
+    assert "Error: could not write" in message
+    assert "anvil install cursor --rollback" in message
+    as_json = runner.invoke(app, ["install", "cursor", "--write", "--json"], catch_exceptions=False)
+    assert as_json.exit_code == 1, as_json.stdout + as_json.stderr
+    assert json.loads(as_json.stdout)["error"]["code"] == "write_failed"
+
+    blocker.unlink()
+    again = runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    assert again.exit_code == 0, again.stdout + again.stderr
+    assert "anvil" in json.loads((blocker / "mcp.json").read_text())["mcpServers"]
+    assert "# deleted:" in _rollback_cursor()
+    assert not (blocker / "mcp.json").exists()
+
+
+@pytest.mark.parametrize("flags", [[], ["--write"]], ids=["dry-run", "write"])
+def test_an_instruction_file_that_is_not_utf8_is_refused_in_one_line(
+    sandbox: dict[str, Path], flags: list[str]
+) -> None:
+    """The splice reads the user's AGENTS.md; one that is not UTF-8 text ended
+    in an error that named no file."""
+    agents = sandbox["project"] / "AGENTS.md"
+    latin1 = b"# Notes pour le caf\xe9\n"
+    agents.write_bytes(latin1)
+
+    result = runner.invoke(app, ["install", "codex", *flags], catch_exceptions=False)
+
+    assert result.exit_code == 2, result.stdout + result.stderr
+    message = "".join(result.stderr.split())
+    assert "".join(str(agents).split()) in message and "isnotUTF-8text" in message
+    assert agents.read_bytes() == latin1
+    assert not (sandbox["home"] / ".anvil" / "install-log.json").exists()
+
+
+def test_a_record_that_cannot_be_saved_does_not_offer_a_rollback(
+    sandbox: dict[str, Path],
+) -> None:
+    """Backup copies are made before the install record is saved. When the
+    record cannot be saved, a rollback finds nothing, so the error must not
+    name it as the way out."""
+    cfg = sandbox["home"] / ".cursor" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    original = '{"mcpServers": {"mine": {"command": "x"}}}\n'
+    cfg.write_text(original, encoding="utf-8")
+    blocker = sandbox["home"] / ".anvil"
+    blocker.write_text("in the way")
+
+    result = runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+
+    assert result.exit_code == 1, result.stdout + result.stderr
+    message = " ".join(result.stderr.split())
+    assert "Error: could not write" in message and "recorded no install" in message
+    assert "--rollback" not in message
+    assert cfg.read_text(encoding="utf-8") == original
+    assert "# Nothing to roll back for cursor." in _rollback_cursor()
+
+    blocker.unlink()
+    again = runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    assert again.exit_code == 0, again.stdout + again.stderr
+    assert "# restored:" in _rollback_cursor()
+    assert cfg.read_text(encoding="utf-8") == original
+
+
+def test_merge_writes_text_outside_ascii_unescaped(sandbox: dict[str, Path]) -> None:
+    """The merge used to write `é` back as `\\u00e9`: the same JSON, but no
+    longer readable as the name or path it is."""
+    cfg = sandbox["home"] / ".cursor" / "mcp.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('{"mcpServers": {"café": {"command": "/home/josé/日本"}}}\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    assert result.exit_code == 0, result.stdout + result.stderr
+    text = cfg.read_text(encoding="utf-8")
+    assert '"café"' in text and "/home/josé/日本" in text and "\\u" not in text
 
 
 def test_the_by_hand_command_carries_the_install_flags(sandbox: dict[str, Path]) -> None:
@@ -998,6 +1156,8 @@ def test_rollback_leaves_a_config_that_no_longer_parses(sandbox: dict[str, Path]
     output = " ".join(_rollback_cursor().split())
 
     assert "# skipped:" in output and "can no longer be read as a JSON object" in output
+    assert "The copy from before the install is kept at" in output
+    assert "put it back by hand" in output
     assert cfg.read_text() == edited
     assert Path(f"{cfg}.anvil-bak").is_file()
 
@@ -1166,7 +1326,10 @@ def test_rollback_keeps_the_backup_when_the_rewrite_fails(
 
     monkeypatch.setattr(Path, "write_text", full)
     result = runner.invoke(app, ["install", "cursor", "--rollback"])
-    assert isinstance(result.exception, OSError)
+    # One line, where the bare error was a traceback.
+    assert result.exit_code == 1, result.stdout + result.stderr
+    message = " ".join(result.stderr.split())
+    assert "Error: could not undo" in message and "run the rollback again" in message
     assert Path(f"{cfg}.anvil-bak").read_text() == original
 
     # Running it again must not take the emptied file for the user's edit.
@@ -1196,7 +1359,7 @@ def test_rollback_after_a_failed_install_write_keeps_the_users_own_server(
 
     monkeypatch.setattr(Path, "write_text", read_only)
     result = runner.invoke(app, ["install", "cursor", "--write"])
-    assert isinstance(result.exception, PermissionError)
+    assert result.exit_code == 1 and "Error: could not write" in result.output
     monkeypatch.setattr(Path, "write_text", real)
     assert cfg.read_text() == original
 
