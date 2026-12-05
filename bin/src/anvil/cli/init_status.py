@@ -307,17 +307,17 @@ def _initialize_project_state(
     # (there is no `anvil snapshot` command); if present it is also left
     # untouched (init no longer pre-creates it).
     if state_dir.exists() and force:
-        db_file = state_dir / "state.db"
-        if db_file.exists():
-            db_file.unlink()
         # No old WAL or rollback journal may be applied to the replacement DB.
-        for sidecar in ("state.db-wal", "state.db-shm", "state.db-journal"):
-            sidecar_path = state_dir / sidecar
-            if sidecar_path.exists():
-                sidecar_path.unlink()
-        events_file = state_dir / "events.jsonl"
-        if events_file.exists():
-            events_file.unlink()
+        # One unlink each, not exists-then-unlink: SQLite in another process
+        # removes the sidecars when its last connection closes.
+        for name in (
+            "state.db",
+            "state.db-wal",
+            "state.db-shm",
+            "state.db-journal",
+            "events.jsonl",
+        ):
+            (state_dir / name).unlink(missing_ok=True)
 
     # Create directory structure.
     state_dir.mkdir(parents=True, exist_ok=True)

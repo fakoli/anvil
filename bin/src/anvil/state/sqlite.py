@@ -1349,6 +1349,16 @@ class SqliteBackend:
                 pass
             self._conn = None
 
+    def _remove_db_files(self) -> None:
+        """Delete state.db and its WAL/SHM sidecars; a missing one is fine.
+
+        One unlink each, not exists-then-remove: SQLite removes the sidecars
+        when the last connection closes, and a connection in another process
+        can do that between the two calls.
+        """
+        for suffix in ("", "-wal", "-shm"):
+            Path(self._db_path + suffix).unlink(missing_ok=True)
+
     # ------------------------------------------------------------------
     # Core mutation — SL1-RR-1 write path
     # ------------------------------------------------------------------
@@ -1884,10 +1894,7 @@ class SqliteBackend:
         self.close()
 
         # Delete the database file (and any WAL/SHM sidecars).
-        for suffix in ("", "-wal", "-shm"):
-            path = self._db_path + suffix
-            if os.path.exists(path):
-                os.remove(path)
+        self._remove_db_files()
 
         # Re-open fresh.  initialize() will also seed _next_seq via scan_tail
         # and run forward catch-up — but since we are rebuilding from scratch
@@ -3030,10 +3037,7 @@ class SqliteBackend:
         self._git_validated_log_signature = None
         # Close and delete state.db (+ WAL/SHM sidecars), same as local replay.
         self.close()
-        for suffix in ("", "-wal", "-shm"):
-            path = self._db_path + suffix
-            if os.path.exists(path):
-                os.remove(path)
+        self._remove_db_files()
 
         # Set _replaying before initialize() so the git convergence check is
         # skipped (we ARE the convergence) and audit side-effects in _write_*
@@ -3180,10 +3184,7 @@ class SqliteBackend:
         self.close()
 
         # Delete the database file (and any WAL/SHM sidecars).
-        for suffix in ("", "-wal", "-shm"):
-            path = self._db_path + suffix
-            if os.path.exists(path):
-                os.remove(path)
+        self._remove_db_files()
 
         self._replaying = True
         try:
@@ -3274,10 +3275,7 @@ class SqliteBackend:
         """
         self._git_validated_log_signature = None
         self.close()
-        for suffix in ("", "-wal", "-shm"):
-            path = self._db_path + suffix
-            if os.path.exists(path):
-                os.remove(path)
+        self._remove_db_files()
 
         self._replaying = True
         try:
