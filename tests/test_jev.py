@@ -424,15 +424,22 @@ def successful_worker_response(request):
     return httpx.Response(200, json=payload())
 
 
+# How long the stalled handlers below block. Nothing waits this long while the
+# deadline works: the worker is killed first. It is far above every budget and
+# pause in these tests, so "returned well inside the stall" means "was killed",
+# with room for a slow machine or a garbage collection in between.
+_STALL = 5.0
+
+
 def delayed_worker_response(request):
-    time.sleep(0.4)
+    time.sleep(_STALL)
     return successful_worker_response(request)
 
 
 class SlowBody(httpx.SyncByteStream):
     def __iter__(self):
         yield b'{"model":'
-        time.sleep(0.4)
+        time.sleep(_STALL)
         yield b'"jev-1.13.0"}'
 
 
@@ -446,20 +453,44 @@ def test_deadline_kills_and_reaps_stalled_http_repeatedly(monkeypatch, handler):
         pytest.skip("precise short-budget injection requires fork; spawn is separately exercised")
     monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic-test-key")
     baseline = {child.pid for child in multiprocessing.active_children()}
+    # Written by the worker when the request reaches the handler. A raw shared
+    # byte, not an Event: the worker is killed with SIGKILL and must not be
+    # able to die holding a lock this process then waits on.
+    reached = multiprocessing.get_context("fork").Value("b", 0, lock=False)
+
+    def stalled(request):
+        reached.value = 1
+        return handler(request)
+
+    begun = 0
+    fastest = _STALL
     for _ in range(4):
+        reached.value = 0
         started = time.monotonic()
         report = jev.evaluate(
             replace(CONFIG, timeout_seconds=0.05), "prd_review", "source", QUESTIONS,
-            allow_api=True, transport=httpx.MockTransport(handler),
+            allow_api=True, transport=httpx.MockTransport(stalled),
         )
-        assert time.monotonic() - started < 0.25
+        elapsed = time.monotonic() - started
+        fastest = min(fastest, elapsed)
+        assert elapsed < _STALL / 2
         assert report["status"] == "unavailable" and report["reason"] == "timeout"
-        assert report["request_started"] is True and report["used"] is False
+        assert report["used"] is False
+        # The 50 ms budget also pays for starting the worker, and one pause in
+        # either process can spend it first: a full garbage collection of a
+        # heap holding the whole suite takes longer. So a run may truthfully
+        # end with no request begun. What must never happen is a request the
+        # worker did begin being reported as not started.
+        if reached.value:
+            begun += 1
+            assert report["request_started"] is True
         assert report["answers"] == report["usage"] == {}
         assert report["usage_receipt"] == {
             "state": "not_received", "input_tokens": None, "output_tokens": None,
         }
         assert {child.pid for child in multiprocessing.active_children()} == baseline
+    assert begun, "no worker began its request inside the budget in four tries"
+    assert fastest < 0.25, "every run overran the 50 ms budget by 0.2 s or more"
 
 
 def test_spawned_worker_success_and_startup_timeout_are_reaped(monkeypatch):
@@ -472,16 +503,20 @@ def test_spawned_worker_success_and_startup_timeout_are_reaped(monkeypatch):
     )
     assert report["status"] == "completed" and report["request_started"] is True
     assert {child.pid for child in multiprocessing.active_children()} == baseline
+    fastest = _STALL
     for _ in range(3):
         started = time.monotonic()
         report = jev.evaluate(
             replace(CONFIG, timeout_seconds=0.01), "prd_review", "source", QUESTIONS,
             allow_api=True, transport=httpx.MockTransport(delayed_worker_response),
         )
-        assert time.monotonic() - started < 0.25
+        elapsed = time.monotonic() - started
+        fastest = min(fastest, elapsed)
+        assert elapsed < _STALL / 2
         assert report["reason"] == "timeout" and report["used"] is False
         assert report["request_started"] is False
         assert {child.pid for child in multiprocessing.active_children()} == baseline
+    assert fastest < 0.25, "every run overran the 10 ms budget by 0.2 s or more"
 
 
 def test_client_startup_stall_is_bounded_before_request_started(monkeypatch):
@@ -490,7 +525,7 @@ def test_client_startup_stall_is_bounded_before_request_started(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic-test-key")
 
     def stalled_client(**kwargs):
-        time.sleep(0.4)
+        time.sleep(_STALL)
         raise AssertionError("the worker should have been killed before this point")
 
     monkeypatch.setattr(httpx, "Client", stalled_client)
@@ -499,5 +534,41 @@ def test_client_startup_stall_is_bounded_before_request_started(monkeypatch):
         replace(CONFIG, timeout_seconds=0.05), "prd_review", "source", QUESTIONS,
         allow_api=True, transport=httpx.MockTransport(successful_worker_response),
     )
-    assert time.monotonic() - started < 0.25
+    assert time.monotonic() - started < _STALL / 2
     assert report["reason"] == "timeout" and report["request_started"] is False
+
+
+def test_start_notice_racing_the_deadline_is_still_reported(monkeypatch):
+    """The worker began its request, but its notice reached the pipe too late
+    for the owner's wait. The owner must still find it after reaping the
+    worker, or the report denies egress that was attempted."""
+    if "fork" not in multiprocessing.get_all_start_methods():
+        pytest.skip("a mock handler that shares memory with this process requires fork")
+    from multiprocessing.connection import Connection
+    monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic-test-key")
+    reached = multiprocessing.get_context("fork").Value("b", 0, lock=False)
+
+    def stalled(request):
+        reached.value = 1
+        time.sleep(_STALL)
+
+    real_poll, calls = Connection.poll, []
+
+    # The owner's first wait: hold it until the handler is running, so the
+    # notice is certainly in the pipe, then answer as an expired deadline does.
+    def deaf_until_reached(self, timeout=0.0):
+        if calls:
+            return real_poll(self, timeout)
+        calls.append(1)
+        give_up = time.monotonic() + _STALL / 2
+        while not reached.value and time.monotonic() < give_up:
+            time.sleep(0.001)
+        return False  # the owner saw nothing before its deadline
+
+    monkeypatch.setattr(Connection, "poll", deaf_until_reached)
+    report = jev.evaluate(
+        replace(CONFIG, timeout_seconds=_STALL / 2), "prd_review", "source", QUESTIONS,
+        allow_api=True, transport=httpx.MockTransport(stalled),
+    )
+    assert reached.value and report["reason"] == "timeout"
+    assert report["request_started"] is True
