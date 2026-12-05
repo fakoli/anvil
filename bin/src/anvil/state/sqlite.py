@@ -13253,8 +13253,9 @@ class SqliteBackend:
                 raise EventRejected(
                     f"claim.released: claim '{claim_id}' is {current_status} and task "
                     f"'{row[3]}' has since been claimed by '{holder[1]}' (claim "
-                    f"'{holder[0]}'). Releasing it would take the task away from that "
-                    "claim. A stale claim holds nothing, so there is nothing to release."
+                    f"'{holder[0]}'). Releasing '{claim_id}' would take the task away "
+                    f"from that claim. '{claim_id}' no longer holds the task, so there "
+                    "is nothing to release."
                 )
 
     def _write_claim_released(

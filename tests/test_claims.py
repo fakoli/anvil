@@ -1123,11 +1123,11 @@ class TestRelease:
     def test_force_release_of_a_stale_claim_is_refused_once_another_actor_holds_the_task(
         self, tmp_path: Path
     ) -> None:
-        """A lease expires, another actor claims the task, then the first claim
-        is force-released as cleanup. That release used to return the task to
+        """A lease expires, the task is claimed again, then the first claim is
+        force-released as cleanup. That release used to return the task to
         'ready' under the second claim, whose holder could then no longer
         submit evidence, while nobody else could claim. It is refused, and
-        nothing is logged."""
+        no event is recorded."""
         clock = _make_clock()
         b, old_claim = self._setup_with_active_claim(tmp_path, clock, actor="agent-alpha")
         try:
@@ -1156,6 +1156,16 @@ class TestRelease:
             assert stale is not None and stale.status == ClaimStatus.force_released
             task = b.get_task("T001")
             assert task is not None and task.status == TaskStatus.ready
+
+            # Releasing it once more stays a no-op, not a refusal, when the
+            # task is held again: reconciliation relies on that.
+            holder.claim("T001")
+            assert b.append(_make_event(
+                "claim.released",
+                {"claim_id": old_claim, "released_by": "reconciliation", "force": True},
+                target_kind="claim", target_id=old_claim, now=clock.now(),
+                actor="reconciliation",
+            )) is None
         finally:
             b.close()
 

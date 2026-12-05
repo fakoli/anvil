@@ -93,17 +93,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
-- `anvil release <claim> --force` no longer takes a task away from the actor
-  who holds it. After a lease expired and another actor claimed the task,
+- `anvil release <claim> --force` no longer takes a task away from the claim
+  that holds it. After a lease expired and the task was claimed again,
   force-releasing the first, stale claim returned the task to `ready` under
-  the second actor's active claim: that actor could no longer submit evidence
+  the new active claim: its holder could no longer submit evidence
   (`task … has status 'ready'`), and nobody else could claim the task. The
   release is now refused with one line that names the holder, exit 1
-  (`--json`: code `event_rejected`), and nothing is logged. A stale claim
-  holds nothing, so there is nothing to release; with no other claim on the
-  task it can still be force-released as before. Event logs written before
-  this change replay unchanged. A project already in that state is put right
-  by the holder releasing and claiming the task again.
+  (`--json`: code `event_rejected`). No event is recorded; the refusal is
+  noted in the audit log (`audit.jsonl`). The stale claim no longer holds the
+  task, so there is nothing to release; with no other claim on the task it
+  can still be force-released as before. Any other release that the state
+  checks refuse now also ends in one `Error:` line and exit 1 instead of a
+  traceback. Event logs written before this change replay unchanged. A
+  project already in that state is put right by the holder releasing and
+  claiming the task again.
 - `anvil init --force` no longer refuses with "unsafe recovery artifact" or
   "required recovery artifact is unavailable" when another anvil process
   closes its database connection at the same moment. SQLite removes its
