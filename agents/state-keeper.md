@@ -163,7 +163,8 @@ sync metadata.
 
 - Current working directory must be inside an anvil-initialized project
   (`anvil status` answers for it; the state directory may live outside the
-  repository, so do not look for `.anvil/` yourself)
+  repository. The `Path:` line of `anvil status` names it: wherever this
+  prompt says `.anvil/`, use that directory)
 - Optionally: a `--scope` hint from the caller naming which check(s) to run
   (`branches`, `packets`, `claims`, `mappings`, or `all` — default `all`)
 

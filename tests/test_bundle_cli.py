@@ -238,7 +238,7 @@ def test_bundle_create_show_and_list_human_json_contracts(tmp_path) -> None:
     assert json.loads(progress.output)["data"]["recorded"] is True
 
 
-def test_releasing_a_bundle_twice_says_nothing_changed(tmp_path) -> None:
+def test_releasing_a_bundle_twice_does_not_say_released_again(tmp_path) -> None:
     """The second `bundle release` is a no-op in the state layer. It used to
     print "Released bundle claim" again."""
     _seed_cli_project(tmp_path)
@@ -258,7 +258,53 @@ def test_releasing_a_bundle_twice_says_nothing_changed(tmp_path) -> None:
     second = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
     assert second.exit_code == 0, second.output
     assert "Released" not in second.output
-    assert f"Bundle claim '{claim_id}' was already released; nothing changed" in second.output
+    assert f"Bundle claim '{claim_id}' is released; there was nothing left" in second.output
+
+
+def test_bundle_release_after_a_forced_release_says_nothing_was_left(tmp_path) -> None:
+    _seed_cli_project(tmp_path)
+    for args in (
+        ["bundle", "create", "B001", "release:T001", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+    ):
+        done = _invoke(tmp_path, args)
+        assert done.exit_code == 0, done.output
+    claim_id = json.loads(done.output)["data"]["claim"]["id"]
+    forced = _invoke(tmp_path, ["release", claim_id, "--actor", "someone-else", "--force"])
+    assert forced.exit_code == 0, forced.output
+
+    late = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
+    assert late.exit_code == 0, late.output
+    assert "Released" not in late.output
+    assert f"Bundle claim '{claim_id}' is force_released; there was nothing left" in late.output
+
+
+def test_bundle_release_of_a_claim_it_finds_expired_does_not_say_released(
+    tmp_path, monkeypatch
+) -> None:
+    """`bundle release` reaps expired claims before it looks. When that reap
+    is what ended the claim, the line must still be true."""
+    from datetime import UTC, datetime, timedelta
+
+    from anvil.clock import FrozenClock
+
+    _seed_cli_project(tmp_path)
+    for args in (
+        ["bundle", "create", "B001", "release:T001", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+    ):
+        done = _invoke(tmp_path, args)
+        assert done.exit_code == 0, done.output
+    claim_id = json.loads(done.output)["data"]["claim"]["id"]
+
+    later = FrozenClock(datetime.now(UTC) + timedelta(days=2))
+    monkeypatch.setattr("anvil.clock.SystemClock", lambda: later)
+    late = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
+    assert late.exit_code == 0, late.output
+    assert "Released" not in late.output
+    assert f"Bundle claim '{claim_id}' is stale; there was nothing left to release" in late.output
 
 
 def test_releasing_a_bundle_member_claim_names_the_coordinator_command(tmp_path) -> None:
@@ -336,7 +382,7 @@ def test_releasing_a_member_claim_of_an_expired_bundle_says_nothing_is_left(tmp_
     # ...and `bundle release` itself says that it changed nothing.
     late = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
     assert late.exit_code == 0, late.output
-    assert "was already stale; nothing changed" in late.output
+    assert "is stale; there was nothing left to release" in late.output
 
 
 def test_bundle_create_preserves_spaces_and_rejects_explicit_empty_coordinator(

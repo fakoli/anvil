@@ -408,9 +408,9 @@ def test_fix_heading_counts_only_what_was_applied(capsys: pytest.CaptureFixture[
             result=result, error=error,
         )
 
-    _print_fix_actions([action("applied"), action("failed", "refused")])
+    _print_fix_actions([action("applied"), action("failed", "refused"), action("skipped")])
     out = capsys.readouterr().out
-    assert "Applied 1 of 2 fix(es):" in out
+    assert "Applied 1 of 3 fix(es):" in out
     assert "[FAIL] stale_claim C1: anvil release C1 — refused" in out
 
 

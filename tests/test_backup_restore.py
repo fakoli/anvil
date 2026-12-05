@@ -499,25 +499,44 @@ def test_restore_refusing_a_linked_state_file_ends_in_one_error_line(tmp_path, m
     assert _recursive_file_manifest(state) == before
 
 
-def test_restore_that_cannot_read_a_state_file_ends_in_one_error_line(tmp_path, monkeypatch):
-    """A file the path check cannot stat is reported in one line, exit 1,
-    with nothing downloaded. It used to end in a traceback."""
+@pytest.mark.parametrize("failing_check", [1, 2, 3, 4])
+def test_restore_that_cannot_read_a_state_file_ends_in_one_error_line(
+    tmp_path, monkeypatch, failing_check,
+):
+    """A file the path check cannot stat is reported in one line that names
+    it, exit 1. It used to end in a traceback. The check runs once before the
+    download and three more times on the way to publication."""
     import anvil.cli.local_event_repair as repair
+    from tests.test_cli import _recursive_file_manifest
 
     state, _, store = _restore_fixture(tmp_path, monkeypatch)
+    store.push(str(state / "events.jsonl"), "events.jsonl")
+    before = _recursive_file_manifest(state)
+    real = repair._regular
+    checks = 0
 
-    def denied(path, **_):
-        raise PermissionError(13, "Permission denied", str(path))
+    def denied(path, **kwargs):
+        nonlocal checks
+        if path.name == "events.jsonl":
+            checks += 1
+            if checks == failing_check:
+                # No file name in the error: the line has to supply it.
+                raise PermissionError(13, "Permission denied")
+        return real(path, **kwargs)
 
     monkeypatch.setattr(repair, "_regular", denied)
-    monkeypatch.setattr(store, "pull", lambda *_: pytest.fail("download entered unreadable State"))
+    if failing_check == 1:
+        monkeypatch.setattr(
+            store, "pull", lambda *_: pytest.fail("download entered unreadable State"),
+        )
     restored = runner.invoke(app, ["restore", "--yes", "--cwd", str(tmp_path)])
     assert restored.exit_code == 1, restored.output
     assert isinstance(restored.exception, SystemExit), repr(restored.exception)
+    assert checks == failing_check
     flat = restored.output.replace("\n", "")
-    assert "Error: restore cannot check" in flat
-    assert str(state / "state.db") in flat
-    assert "Permission denied" in flat
+    expected = f"Error: restore cannot check {state / 'events.jsonl'}: [Errno 13] Permission denied"
+    assert expected in flat
+    assert _recursive_file_manifest(state)["events.jsonl"] == before["events.jsonl"]
 
 
 @pytest.mark.parametrize("command", [["backup"], ["restore", "--yes"]])

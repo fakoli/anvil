@@ -442,10 +442,11 @@ def release_bundle(
         )
         return
     if before is not None and before.status.value != "active":
-        # The state layer treats a second release as a no-op.
+        # Released before, or expired (this command reaps expired claims
+        # first). The state layer treats releasing it again as a no-op.
         typer.echo(
-            f"Bundle claim '{claim.id}' was already {claim.status.value}; "
-            f"nothing changed ({bundle.status.value})."
+            f"Bundle claim '{claim.id}' is {claim.status.value}; "
+            f"there was nothing left to release ({bundle.status.value})."
         )
         return
     typer.echo(f"Released bundle claim '{claim.id}' ({bundle.status.value}).")
