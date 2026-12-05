@@ -151,13 +151,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   disappears between being looked up and being deleted, which happens when
   another process closes its connection at that moment. The files are now
   removed without looking first.
-- `anvil sync`, `anvil drift` and `anvil doctor` no longer report the
-  project's own checkout as an `orphan_worktree`. After a `--shared-tree`
-  claim was released, the main working tree was still on the task's
-  `agent/…` branch and was listed as a leftover with the suggestion
-  `git worktree remove --force <checkout>`. Git refuses that command for a
-  main working tree, so `anvil sync --fix` reported a failed fix on every
-  run. Only linked worktrees are checked now.
+- `anvil sync`, `anvil drift` and `anvil doctor` no longer report a checkout
+  you work in as an `orphan_worktree`. After a `--shared-tree` claim was
+  released, the checkout it was made in was still on the task's `agent/…`
+  branch and was listed as a leftover with the suggestion
+  `git worktree remove --force <checkout>`. For the main working tree git
+  refuses that command, so `anvil sync --fix` reported a failed fix on every
+  run. For a linked worktree of your own git obeys it: `anvil sync --fix`
+  removed the checkout, uncommitted files included. The main working tree, and
+  any checkout in which the project's state records a `--shared-tree` claim,
+  are now never reported; worktrees anvil created for a claim are checked as
+  before. An
+  `agent/…` branch whose task is gone is likewise no longer reported as an
+  `orphan_branch` while one of those checkouts is on it, since git cannot
+  delete a branch that is checked out.
 - Deleting an enrolled standalone clone no longer blocks unrelated claims. The
   root registry now loads a historical record whose checkout and Git common
   directory are both gone; existing checkouts and unfinished reservations keep
