@@ -2156,10 +2156,13 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   two per sibling: none when the checked branch changed no surface, and a
   second one, comparing the two tips, only when both changed the same
   surface. This is a heuristic: a shared surface is a prompt to look by
-  hand, not proof that anything is broken. It compares files, not commits,
-  so a stacked branch that holds an older copy of a file its sibling has
-  since changed again is still listed. The surface list is fixed, not
-  configurable. Like the conflict list, it never changes the exit code.
+  hand, not proof that anything is broken. It compares the files on the two
+  branch tips, not their commits, so a file both branches inherited from
+  history the base lacks is left out only when it is identical on both
+  tips. A branch stacked on a sibling that changes such a file again, and
+  two branches cut from a local default branch at different unpushed
+  commits that both changed it, are still listed. The surface list is
+  fixed, not configurable. Like the conflict list, it never changes the exit code.
 - `anvil progress <task> <phase>` — Record a structured progress phase
   (`build`, `tests`, …) as a `progress.noted` audit event; task status
   never changes and no claim is required (`--detail`, `--actor`, `--json`).

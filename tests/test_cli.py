@@ -12725,14 +12725,18 @@ class TestMergeCheckSharedSurfaces:
         self, tmp_path: Path
     ) -> None:
         """A branch cut from a sibling's tip lists the sibling's files as its
-        own changes since the base. They are the same files on both tips."""
+        own changes since the base. They are the same files on both tips, so
+        a migration only the stacked branch adds has nothing to collide with:
+        a surface needs a file from each side."""
         _setup_merge_check_project(tmp_path)
         own = _claim_with_commit(
             tmp_path,
             "T001",
             {"migrations/0002_a.sql": "a\n", "package.json": _manifest()},
         )
-        _claim_with_commit(tmp_path, "T002", {"src/two.py": "x\n"})
+        _claim_with_commit(
+            tmp_path, "T002", {"src/two.py": "x\n", "migrations/0003_b.sql": "b\n"}
+        )
         _git_out(tmp_path, "rebase", own["branch"])
 
         for task_id in ("T001", "T002"):
