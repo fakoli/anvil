@@ -119,10 +119,13 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 ### Fixed
 
 - `anvil plan` (and the MCP `plan_tasks` tool) offered `--prune-force` for an
-  orphan task that another task still in state had been closed as a duplicate
-  of; that delete is refused, forced or not. The refusal now says that such a
-  task cannot be deleted while the task closed as its duplicate is in state,
-  and to put it back in the PRD source. The refusal of the delete itself,
+  orphan task that another task had been closed as a duplicate of. That delete
+  is refused, forced or not, for as long as the task closed as the duplicate
+  is in state. The refusal now says that such a task cannot be deleted while
+  that other task is in state, and to put it back in the PRD source. It still
+  offers `--prune-force` when the closed duplicate is itself an orphan that
+  the forced run deletes before it reaches the task it points at. The refusal
+  of the delete itself,
   which is what an orphan still in `proposed`, `drafted` or `ready` status
   meets, now names the task and gives the same advice. With `--json` the
   refusal for orphans past `ready` now carries the claim id beside each task

@@ -179,13 +179,21 @@ def orphan_prune_advice(
     for task in backend.list_tasks():
         if task.closure is not None and task.closure.duplicate_of:
             closed_as_duplicate_of.setdefault(task.closure.duplicate_of, []).append(task.id)
-    orphans = classification.safe_task_orphans + classification.unsafe_task_orphans
-    kept = [task.id for task in orphans if task.id in protected]
-    referenced = [
-        task.id for task in orphans
-        if task.id in closed_as_duplicate_of and task.id not in protected
-    ]
-    if not kept and not referenced:
+    # A forced run deletes the orphans in this order (``build_prune_event_drafts``)
+    # and checks each delete after the one before it: a closed duplicate that
+    # goes first no longer holds the task it pointed at.
+    kept: list[str] = []
+    held: dict[str, list[str]] = {}
+    gone: set[str] = set()
+    for task in classification.safe_task_orphans + classification.unsafe_task_orphans:
+        holders = [t for t in closed_as_duplicate_of.get(task.id, []) if t not in gone]
+        if task.id in protected:
+            kept.append(task.id)
+        elif holders:
+            held[task.id] = holders
+        else:
+            gone.add(task.id)
+    if not kept and not held:
         return (
             "Put each task back in the PRD source, or re-run with "
             f"{force_option} to delete them despite the status."
@@ -196,13 +204,10 @@ def orphan_prune_advice(
             f"{', '.join(kept)} cannot be deleted, not even with {force_option}: "
             "claim, evidence or bundle history outlives the task."
         )
-    # Stated per task and only "while": a forced run that deletes the closed
-    # duplicate first goes on to delete the task it pointed at.
     parts.extend(
         f"{task_id} cannot be deleted, with or without {force_option}, while "
-        "a task closed as its duplicate "
-        f"({', '.join(closed_as_duplicate_of[task_id])}) is in state."
-        for task_id in referenced
+        f"a task closed as its duplicate ({', '.join(holders)}) is in state."
+        for task_id, holders in held.items()
     )
     parts.append("Put each one back in the PRD source, then re-parse and plan again.")
     if kept:
@@ -210,10 +215,7 @@ def orphan_prune_advice(
             "Releasing a claim or completing the work stops or finishes the "
             "work; it does not make the task deletable."
         )
-    if any(
-        task.id not in protected and task.id not in closed_as_duplicate_of
-        for task in classification.unsafe_task_orphans
-    ):
+    if any(task.id in gone for task in classification.unsafe_task_orphans):
         parts.append(f"After that, {force_option} deletes the other orphan(s).")
     return " ".join(parts)
 

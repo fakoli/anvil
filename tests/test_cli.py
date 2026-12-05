@@ -9562,7 +9562,61 @@ class TestPlanOrphanPrune:
         assert planned.exit_code == 0, planned.output
         assert self._list_task_ids(tmp_path) == {"T001", "T002"}
 
-    @pytest.mark.parametrize("record", ["claim", "evidence", "bundle", "duplicate"])
+    @pytest.mark.parametrize("target_first", [False, True])
+    def test_closed_duplicate_and_its_target_both_removed_get_advice_that_holds(
+        self, tmp_path: Path, target_first: bool
+    ) -> None:
+        """Each delete is checked after the one before it, so a closed duplicate
+        that is deleted first no longer holds its target. The advice has to say
+        what the forced run then does, in either order."""
+        third = (
+            "\n### T003: Third\n\n**Feature:** F001\n**Priority:** medium\n"
+            "**Likely files:** src/c.py\n\nA third task.\n"
+        )
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _TWO_TASK_PRD + third)
+        for cmd in (
+            ["prd", "parse"],
+            ["prd", "review"],
+            ["prd", "review", "--approve"],
+            ["plan"],
+            ["review", "tasks"],
+        ):
+            assert _invoke_cmd(tmp_path, cmd).exit_code == 0, cmd
+        # Both end up `closed`; the earlier id is deleted first.
+        duplicate, target = ("T003", "T002") if target_first else ("T002", "T003")
+        for args in (
+            [duplicate, "close", "--resolution", "duplicate", "--duplicate-of", target],
+            [target, "close", "--resolution", "cancelled"],
+        ):
+            closed = _invoke_cmd(
+                tmp_path, ["task-action", *args, "--reason", "no", "--actor", "human"]
+            )
+            assert closed.exit_code == 0, closed.output
+
+        _write_prd(tmp_path, _TWO_TASK_PRD_WITHOUT_T002)
+        assert _invoke_cmd(tmp_path, ["prd", "parse"]).exit_code == 0
+        refused = _invoke_cmd(tmp_path, ["plan"])
+        assert refused.exit_code == 1, refused.output
+        forced = _invoke_cmd(tmp_path, ["plan", "--prune-force"])
+
+        if target_first:
+            assert (
+                f"{target} cannot be deleted, with or without --prune-force, while "
+                f"a task closed as its duplicate ({duplicate}) is in state."
+            ) in refused.stderr
+            assert "After that, --prune-force deletes the other orphan(s)." in refused.stderr
+            assert forced.exit_code == 1, forced.output
+            assert self._list_task_ids(tmp_path) == {"T001", "T002", "T003"}
+        else:
+            assert "re-run with --prune-force to delete them" in refused.stderr
+            assert "cannot be deleted" not in refused.stderr
+            assert forced.exit_code == 0, forced.output
+            assert self._list_task_ids(tmp_path) == {"T001"}
+
+    @pytest.mark.parametrize(
+        "record", ["claim", "evidence", "bundle", "duplicate", "claim+duplicate"]
+    )
     @pytest.mark.parametrize("other_orphan", [False, True])
     def test_advice_counts_each_record_that_keeps_a_task(
         self, record: str, other_orphan: bool
@@ -9577,14 +9631,14 @@ class TestPlanOrphanPrune:
         )
 
         backend = Row(
-            list_claims=lambda: [Row(task_id="T2")] if record == "claim" else [],
+            list_claims=lambda: [Row(task_id="T2")] if "claim" in record else [],
             list_evidence=lambda: [Row(task_id="T2")] if record == "evidence" else [],
             list_bundles=lambda: [Row(task_ids=["T2"])] if record == "bundle" else [],
             list_tasks=lambda: [
                 Row(id="T1", closure=None),
                 Row(
                     id="T9",
-                    closure=Row(duplicate_of="T2" if record == "duplicate" else None),
+                    closure=Row(duplicate_of="T2" if "duplicate" in record else None),
                 ),
             ],
         )
@@ -9603,6 +9657,7 @@ class TestPlanOrphanPrune:
             assert "Releasing a claim" not in advice
         else:
             assert "T2 cannot be deleted, not even with --prune-force" in advice
+            assert "with or without" not in advice  # named once, by its own record
         assert "T3 cannot" not in advice and "re-run with" not in advice
         assert "Put each one back in the PRD source" in advice
         after = "After that, --prune-force deletes the other orphan(s)."
