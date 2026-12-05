@@ -526,7 +526,7 @@ def status(
         "--cwd",
         help=(
             "Project directory to inspect. "
-            "Defaults to the current working directory."
+            "Defaults to ANVIL_ROOT when set, else the current working directory."
         ),
     ),
 ) -> None:

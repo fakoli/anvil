@@ -497,7 +497,11 @@ def merge_check(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Without it, state resolves from ANVIL_ROOT when set, "
+            "else the current working directory, and the git checks run in the "
+            "current working directory either way."
+        ),
         hidden=True,
     ),
 ) -> None:

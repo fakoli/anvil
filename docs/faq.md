@@ -23,7 +23,8 @@ bidirectional sync engine — never the source of truth. The CLI works
 offline. Two commands reach out when they can: `apply` fetches `origin` for
 its merge-freshness check (set `merge_check: off` to skip; it falls back to
 the local base offline), and `plan` calls the LLM planner only when the PRD
-has no `## Tasks` section (`--no-llm` disables it).
+has at least one feature and no tasks, for example a `## Tasks` section that
+is missing or empty (`--no-llm` disables it).
 
 If you do want GitHub Issues as an external projection (so non-developers can
 read and comment in a familiar surface), set `GITHUB_REPOSITORY` and either

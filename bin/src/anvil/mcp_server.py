@@ -1662,9 +1662,10 @@ def renew_claim(
     """Renew a task claim, or an explicit target_kind=bundle coordinator claim.
 
     A task-claim renewal with no observed progress since the last heartbeat
-    leaves the lease unchanged and returns renewed=false. Renewal is refused
-    (ToolError) once the task claim exceeds its maximum age; release and
-    re-claim to continue.
+    leaves the lease unchanged and returns renewed=false; a claim with no
+    expected files and no attestation context renews without that check.
+    Renewal is refused (ToolError) once the task claim exceeds its maximum
+    age; release and re-claim to continue.
     """
     actor = _exact_lifecycle_actor(actor)
     state_dir = _resolve_state_dir(cwd)

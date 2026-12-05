@@ -395,7 +395,7 @@ file per claim.
   "conflicts": [
     {
       "file": "src/auth/middleware.py",
-      "claim_id": "C001",
+      "claim_id": "CFF1F8489",
       "claimed_by": "agent-welder-1",
       "task_id": "T008"
     }
@@ -588,7 +588,7 @@ and the project-level override is read from the resolved `config.yaml`.
 
 ```json
 {
-  "id": "C001",
+  "id": "CFF1F8489",
   "task_id": "T012",
   "claimed_by": "agent-welder-1",
   "lease_expires_at": "2026-05-25T14:15:00+00:00",
@@ -657,7 +657,7 @@ released accidentally.
 ```json
 {
   "released": true,
-  "claim_id": "C001",
+  "claim_id": "CFF1F8489",
   "actor_identity": {"actor": "agent-x", "authenticated": false, "notice": "..."}
 }
 ```
@@ -1296,10 +1296,12 @@ feature/task graph, runs dependency + conflict-group inference, promotes
 A refusal or losing Git lineage cannot leave a partial or mismatched graph. Mirrors
 `anvil plan`.
 
-`use_llm` defaults to `true`: when the PRD has features but no `## Tasks` section, the
+`use_llm` defaults to `true`: when the PRD has features but no tasks, the
 deterministic parser yields zero tasks, so `plan_tasks` calls the LLM task-generation
-backstop, appends the generated `## Tasks` section to `prd.md`, and re-parses before any
-events are emitted. The provider defaults to the Claude subscription via the Agent SDK; pin
+backstop. When the PRD has no `## Tasks` heading it appends the generated `## Tasks`
+section to `prd.md` and re-parses before any events are emitted; with a heading already
+there (empty, or holding only a comment) nothing is written and the call returns
+`task_count=0` with `llm_generated=true`. The provider defaults to the Claude subscription via the Agent SDK; pin
 `codex`, or an API provider (`anthropic`/`bedrock`/`custom`/`openai`) together with
 `llm_allow_api: true`, in `.anvil/config.yaml`. `llm_fallback: true` (env auto-detect) also
 requires `llm_allow_api: true`, and `llm_provider: harness` makes the backstop refuse rather
@@ -1307,7 +1309,7 @@ than start a nested model (see [`llm.md`](llm.md)). Set `use_llm=false` to opt o
 the deterministic parse; if the PRD
 still has zero tasks in that case, `plan_tasks` returns `task_count=0` rather than raising
 (unlike the CLI's `--no-llm`, which fails loudly in the same scenario). When the PRD already
-has a `## Tasks` section, `use_llm` has no effect — the deterministic parse is always used.
+has at least one task, `use_llm` has no effect — the deterministic parse is always used.
 
 **Inputs**
 
@@ -1351,7 +1353,7 @@ default partition.
 `warnings` mirrors the bounded parse errors surfaced as warnings during plan
 (matching the CLI); the adjacent count fields disclose omitted diagnostics.
 `llm_generated` is `true` when this call drafted a `## Tasks` section via the LLM backstop
-and appended it to `prd.md`; `llm_provider` names the resolved provider in that case, else
+(the draft is appended to `prd.md` only when the PRD had no `## Tasks` heading); `llm_provider` names the resolved provider in that case, else
 `null`. `pruned_task_ids` / `pruned_feature_ids` list any IDs deleted by the orphan-prune
 step (empty when nothing was pruned).
 

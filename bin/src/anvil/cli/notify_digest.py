@@ -23,7 +23,10 @@ def notify_digest(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory to inspect. Defaults to the current working directory.",
+        help=(
+            "Project directory to inspect. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
     ),
 ) -> None:
     """One-line summary of tasks needing review + blockers; silent when there is

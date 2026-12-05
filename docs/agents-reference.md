@@ -104,7 +104,7 @@ Edit and Write are scoped strictly to producing sync-report files under `.anvil/
 **When to dispatch:**
 - Trigger phrases: "reconcile state", "sync drift", "check for orphans", "audit anvil".
 - After a rebase, force-push, or manual filesystem cleanup that may have broken state-engine assumptions.
-- When a claim is suspected stale (worktree gone, branch missing).
+- When a claim is suspected stale (lease expired), or its worktree or branch is gone.
 - When a task is marked synced (`external_id` present) but the `sync_mappings` row may never have landed.
 - Alongside `anvil sync` (no `--fix`), to interpret its discrepancy report. `anvil sync` runs the deterministic `ReconciliationEngine`; no command or skill dispatches this agent automatically.
 
@@ -113,7 +113,7 @@ Edit and Write are scoped strictly to producing sync-report files under `.anvil/
 **The four reconciliation checks:**
 1. **Orphan branches** — git branch whose embedded task ID is not present in `anvil list --json`.
 2. **Orphan packets** — packet file `packets/<TASK_ID>.md` (a qualified id is stored with `:` replaced by `-`) with no matching task in SQLite.
-3. **Stale claims** — claim row in SQLite with no matching worktree at the expected path. (The engine's own `stale_claim` check, reported by `anvil sync`, is an active claim whose lease has expired.)
+3. **Stale claims** — an active claim whose lease has expired (the engine's own `stale_claim` check, also reported by `anvil sync`), plus an active claim with no matching worktree at the recorded path.
 4. **Missing sync_mappings** — task with sync evidence (events log shows `sync.push.completed`) but no row in `sync_mappings`.
 
 **Output shape:** Markdown report with Summary counts, one section per check kind (each with a table of discrepancies + suggested fixes), and a Verdict of `CLEAN` or `DRIFT`.

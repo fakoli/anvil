@@ -127,6 +127,31 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   there to run them), it prints the rollback hint alone. When there is nothing
   to undo (for example `gemini`, `continue` and `goose`) it says "Nothing was
   written".
+- More help text, tool descriptions, agent prompts and documentation were
+  brought in step with what the commands do. Every `--cwd` help string that
+  named the current directory as the default, on a command that tries
+  `ANVIL_ROOT` first, now says so, and the CLI reference says the same (`--cwd`
+  options that have no help text are unchanged). The help also says where the
+  current directory is used whatever `ANVIL_ROOT` says: without `--cwd`,
+  `submit` reads claim artifacts there, `apply` runs its merge check and claim
+  gate there and `merge-check` runs its git checks there, and `run-workflow`
+  runs step proof commands there even with `--cwd`. A relative `--file` on
+  `prd parse`, `prd assess`, `prd find-decisions` and `prd resolve-decision` is
+  documented as resolving against `--cwd` or the current directory, and the
+  `prd --file` help says a named PRD's source lives under `prds/`. The MCP
+  `renew_claim` description says a claim with no expected files and no
+  attestation context renews without a progress check. The `state-keeper` agent
+  no longer says `anvil sync` dispatches it or reads its report, and it now
+  treats a stale claim as one whose lease has expired, as the engine does; the
+  `planner` agent no longer says its output is parsed to drive `anvil plan`.
+  The documentation now says that the LLM planner needs at least one feature,
+  that `plan --no-llm` exits 1 when a PRD has features but no tasks, which
+  model each provider uses when none is set, that `codex` and `openai` refuse
+  a tier unless a model is named, and that rework after a PRD change re-runs
+  `anvil score`. Example claim ids in the CLI, MCP and evidence-buffer
+  references and in the `claim` and `execute` skills use the real format, and
+  the `state-ops` skill's sample `anvil status` output no longer pins a schema
+  number. No behaviour changed.
 
 ## [0.6.27] - 2026-11-16
 

@@ -3539,13 +3539,13 @@ class SqliteBackend:
 
         Includes active, released, stale, and force_released claims.
         The id-based ordering is deterministic because claim IDs follow
-        the same C-prefixed format (e.g. 'C001') assigned at claim creation
+        the same C-prefixed format (e.g. 'CFF1F8489') assigned at claim creation
         and never mutate.
         """
         conn = self._require_conn()
         rows = conn.execute(
-            # ORDER BY id ASC: lexical order matches numeric only while the
-            # zero-padded claim/event id suffix stays within its digit width.
+            # ORDER BY id ASC: claim ids are 'C' plus eight random hex digits,
+            # so this order is stable but is not creation order.
             "SELECT * FROM claims ORDER BY id ASC"
         ).fetchall()
         return [self._row_to_claim(row) for row in rows]

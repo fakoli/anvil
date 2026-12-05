@@ -988,7 +988,11 @@ def hook_dispatch(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the hook payload's cwd, then current dir.",
+        help=(
+            "Project directory. Defaults to the directory in the hook payload. With "
+            "neither, state resolves from ANVIL_ROOT when set, else the current "
+            "directory, and the dispatcher's own project checks use the current directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1023,7 +1027,10 @@ def hook_check_claim(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1093,7 +1100,10 @@ def hook_record_file_change(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1294,7 +1304,10 @@ def hook_capture_evidence(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1597,7 +1610,10 @@ def hook_stop_gate(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the Stop payload's cwd, then the current dir.",
+        help=(
+            "Project directory. Defaults to the Stop payload's cwd, then ANVIL_ROOT "
+            "when set, then the current directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1724,7 +1740,10 @@ def hook_heartbeat(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:

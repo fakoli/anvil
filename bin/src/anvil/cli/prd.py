@@ -308,8 +308,10 @@ def prd_parse(
         "--file",
         help=(
             "Path to the PRD markdown file. "
-            "Defaults to the managed PRD source (prd.md for the default PRD) "
-            "in the resolved state directory."
+            "Defaults to the managed PRD source in the resolved state directory: "
+            "prd.md for the default PRD, a file under prds/ for a named PRD. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
         ),
     ),
     prd: str | None = typer.Option(  # noqa: B008
@@ -325,7 +327,10 @@ def prd_parse(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -505,7 +510,10 @@ def prd_source_name(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -557,7 +565,11 @@ def prd_assess(
     file: Path | None = typer.Option(  # noqa: B008
         None,
         "--file",
-        help="Path to PRD markdown. Defaults to the selected PRD source.",
+        help=(
+            "Path to PRD markdown. Defaults to the selected PRD source. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
+        ),
     ),
     prd: str | None = typer.Option(  # noqa: B008
         None,
@@ -568,7 +580,10 @@ def prd_assess(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -682,7 +697,10 @@ def prd_review(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -849,7 +867,10 @@ def prd_list(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -909,8 +930,10 @@ def prd_find_decisions(
         "--file",
         help=(
             "Path to the PRD markdown file. "
-            "Defaults to the managed PRD source (prd.md for the default PRD) "
-            "in the resolved state directory."
+            "Defaults to the managed PRD source in the resolved state directory: "
+            "prd.md for the default PRD, a file under prds/ for a named PRD. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
         ),
     ),
     prd: str | None = PRD_OPTION,
@@ -918,7 +941,10 @@ def prd_find_decisions(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:
@@ -1126,8 +1152,10 @@ def prd_resolve_decision(
         "--file",
         help=(
             "Path to the PRD markdown file. "
-            "Defaults to the managed PRD source (prd.md for the default PRD) "
-            "in the resolved state directory."
+            "Defaults to the managed PRD source in the resolved state directory: "
+            "prd.md for the default PRD, a file under prds/ for a named PRD. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
         ),
     ),
     prd: str | None = PRD_OPTION,
@@ -1135,7 +1163,10 @@ def prd_resolve_decision(
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
         "--cwd",
-        help="Project directory. Defaults to the current working directory.",
+        help=(
+            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
+            "working directory."
+        ),
         hidden=True,
     ),
 ) -> None:

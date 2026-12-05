@@ -65,7 +65,7 @@ PRD:           approved
 Tasks:         2 total (2 ready, 0 claimed, 0 in_progress, 0 needs_review, 0 blocked, 0 done)
 Active claims: 0
 Sync:          off
-Schema:        26
+Schema:        <schema version>
 ```
 
 The `Path:` line tells you where state actually lives for this project (the HOME

@@ -49,8 +49,11 @@ workspace shared across worktrees rather than inside the checkout.
 
 Model selection: leave `llm_tier` / `llm_model` blank to use the subscription's
 default model on `agent-sdk`, `gpt-6-astra` on `codex`/`openai`, or
-the `sonnet` tier default on Anthropic/Bedrock. Set `llm_tier` (`opus`/`sonnet`/`haiku`) or an explicit `llm_model`
-to pin one.
+the `sonnet` tier default on Anthropic/Bedrock. To pin one, set `llm_tier`
+(`opus`/`sonnet`/`haiku`) or an explicit `llm_model` on `agent-sdk`, Anthropic,
+Bedrock or `custom`; on `codex`/`openai` set `llm_model`, because a tier does
+not select a model there. `custom` has no default: set one of the two or pass
+`--model`.
 
 **Prompt caching** is enabled on the direct-API and Bedrock paths: every
 Anthropic-family call sends the system block with
@@ -325,7 +328,7 @@ Use `llm_model` (explicit id) only when:
 - You're on a custom endpoint that requires a non-standard model name (OpenRouter routes, vLLM-served local models).
 - You want a model outside the Opus/Sonnet/Haiku trio.
 
-Precedence within a provider: the `--model` flag on `anvil plan` / `score` / `expand` > `llm_model` > `llm_tier` > the provider's default. For the API providers that default is `DEFAULT_TIER` (Sonnet); for `agent-sdk` it is the subscription's own default model (no tier is forced). See [`model-strategy.md`](model-strategy.md) for *why* Sonnet is the default tier.
+Precedence within a provider: the `--model` flag on `anvil plan` / `score` / `expand` > `llm_model` > `llm_tier` > the provider's default. For `anthropic` and `bedrock` that default is `DEFAULT_TIER` (Sonnet); for `agent-sdk` it is the subscription's own default model (no tier is forced); for `codex` and `openai` it is `gpt-6-astra`, and a set `llm_tier` is refused there unless `llm_model` or `--model` names a model; `custom` has no default and needs `--model`, `llm_model` or `llm_tier`; `harness` starts no model, so none of these settings apply. See [`model-strategy.md`](model-strategy.md) for *why* Sonnet is the default tier.
 
 ### Cost-tier defaults
 
@@ -565,8 +568,8 @@ responses fall back to `[]` with a stderr warning.
 can't be used: an API provider (`anthropic`, `bedrock`, `custom`, `openai`)
 without `llm_allow_api: true`; `llm_fallback: true` without `llm_allow_api: true`;
 `llm_provider: harness` (anvil will not start a nested model); `llm_tier` set
-without `llm_model` on `codex` / `openai` (Claude tiers do not select an Astra
-model); `llm_provider: bedrock` without the `anthropic[bedrock]` extra; or a
+with neither `llm_model` nor `--model` on `codex` / `openai` (Claude tiers do
+not select an Astra model); `llm_provider: bedrock` without the `anthropic[bedrock]` extra; or a
 `custom` endpoint missing its `base_url` / model. The message names the fix.
 If the `claude` CLI is absent at call time,
 the `agent-sdk` provider raises a clear `LLMProviderError` telling you to
