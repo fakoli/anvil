@@ -1120,6 +1120,23 @@ class TestResolveClaimPlan:
         finally:
             compensate_claim_plan(mutation, cwd=submodule)
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory name ending in a space")
+    def test_names_ending_in_a_space_keep_the_root_their_state_lives_under(
+        self, tmp_path: Path
+    ) -> None:
+        """The canonical root names the workspace the state lives in. For these
+        two layouts it has always been read with the space cut off; read
+        exactly, such a project would look for its state in another workspace."""
+        project = tmp_path / "repo"
+        project.mkdir()
+        _git(project, "init", "--separate-git-dir", str(tmp_path / "gd "), ".")
+        assert canonical_git_root(project) == (tmp_path / "gd").resolve()
+
+        spaced = tmp_path / "proj "
+        spaced.mkdir()
+        _git(spaced, "init", ".")
+        assert canonical_git_root(spaced) == (spaced / ".git").resolve()
+
     def test_separate_git_dir_uses_real_main_worktree_root(
         self, tmp_path: Path
     ) -> None:

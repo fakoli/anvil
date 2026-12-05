@@ -654,6 +654,34 @@ class TestOrphanWorktree:
         finally:
             b.close()
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory name ending in a space")
+    def test_checkout_recorded_under_the_cut_name_is_still_the_users_own(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A shared-tree claim made before paths were read as git prints them
+        recorded `own ` as `own`. Read exactly, that checkout matched no
+        record, and the fix removed it with its uncommitted files."""
+        from types import SimpleNamespace
+
+        repo = tmp_path / "repo"
+        git_repo_factory(repo)
+        own = self._add_worktree(repo, "agent/t099-bye", "own ")
+        (own / "wip.txt").write_text("wip\n", encoding="utf-8")
+        b = _make_backend(repo)
+        try:
+            recorded = SimpleNamespace(
+                git_metadata=SimpleNamespace(mode="shared", target_path=str(own).rstrip())
+            )
+            monkeypatch.setattr(b, "list_claims", lambda: [recorded])
+            engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
+            report = engine.scan()
+            assert [d for d in report.discrepancies
+                    if d.kind == DiscrepancyKind.orphan_worktree] == []
+            engine.fix(report, dry_run=False)
+            assert (own / "wip.txt").exists()
+        finally:
+            b.close()
+
 
 # ---------------------------------------------------------------------------
 # Check 4 — stale_claim

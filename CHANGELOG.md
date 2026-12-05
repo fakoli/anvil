@@ -125,8 +125,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   `anvil claim --shared-tree` checked the neighbour for uncommitted files and
   recorded the neighbour's path, and `anvil sync --fix` removed the neighbour
   in place of a leftover worktree, uncommitted files included. Both now use
-  the path as git prints it. A main checkout whose own name ends in a space
-  still cannot take a claim; the refusal is unchanged in kind.
+  the path as git prints it. A checkout that a claim made by an earlier
+  version recorded under the cut name still counts as the user's own and is
+  not removed. A main checkout whose own name ends in a space still cannot
+  take a claim. The refusal's code changes: `dirty_shared_tree` while it has
+  uncommitted files and `worktree_topology_invalid` once it is clean
+  (`caller_dirty_unavailable` before).
 - `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
   `"released": true` with `--json`, when the bundle's claim had already been
   released or had gone stale. It now says there was nothing left to release
