@@ -93,6 +93,25 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil release <claim>` on the claim of a bundle member no longer ends in a
+  traceback. It is refused with one line, exit 1 (`--json`: code
+  `claim_error`), that names the command that does release it:
+  `anvil bundle release <bundle>`. `--force` does not change this. The MCP
+  `release_task` tool reports the same message for a member task. For a
+  member claim whose bundle lease has already expired, `anvil release` says
+  instead that it ended with the bundle's coordinator claim and that there is
+  nothing to release.
+- `anvil restore` no longer ends in a traceback when a state file is a
+  symlink, has a second hard link, is not a regular file, or `config.yaml` is
+  missing. It prints one line that names the entry and exits 1, before
+  anything is downloaded. The database's `-wal`, `-shm` and `-journal` files
+  are named together.
+- `anvil merge-check` and the merge check in `anvil apply` no longer wait on
+  git's own username or password prompt. Their `git fetch origin` now fails
+  at once when an HTTP(S) remote needs credentials git cannot find, and the
+  check falls back to the local default branch as before, instead of holding
+  the command for the ten-second timeout. A prompt that ssh itself shows for
+  an SSH remote is not covered.
 - `anvil release <claim> --force` no longer takes a task away from the claim
   that holds it. After a lease expired and the task was claimed again,
   force-releasing the first, stale claim returned the task to `ready` under
@@ -107,6 +126,17 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   traceback. Event logs written before this change replay unchanged. A
   project already in that state is put right by the holder releasing and
   claiming the task again.
+- `anvil install <harness> --write` no longer replaces a config file it cannot
+  read as plain JSON. Editor settings files, such as Zed's `settings.json`,
+  often carry comments or trailing commas; install treated such a file as
+  empty, reported "merged", and wrote a file that held only the anvil server.
+  Every other setting was gone from the live file (the original was kept
+  beside it as `.anvil-bak`). Install now stops with exit 2 (`--json`: code
+  `bad_request`), in a dry run as well, writes nothing, and names the command
+  that prints the block to add by hand: `anvil mcp-config <client>`, with the
+  `--root` and `--uv-run` given to install. The same applies when the file's
+  top level, or its server table, is not a JSON object. An empty file, and a
+  server table that is absent or `null`, are still filled in.
 - `anvil init --force` no longer refuses with "unsafe recovery artifact" or
   "required recovery artifact is unavailable" when another anvil process
   closes its database connection at the same moment. SQLite removes its
@@ -190,6 +220,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   references and in the `claim` and `execute` skills use the real format, and
   the `state-ops` skill's sample `anvil status` output no longer pins a schema
   number. No behaviour changed.
+- `anvil plan` and the MCP `plan_tasks` tool no longer call the LLM planner for
+  a draft they cannot write. The draft is only ever appended as a new
+  `## Tasks` section, so a PRD that already had the heading with no task under
+  it (empty, or holding only a comment) paid for a model call, kept its file
+  unchanged and ended with zero tasks. Now the planner is not started in that
+  case: `plan` prints a note saying to author tasks under the heading or remove
+  it, `plan --no-llm` gives the same advice in its refusal, and `plan_tasks`
+  returns `llm_generated: false` rather than `true` beside `task_count: 0`.
+  Because the planner is not started, such a PRD also no longer fails where
+  starting it would have failed: with `llm_provider: harness`, with an API
+  provider that lacks `llm_allow_api: true`, with no `claude` CLI installed,
+  or on a response that cannot be parsed. `plan` ends with zero tasks and exit
+  0 there and `plan_tasks` returns instead of raising; `plan --json` reports
+  `llm_tier: null`, since no provider ran.
 
 ## [0.6.27] - 2026-11-16
 

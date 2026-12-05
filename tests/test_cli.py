@@ -4843,6 +4843,8 @@ class TestPlan:
 
         result = _invoke_cmd(tmp_path, ["plan"])
         assert result.exit_code == 0
+        # The empty-heading note is for a PRD with no tasks, not this one.
+        assert "Note:" not in result.output
 
         list_result = _invoke_cmd(tmp_path, ["list"])
         assert list_result.exit_code == 0
@@ -5239,6 +5241,53 @@ class TestPlanLlmBackstop:
             encoding="utf-8"
         )
         assert "## Tasks" not in prd_text
+
+    @pytest.mark.parametrize("body", ["", "<!-- none yet -->\n"], ids=["empty", "comment"])
+    def test_a_tasks_heading_with_no_tasks_is_left_alone_and_no_model_is_called(
+        self,
+        tmp_path: Path,
+        monkeypatch,  # type: ignore[no-untyped-def]
+        body: str,
+    ) -> None:
+        """The draft is only ever appended as a new `## Tasks` section. With
+        the heading already there it would be dropped, so the planner is not
+        started: the plan ends with zero tasks, the file is untouched and the
+        user is told what to do."""
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _PRD_WITHOUT_TASKS + "\n## Tasks\n\n" + body)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        from anvil.planning import llm_planner
+
+        def _explode(config=None, *, model_override=None) -> None:  # type: ignore[no-untyped-def]
+            raise AssertionError("the planner was started for a draft that cannot be written")
+
+        monkeypatch.setattr(llm_planner, "resolve_planner_provider", _explode)
+        prd_path = tmp_path / ".anvil" / "prd.md"
+        before = prd_path.read_text(encoding="utf-8")
+
+        result = _invoke_cmd(tmp_path, ["plan"])
+        assert result.exit_code == 0, result.output
+        assert "Planned 1 features, 0 tasks." in result.stdout
+        assert "heading with no tasks under it" in result.stderr
+        assert ".anvil/prd.md" in result.stderr
+
+        # `--json` keeps its one-line envelope: the note is text mode only.
+        as_json = _invoke_cmd(tmp_path, ["plan", "--json"])
+        assert as_json.exit_code == 0, as_json.output
+        assert as_json.stderr == ""
+        assert len(as_json.stdout.strip().splitlines()) == 1
+        data = json.loads(as_json.stdout)["data"]
+        assert (data["tasks"], data["llm_generated"], data["llm_tier"]) == (0, 0, None)
+
+        # Dropping `--no-llm` would not draft anything here, so the refusal
+        # does not suggest it on its own.
+        opted_out = _invoke_cmd(tmp_path, ["plan", "--no-llm"])
+        assert opted_out.exit_code == 1, opted_out.output
+        assert "remove the heading and pass without --no-llm" in " ".join(
+            opted_out.output.split()
+        )
+        assert "Note:" not in opted_out.output
+        assert prd_path.read_text(encoding="utf-8") == before
 
     def test_named_prd_no_llm_opt_out_uses_forward_slash_path(
         self,
