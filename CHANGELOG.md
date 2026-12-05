@@ -124,8 +124,10 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   answers `invalid_request` and says which field is wrong.
 - `anvil packet` with a `packets/` directory that cannot be written ended in
   a traceback. It ends in one `Error:` line that names the path.
-- The lists of commands that reap expired claims in `docs/mcp.md` and
-  `docs/architecture.md` now name `create_bundle` and `bundle create`.
+- The four lists that name the commands and tools reaping expired claims (two
+  in `docs/mcp.md`, two in `docs/architecture.md`) now name `create_bundle` or
+  `bundle create`, and the `create_bundle` section of `docs/mcp.md` says that
+  reaping runs first.
 - `anvil install <harness> --write` no longer rewrites a JSON config in which
   a key appears twice. The reader keeps the last value only, so the merge
   wrote the file back without the others (a second `mcpServers` table, for

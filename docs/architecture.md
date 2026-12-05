@@ -522,7 +522,7 @@ tag-disables them at startup).
   `apply_review_decision`, `edit_dependencies`, `find_decisions`,
   `describe_surface`, and `create_bundle`.
 - **Stale-sweep entry points:** `get_next_task`, `claim_task`, `claim_bundle`,
-  `release_task`, `renew_claim`, `submit_progress`,
+  `create_bundle`, `release_task`, `renew_claim`, `submit_progress`,
   `submit_completion_evidence`, `update_task_status`, and
   `get_project_summary`.
 

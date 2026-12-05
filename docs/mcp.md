@@ -955,7 +955,8 @@ Creates a planned bundle. Required inputs are `bundle_id`, `prd_id`, ordered `ta
 `coordinator`, and `actor`. Optional policy inputs are `max_tasks` (12),
 `max_serial_stages` (6), `max_reviews` (3), `max_rereviews` (1), and
 `required_angles`. Returns `BundleDetailResponse`. Member tasks must exist in the named
-PRD and satisfy the bundle's dependency and throughput constraints.
+PRD and satisfy the bundle's dependency and throughput constraints. Stale-claim reaping
+runs first.
 
 ### `list_bundles`
 
