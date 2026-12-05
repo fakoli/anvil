@@ -9,6 +9,7 @@ without repeating Git initialization and commit setup.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -628,6 +629,56 @@ class TestOrphanWorktree:
             assert applied and all(a.result == "applied" for a in applied), \
                 f"got: {[(a.result, a.error) for a in actions]}"
             assert not wt.exists()
+        finally:
+            b.close()
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory name ending in a space")
+    def test_fix_removes_the_leftover_and_not_a_worktree_of_the_shorter_name(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory
+    ) -> None:
+        """The path is used as git prints it. Cut at the space, it names the
+        worktree beside it, and the fix removes that one."""
+        repo = tmp_path / "repo"
+        git_repo_factory(repo)
+        sibling = self._add_worktree(repo, "side", "own")
+        (sibling / "wip.txt").write_text("wip\n", encoding="utf-8")
+        leftover = self._add_worktree(repo, "agent/t099-bye", "own ")
+        b = _make_backend(repo)
+        try:
+            engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
+            actions = engine.fix(engine.scan(), dry_run=False)
+            assert [a.result for a in actions
+                    if a.kind == DiscrepancyKind.orphan_worktree] == ["applied"]
+            assert not leftover.exists()
+            assert (sibling / "wip.txt").exists()
+        finally:
+            b.close()
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a directory name ending in a space")
+    def test_checkout_recorded_under_the_cut_name_is_still_the_users_own(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A shared-tree claim made before paths were read as git prints them
+        recorded `own ` as `own`. Read exactly, that checkout matched no
+        record, and the fix removed it with its uncommitted files."""
+        from types import SimpleNamespace
+
+        repo = tmp_path / "repo"
+        git_repo_factory(repo)
+        own = self._add_worktree(repo, "agent/t099-bye", "own ")
+        (own / "wip.txt").write_text("wip\n", encoding="utf-8")
+        b = _make_backend(repo)
+        try:
+            recorded = SimpleNamespace(
+                git_metadata=SimpleNamespace(mode="shared", target_path=str(own).rstrip())
+            )
+            monkeypatch.setattr(b, "list_claims", lambda: [recorded])
+            engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
+            report = engine.scan()
+            assert [d for d in report.discrepancies
+                    if d.kind == DiscrepancyKind.orphan_worktree] == []
+            engine.fix(report, dry_run=False)
+            assert (own / "wip.txt").exists()
         finally:
             b.close()
 

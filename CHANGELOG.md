@@ -128,6 +128,21 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   without its flag, and a link to a documentation page. It now prints one
   line, which names the flag when the error belongs to one, for example
   `--reason is required`.
+- A checkout whose directory name ends in a space is read under its real
+  path. Claim planning and the orphan-worktree scan cut white space off the
+  paths git prints, so such a checkout was taken for the directory of the
+  shorter name. With a worktree of that shorter name beside it,
+  `anvil claim --shared-tree` checked the neighbour for uncommitted files and
+  recorded the neighbour's path, and `anvil sync --fix` removed the neighbour
+  in place of a leftover worktree, uncommitted files included. Both now use
+  the path as git prints it. A checkout that a claim made by an earlier
+  version recorded under the cut name still counts as the user's own and is
+  not removed. A main checkout whose own name ends in a space still cannot
+  take a claim. The refusal's code changes from `caller_dirty_unavailable`:
+  to `dirty_shared_tree` while the checkout has uncommitted files and the
+  claim is not asked for with `--worktree`, and to
+  `worktree_topology_invalid` in the other cases run (a clean checkout, or
+  `--worktree`).
 - `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
   `"released": true` with `--json`, when the bundle's claim had already been
   released or had gone stale. It now says there was nothing left to release

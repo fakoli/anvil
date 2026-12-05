@@ -585,7 +585,15 @@ class ReconciliationEngine:
             meta = claim.git_metadata
             if meta is not None and meta.mode == "shared":
                 own.add(meta.target_path)
-        return worktrees, {_path_key(path) for path in own}
+        keys = {_path_key(path) for path in own}
+        # Claims made before paths were read as git prints them recorded a
+        # checkout whose name ends in white space under the cut name. It is
+        # the user's own all the same.
+        keys |= {
+            _path_key(wt["path"]) for wt in worktrees
+            if _path_key(wt["path"].rstrip()) in keys
+        }
+        return worktrees, keys
 
     def _scan_orphan_worktrees(
         self, checkouts: tuple[list[dict[str, str]], set[str]] | None = None,
@@ -1096,8 +1104,7 @@ def _git_list_worktrees(cwd: Path) -> list[dict[str, str]]:
         return []
     out: list[dict[str, str]] = []
     current: dict[str, str] = {}
-    for line in r.stdout.splitlines():
-        line = line.rstrip()
+    for line in r.stdout.splitlines():  # as printed: a path may end in a space
         if not line:
             if current:
                 out.append(current)
