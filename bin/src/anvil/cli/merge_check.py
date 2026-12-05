@@ -17,10 +17,12 @@ offline is not a failure; strict gating lives in the T007 apply knob),
 1 when the branch is verifiably stale, textually conflicted, or any
 merged-tree check exits non-zero.
 
-Sibling probe: the same textual probe also runs against every other active
-claim's branch, so two branches that are each clean against the base but
-conflict with each other are seen while both are still in flight. It is
-advisory — reported, never part of the exit contract above.
+Sibling probe: the same textual probe also runs against the branch recorded
+on every other active claim (once per distinct branch), so two branches that
+are each clean against the base but conflict with each other are seen while
+both are still in flight. It is advisory — reported, never part of the exit
+contract above, and written so that no failure inside it can reach the
+primary check: what cannot be probed is listed as skipped, with a reason.
 """
 
 from __future__ import annotations
@@ -29,7 +31,8 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from time import monotonic
+from typing import Any
 
 import typer
 
@@ -40,13 +43,11 @@ from anvil.git_ops.branch import _GIT_TIMEOUT_SECONDS
 from anvil.git_ops.freshness import (
     FreshnessReport,
     check_freshness,
+    missing_ref_reason,
     probe_conflicts,
     resolve_base,
 )
 from anvil.naming import safe_path_component
-
-if TYPE_CHECKING:
-    from anvil.state.models import Claim
 
 _COMMAND = "merge-check"
 
@@ -54,10 +55,17 @@ _COMMAND = "merge-check"
 # probes. A hung command must not wedge the CLI forever.
 _CHECK_TIMEOUT_SECONDS = 600
 
-# Sibling claims considered per run; the report says when this cut the list.
-# Each probe is timeout-bounded, so the worst case is every probe timing out
-# in turn. Add an overall deadline if that is ever seen in practice.
+# Distinct sibling branches probed per run; the report says when this cut
+# the list.
 _MAX_SIBLINGS = 20
+
+# Wall-clock budget for the whole sibling pass. Branches still unprobed when
+# it runs out are reported as skipped, so the primary result always comes
+# back to a caller that runs this command under its own timeout.
+_SIBLING_BUDGET_SECONDS = 60
+
+# Conflicting paths printed per sibling branch in text mode. JSON has them all.
+_MAX_FILES_SHOWN = 10
 
 
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str] | None:
@@ -67,6 +75,7 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str] | None:
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            errors="replace",  # git prints raw bytes; never a decode error
             timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -116,76 +125,131 @@ def _branch_for_task(
     return None
 
 
-def _sibling_claims(
+def _sibling_branches(
     backend,  # noqa: ANN001
     task_id: str,
     branch: str,
-    project_root: Path,
-) -> tuple[list[tuple[Claim, str | None]], bool]:
-    """Other active claims with their branches, plus whether the cap cut any.
+) -> tuple[dict[str, list[dict[str, str]]], list[dict[str, object]]]:
+    """Other active claims, grouped by the branch recorded on each claim.
 
-    Sorted by task id so the probed set is deterministic. Claims already
-    recorded on *branch* (bundle members share one) are not siblings.
+    Returns ``(branches, skipped)``. *branches* maps a branch to its claims,
+    ordered by the smallest task id on each branch; *skipped* holds what is
+    already known to be unprobeable. Only the claim's own recorded branch
+    counts: a ref scan could hand an earlier, released claim's branch to the
+    current holder. Claims recorded on *branch* itself (bundle members share
+    one) are not siblings.
+
+    Never raises. The sibling pass is an advisory extra, so nothing in it may
+    take down the primary check.
     """
-    others = sorted(
-        (
-            c
-            for c in backend.list_active_claims()
-            if c.task_id != task_id and c.branch != branch
-        ),
-        key=lambda c: (c.task_id, c.id),
-    )
-    return (
-        [
-            (c, c.branch or _branch_for_task(backend, c.task_id, project_root))
-            for c in others[:_MAX_SIBLINGS]
-        ],
-        len(others) > _MAX_SIBLINGS,
-    )
+    branches: dict[str, list[dict[str, str]]] = {}
+    unbranched: list[dict[str, str]] = []
+    try:
+        claims = sorted(
+            backend.list_active_claims(), key=lambda c: (c.task_id, c.id)
+        )
+        for claim in claims:
+            if claim.task_id == task_id or claim.branch == branch:
+                continue
+            holder = {
+                "task_id": claim.task_id,
+                "claim_id": claim.id,
+                "claimed_by": claim.claimed_by,
+            }
+            if claim.branch:
+                branches.setdefault(claim.branch, []).append(holder)
+            else:
+                unbranched.append(holder)
+    except Exception as exc:  # noqa: BLE001 — advisory, see the docstring
+        reason = f"active claims could not be listed ({type(exc).__name__}: {exc})"
+        return {}, [{"branch": None, "tasks": [], "reason": reason}]
+    if not unbranched:
+        return branches, []
+    return branches, [
+        {
+            "branch": None,
+            "tasks": unbranched,
+            "reason": "no branch recorded on the claim",
+        }
+    ]
 
 
 def _probe_siblings(
     branch: str,
-    siblings: list[tuple[Claim, str | None]],
-    truncated: bool,
+    branches: dict[str, list[dict[str, str]]],
+    known_skipped: list[dict[str, object]],
     project_root: Path,
 ) -> dict[str, Any]:
     """Advisory report of *branch* against each sibling claim branch.
 
-    Object-db only, like the base probe. A sibling may be released, rejected
-    or rebased before it merges, so nothing here feeds the exit code.
+    Each distinct branch is probed once, however many claims share it, and
+    the cap and the time budget count branches. Object-db only, like the base
+    probe. A sibling may be released, rejected or rebased before it merges,
+    so nothing here feeds the exit code — and, as in ``_sibling_branches``,
+    no failure in here may reach the caller.
     """
-    probed = 0
     conflicts: list[dict[str, object]] = []
-    skipped: list[dict[str, object]] = []
-    for claim, sibling_branch in siblings:
-        entry: dict[str, object] = {
-            "task_id": claim.task_id,
-            "claim_id": claim.id,
-            "branch": sibling_branch,
-        }
-        if sibling_branch is None:
-            skipped.append({**entry, "reason": "no branch recorded for this claim"})
-            continue
-        # One verdict per sibling. A second, non-textual verdict goes here,
-        # beside the textual one.
-        has_conflicts, label, files = probe_conflicts(
-            branch, sibling_branch, cwd=project_root
-        )
-        if has_conflicts is None:
-            skipped.append({**entry, "reason": label.removeprefix("skipped: ")})
+    skipped = list(known_skipped)
+    probed = 0
+    deadline = monotonic() + _SIBLING_BUDGET_SECONDS
+    try:
+        # The checked branch is verified once per run, not once per sibling.
+        blocked = missing_ref_reason(branch, project_root) if branches else None
+    except Exception as exc:  # noqa: BLE001 — advisory, see the docstring
+        blocked = f"probe failed ({type(exc).__name__}: {exc})"
+    for other, tasks in list(branches.items())[:_MAX_SIBLINGS]:
+        has_conflicts: bool | None = None
+        files: list[str] = []
+        reason = blocked
+        if reason is None and monotonic() >= deadline:
+            reason = (
+                f"not probed: the {_SIBLING_BUDGET_SECONDS}s budget for sibling "
+                "probes ran out"
+            )
+        if reason is None:
+            try:
+                # One verdict per branch. A second, non-textual verdict goes
+                # here, beside the textual one.
+                has_conflicts, label, files = probe_conflicts(
+                    branch, other, cwd=project_root
+                )
+                if has_conflicts is None:
+                    reason = label.removeprefix("skipped: ")
+            except Exception as exc:  # noqa: BLE001 — advisory, see the docstring
+                reason = f"probe failed ({type(exc).__name__}: {exc})"
+        if reason is not None:
+            skipped.append({"branch": other, "tasks": tasks, "reason": reason})
             continue
         probed += 1
         if has_conflicts:
-            conflicts.append(
-                {**entry, "claimed_by": claim.claimed_by, "files": files}
-            )
+            conflicts.append({"branch": other, "tasks": tasks, "files": files})
     return {
         "probed": probed,
-        "truncated": truncated,
+        "truncated": len(branches) > _MAX_SIBLINGS,
         "conflicts": conflicts,
         "skipped": skipped,
     }
+
+
+def _inert(value: object) -> str:
+    """Text-mode rendering of data that can carry terminal controls.
+
+    Conflicting paths are raw and a skip reason can quote git's stderr, so
+    both go through the project's inert-text escaper before they are printed.
+    JSON output carries the values as they are.
+    """
+    from anvil.planning.diagnostics import sanitize_parse_error_text
+
+    return sanitize_parse_error_text(str(value), byte_limit=1024)
+
+
+def _sibling_label(item: dict[str, Any]) -> str:
+    """``<branch> (<task> held by <actor>, ...)`` for one text line."""
+    holders = ", ".join(
+        f"{_inert(task['task_id'])} held by {safe_actor_label(task['claimed_by'])}"
+        for task in item["tasks"]
+    )
+    return f"{_inert(item['branch'] or 'no branch')} ({holders or 'no claims'})"
 
 
 def _merged_tree_commit(
@@ -381,15 +445,13 @@ def merge_check(
             raise typer.Exit(code=1)
 
         verification_commands = list(task.verification.commands)
-        sibling_claims, truncated = _sibling_claims(
-            backend, task_id, branch, project_root
-        )
+        sibling_branches, sibling_skips = _sibling_branches(backend, task_id, branch)
     finally:
         backend.close()
 
     base = resolve_base(project_root)
     report = check_freshness(branch, cwd=project_root, base=base)
-    siblings = _probe_siblings(branch, sibling_claims, truncated, project_root)
+    siblings = _probe_siblings(branch, sibling_branches, sibling_skips, project_root)
 
     checks: list[dict[str, object]] = []
     checks_error: str | None = None
@@ -490,19 +552,18 @@ def merge_check(
     if siblings["conflicts"] or siblings["skipped"] or siblings["truncated"]:
         typer.echo("  Sibling claim branches (advisory, never changes the result):")
         for item in siblings["conflicts"]:
-            typer.echo(
-                f"    CONFLICT  {item['task_id']} ({item['branch']}, held by "
-                f"{safe_actor_label(item['claimed_by'])}): "
-                f"{', '.join(item['files'])}"
-            )
+            shown = [_inert(path) for path in item["files"][:_MAX_FILES_SHOWN]]
+            more = len(item["files"]) - len(shown)
+            if more:
+                shown.append(f"+{more} more")
+            typer.echo(f"    CONFLICT  {_sibling_label(item)}: {', '.join(shown)}")
         for item in siblings["skipped"]:
             typer.echo(
-                f"    skipped   {item['task_id']} ({item['branch'] or 'no branch'}): "
-                f"{item['reason']}"
+                f"    skipped   {_sibling_label(item)}: {_inert(item['reason'])}"
             )
         if siblings["truncated"]:
             typer.echo(
-                f"    truncated: only the first {_MAX_SIBLINGS} sibling claims "
+                f"    truncated: only the first {_MAX_SIBLINGS} sibling branches "
                 "(by task id) were considered"
             )
 

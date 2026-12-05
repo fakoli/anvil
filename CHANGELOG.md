@@ -14,13 +14,15 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   directory named by `ANVIL_ANTIGRAVITY_PLUGIN`; `--rollback` runs
   `agy plugin uninstall anvil`. Without `--write` it prints the command only.
 - `anvil-state` is installed as a second name for the `anvil` command.
-- `anvil merge-check <task>` now also probes the task's branch against every
-  other active claim's branch. Two branches that are each clean against the
-  base but conflict with each other are reported while both are still in
-  flight, with the sibling's task, branch, holder and conflicting files
+- `anvil merge-check <task>` now also probes the task's branch against the
+  branch recorded on every other active claim, once per distinct branch. Two
+  branches that are each clean against the base but conflict with each other
+  are reported while both are still in flight, with the sibling branch, its
+  tasks and holders, and the conflicting files as raw, unquoted paths
   (`--json`: `data.siblings`). The list is advisory: it never changes the
-  exit code and `anvil apply` does not read it. A probe that cannot run is
-  listed as skipped with a reason, and at most 20 siblings are considered.
+  exit code, `anvil apply` does not read it, and nothing that goes wrong
+  inside it can fail the check. A probe that cannot run is listed as skipped
+  with a reason. At most 20 branches are probed, within a 60-second budget.
 
 ### Changed
 
@@ -80,6 +82,11 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   error text, the notes `anvil install` prints for Gemini and OpenClaw, the
   comments in a new `config.yaml`, and one field description. No behaviour
   changed.
+- `anvil merge-check` no longer ends in a traceback when a conflict involves a
+  path whose bytes cannot be decoded. Git output is now decoded as UTF-8 with
+  replacement, whatever the locale's encoding, so a non-ASCII path or branch
+  name also reads correctly where the locale is not UTF-8. The `anvil apply`
+  merge gate, which skipped itself on that error, now reads the conflict.
 
 ## [0.6.27] - 2026-11-16
 

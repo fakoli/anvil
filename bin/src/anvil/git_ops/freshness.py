@@ -33,6 +33,7 @@ __all__ = [
     "BaseRef",
     "FreshnessReport",
     "check_freshness",
+    "missing_ref_reason",
     "probe_conflicts",
     "resolve_base",
 ]
@@ -72,13 +73,19 @@ class FreshnessReport:
 def _run_git(
     args: list[str], cwd: Path
 ) -> subprocess.CompletedProcess[str] | None:
-    """Run a git command; None on timeout or missing binary (never raises)."""
+    """Run a git command; None on timeout or missing binary (never raises).
+
+    Git prints paths and ref names as raw bytes. They are decoded with
+    ``errors="replace"``: a name the locale cannot decode must not turn into
+    a UnicodeDecodeError in the middle of a probe.
+    """
     try:
         return subprocess.run(
             ["git", *args],
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (subprocess.TimeoutExpired, OSError):
@@ -177,7 +184,7 @@ def resolve_base(cwd: Path) -> BaseRef:
 
 
 def _conflict_probe(
-    base_ref: str, branch: str, cwd: Path
+    base_ref: str, branch: str, cwd: Path, *, require_paths: bool = False
 ) -> tuple[bool | None, str, list[str]]:
     """Textual-conflict probe via ``git merge-tree --write-tree``.
 
@@ -186,22 +193,38 @@ def _conflict_probe(
     touched. Exit 0 = clean merge, exit 1 = conflicts; anything else
     (including an "unknown option" error on git < 2.38) reports the probe as
     skipped, not failed.
+
+    merge-tree also exits 1 when an argument is not a commit. The base probe
+    reads every exit 1 as a conflict, as it always has. With *require_paths*
+    an exit 1 that names no conflicted path is reported as skipped instead.
     """
     result = _run_git(
-        ["merge-tree", "--write-tree", "--name-only", base_ref, branch], cwd
+        ["merge-tree", "--write-tree", "--name-only", "-z", base_ref, branch], cwd
     )
     if result is None:
         return None, "skipped: merge-tree timed out or git missing", []
     if result.returncode == 0:
         return False, "merge-tree", []
     if result.returncode == 1:
-        # stdout: tree oid, the conflicted paths, a blank line, then messages.
-        paths = result.stdout.split("\n\n", 1)[0].splitlines()[1:]
-        return True, "merge-tree", sorted(set(paths))
+        # -z stdout: tree oid, the conflicted paths (raw, NUL-terminated), an
+        # empty field, then the messages.
+        paths = sorted(set(result.stdout.split("\0\0", 1)[0].split("\0")[1:]))
+        if paths or not require_paths:
+            return True, "merge-tree", paths
     detail = result.stderr.strip().splitlines()[0] if result.stderr.strip() else (
-        f"exit {result.returncode}"
+        "merge-tree named no conflicted path"
+        if result.returncode == 1
+        else f"exit {result.returncode}"
     )
     return None, f"skipped: {detail}", []
+
+
+def missing_ref_reason(ref: str, cwd: Path) -> str | None:
+    """Why *ref* cannot be probed, or None when it resolves. Never raises."""
+    result = _run_git(["rev-parse", "--verify", "--quiet", ref], cwd)
+    if result is None:
+        return "git timed out or is missing"
+    return None if result.returncode == 0 else f"branch '{ref}' not found"
 
 
 def probe_conflicts(
@@ -210,14 +233,17 @@ def probe_conflicts(
     """Textual-conflict probe between two branches, neither being the base.
 
     The same merge-tree probe ``check_freshness`` runs, with *other* in the
-    base position. Returns ``(has_conflicts, probe_label, conflicting_paths)``.
-    A missing ref reads as skipped: merge-tree exits 1 for a nonexistent ref
-    too, which would otherwise be a false conflict. Never raises.
+    base position. Returns ``(has_conflicts, probe_label, conflicting_paths)``;
+    the paths are raw, not git-quoted. Only *other* is checked here: a caller
+    probing one branch against many checks *branch* once with
+    :func:`missing_ref_reason`. A conflict is reported only when merge-tree
+    names a conflicted path, so a ref that is missing, vanishes mid-probe or
+    is not a commit reads as skipped, never as a conflict. Never raises.
     """
-    for ref in (other, branch):
-        if not _ref_exists(ref, cwd):
-            return None, f"skipped: branch '{ref}' not found", []
-    return _conflict_probe(other, branch, cwd)
+    missing = missing_ref_reason(other, cwd)
+    if missing:
+        return None, f"skipped: {missing}", []
+    return _conflict_probe(other, branch, cwd, require_paths=True)
 
 
 def check_freshness(
