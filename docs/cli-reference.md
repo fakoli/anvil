@@ -1331,7 +1331,7 @@ coordinator claim and marks the bundle `replan_required`. Only members with acti
 authorizations return to `ready`; already-submitted members remain `needs_review`.
 Releasing after completion does not reset the review-state bundle or its submitted
 members, and the public surface cannot reacquire that coordinator claim. A repeat, or a
-release after the lease has expired, changes nothing: the command says there was nothing
+release after the lease has expired, releases nothing: the command says there was nothing
 left to release, and `--json` carries `"released": false` beside the bundle and the claim
 (`true` when this call released the claim). Release is not
 pause/resume; see the recovery guide below.

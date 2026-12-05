@@ -346,6 +346,33 @@ def test_bundle_release_of_a_claim_it_finds_expired_does_not_say_released(
     assert f"Bundle claim '{claim_id}' is stale; there was nothing left to release" in late.output
 
 
+def test_release_by_claim_id_names_the_status_the_claim_has_now(tmp_path, monkeypatch) -> None:
+    """Another command ends the claim between this one's lookup and its own
+    release. The line used to name the status from the lookup: `active`."""
+    from anvil.bundles.manager import BundleManager
+
+    _seed_cli_project(tmp_path)
+    for args in (
+        ["bundle", "create", "B001", "release:T001", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+    ):
+        done = _invoke(tmp_path, args)
+        assert done.exit_code == 0, done.output
+    claim_id = json.loads(done.output)["data"]["claim"]["id"]
+
+    release = BundleManager.release
+
+    def after_another_release(self, bundle_id, **kwargs):
+        assert release(self, bundle_id, **kwargs)  # the other command
+        return release(self, bundle_id, **kwargs)
+
+    monkeypatch.setattr(BundleManager, "release", after_another_release)
+    late = _invoke(tmp_path, ["release", claim_id, "--actor", "coordinator"])
+    assert late.exit_code == 0, late.output
+    assert f"Bundle claim '{claim_id}' is released; there was nothing left" in late.output
+
+
 def test_releasing_a_bundle_member_claim_names_the_coordinator_command(tmp_path) -> None:
     """`anvil release <member claim>` is refused with the command that does
     release it. It used to end in an uncaught EventRejected traceback."""

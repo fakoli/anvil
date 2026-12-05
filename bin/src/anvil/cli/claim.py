@@ -828,6 +828,8 @@ def release(
 
     With ``--json`` emits ``{"ok": true, "command": "release", "data":
     {"claim_id": "...", "released": true, "reason": "..." | null}}``.
+    For a bundle's coordinator claim, ``released`` is false when the claim
+    had been released before or had expired, so that nothing was released.
     A ClaimError yields a ``{"ok": false, ...}`` envelope with exit 1, and so
     does a release the state checks refuse (code ``event_rejected``).
     """
@@ -884,8 +886,11 @@ def release(
                 )
                 return
             if not released:
+                # Read again: another command may have ended the claim since
+                # the lookup above.
+                current = backend.get_bundle_claim(bundle_claim.bundle_id) or bundle_claim
                 typer.echo(
-                    f"Bundle claim '{claim_id}' is {bundle_claim.status.value}; "
+                    f"Bundle claim '{claim_id}' is {current.status.value}; "
                     "there was nothing left to release."
                 )
                 return
