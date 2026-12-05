@@ -380,7 +380,7 @@ def test_releasing_a_member_claim_of_an_expired_bundle_says_nothing_is_left(tmp_
         assert "nothing to release" in refused.output
         assert "anvil bundle release" not in refused.output
 
-    # ...and `bundle release` itself says that it changed nothing.
+    # ...and `bundle release` itself does not claim to have released anything.
     late = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
     assert late.exit_code == 0, late.output
     assert "is stale; there was nothing left to release" in late.output
