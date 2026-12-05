@@ -12229,9 +12229,10 @@ class SqliteBackend:
                 f"task.deleted: refusing to delete task '{task_id}' in status "
                 f"'{current_status}' without force=True. "
                 f"Safe-delete statuses: {sorted(self._DELETABLE_TASK_STATUSES)}. "
-                "Release any active claim, complete the work, or pass "
+                "Put the task back in the PRD source, or pass "
                 "force=True (via `anvil plan --prune-force`) to "
-                "delete despite the status."
+                "delete despite the status. A task with a claim, evidence "
+                "or bundle membership on record is not deleted either way."
             )
 
         claim_count = conn.execute(

@@ -1040,7 +1040,9 @@ Emits a `claim.released` event with the optional reason.
 
 **Exit codes:**
 
-- `0` — claim released.
+- `0` — claim released. Also `0` for a bundle's coordinator claim that was
+  already released, stale or force-released: the command says there was
+  nothing left to release, and `--json` reports `"released": false`.
 - `1` — `CLAIM_ID` not found, already released, or owned by another actor
   without `--force`; or the claim belongs to a bundle member, with or without
   `--force`. A member's claim is released with its bundle, by the coordinator:
@@ -1330,7 +1332,10 @@ While a bundle is `active`, `anvil bundle release B001 [--reason TEXT]` releases
 coordinator claim and marks the bundle `replan_required`. Only members with active
 authorizations return to `ready`; already-submitted members remain `needs_review`.
 Releasing after completion does not reset the review-state bundle or its submitted
-members, and the public surface cannot reacquire that coordinator claim. Release is not
+members, and the public surface cannot reacquire that coordinator claim. A repeat, or a
+release after the lease has expired, releases nothing: the command says there was nothing
+left to release, and `--json` carries `"released": false` beside the bundle and the claim
+(`true` when this call released the claim). Release is not
 pause/resume; see the recovery guide below.
 
 ### `anvil bundle packet` { #bundle-packet }

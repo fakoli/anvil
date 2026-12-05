@@ -557,6 +557,39 @@ def test_s3_store_without_boto3_ends_in_one_error_line(tmp_path, monkeypatch, co
     assert "Error: S3 durable store requires boto3" in result.output
 
 
+@pytest.mark.parametrize("command", [["backup"], ["restore", "--yes"]])
+def test_s3_store_with_an_unknown_profile_ends_in_one_error_line(tmp_path, monkeypatch, command):
+    """An `s3_profile` that does not exist used to end in a traceback."""
+    import sys
+    import types
+
+    from tests.test_git_events import _build_local_project
+
+    class BotoCoreError(Exception):
+        pass
+
+    def no_such_profile(**_: object) -> None:
+        raise BotoCoreError("The config profile (nope) could not be found")
+
+    exceptions = types.ModuleType("botocore.exceptions")
+    exceptions.BotoCoreError = BotoCoreError  # type: ignore[attr-defined]
+    botocore = types.ModuleType("botocore")
+    botocore.exceptions = exceptions  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "boto3", types.SimpleNamespace(Session=no_such_profile))
+    monkeypatch.setitem(sys.modules, "botocore", botocore)
+    monkeypatch.setitem(sys.modules, "botocore.exceptions", exceptions)
+
+    _build_local_project(tmp_path)
+    with (tmp_path / ".anvil" / "config.yaml").open("a") as stream:
+        stream.write("durable_store: s3\ns3_bucket: test-bucket\ns3_profile: nope\n")
+    result = runner.invoke(app, [*command, "--cwd", str(tmp_path)])
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Error: S3 client setup failed: The config profile (nope) could not be found" in (
+        result.output.replace("\n", "")
+    )
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX conversion; Windows apply refuses")
 @pytest.mark.parametrize("phase", ["after_marker", "after_database", "complete"])
 def test_restore_refuses_conversion_during_download_and_preserves_recovery(

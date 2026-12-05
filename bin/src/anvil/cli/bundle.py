@@ -426,8 +426,7 @@ def release_bundle(
     try:
         _reap_stale_claims(backend)
         manager = _manager(backend, state_dir, resolve_actor(actor), cwd=cwd)
-        before = backend.get_bundle_claim(bundle_id)
-        manager.release(bundle_id, reason=reason)
+        released = manager.release(bundle_id, reason=reason)
         claim = backend.get_bundle_claim(bundle_id)
         bundle = backend.get_bundle(bundle_id)
     except BundleError as exc:
@@ -438,10 +437,10 @@ def release_bundle(
     if json_output:
         emit_success(
             command,
-            {"bundle": dump_model(bundle), "claim": dump_model(claim)},
+            {"bundle": dump_model(bundle), "claim": dump_model(claim), "released": released},
         )
         return
-    if before is not None and before.status.value != "active":
+    if not released:
         # Released before, or expired (this command reaps expired claims
         # first). The state layer treats releasing it again as a no-op.
         typer.echo(

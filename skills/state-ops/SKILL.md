@@ -190,7 +190,7 @@ These groups are produced by planning inference and persisted to the `conflict_g
 anvil sync
 ```
 
-Bare `anvil sync` runs reconciliation and returns a report of orphans — branches that exist in git but have no corresponding claim in anvil's state, work packets with no matching task, and claims with expired leases that were never force-released. On a clean project it prints:
+Bare `anvil sync` runs reconciliation and returns a report of orphans — branches that exist in git but have no corresponding claim in anvil's state, work packets with no matching task, and claims that are still `active` although their lease has expired. On a clean project it prints:
 
 ```
 Reconciliation scanned at 2026-06-22T06:21:17.805045+00:00
