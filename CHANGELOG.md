@@ -138,9 +138,11 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   (the file is rewritten as indented JSON). When the copy from before the
   install cannot be merged back, because it is not plain JSON or a server
   table is not an object, that copy is kept beside the file and rollback says
-  where. A config file that is now empty gets the backup back. Any other
-  config file that can no longer be read as a JSON object is left untouched
-  and reported as `skipped`, with its backup kept.
+  where. A backup that holds the same `anvil` server as the installed one was
+  taken while anvil was already installed; it is no longer put back whole,
+  which left the server in place. A config file that is now empty gets the
+  backup back. Any other config file that can no longer be read as a JSON
+  object is left untouched and reported as `skipped`, with its backup kept.
 - `anvil install <harness> --write` no longer replaces a config file it cannot
   read as plain JSON. Editor settings files, such as Zed's `settings.json`,
   often carry comments or trailing commas; install treated such a file as

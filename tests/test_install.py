@@ -1059,6 +1059,30 @@ def test_rollback_does_not_put_back_anvils_own_entry_from_a_leftover_backup(
     assert json.loads(cfg.read_text()) == {"mcpServers": {"mine": {"command": "now"}, "new": {}}}
 
 
+def test_rollback_does_not_leave_anvil_in_place_through_a_leftover_backup(
+    sandbox: dict[str, Path],
+) -> None:
+    """The same leftover, with the config not edited since. Putting it back
+    whole would report success and leave anvil's server installed."""
+    cfg = _cursor_config(sandbox, {"mine": {"command": "now"}})
+    bak = Path(f"{cfg}.anvil-bak")
+    _install_cursor()
+    bak.write_text(cfg.read_text())  # taken while anvil was already installed
+
+    assert "# stripped:" in _rollback_cursor()
+    assert json.loads(cfg.read_text()) == {"mcpServers": {"mine": {"command": "now"}}}
+    assert not bak.exists()
+
+    # Over an emptied config there is nothing to compare with: the copy goes
+    # back whole and rollback says what it holds.
+    _install_cursor()
+    bak.write_text(cfg.read_text())
+    cfg.write_text("")
+    output = " ".join(_rollback_cursor().split())
+    assert "# restored:" in output
+    assert "The copy that was put back holds its own `anvil` server." in output
+
+
 @pytest.mark.parametrize(
     ("before", "original"),
     [

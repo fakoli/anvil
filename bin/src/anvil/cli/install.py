@@ -996,9 +996,16 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
     if bak is not None and _blank(path):
         # Nothing of the user's is in the file (an interrupted write leaves it
         # like this), so putting the copy from before the install back loses
-        # nothing.
+        # nothing. There is no installed server to compare with here, so a
+        # server of anvil's name in that copy is reported, not judged.
+        was = _split_anvil(bak, client)
         _restore(path, bak)
         _remove(bak)
+        if was is not None and was[1] is not None:
+            return {
+                "action": "restored",
+                "note": f"The copy that was put back holds its own `{_SERVER_ID}` server.",
+            }
         return {"action": "restored"}
     now = _split_anvil(path, client)
     if now is None:
@@ -1034,13 +1041,16 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
             # The same older install replaced a server table that was not an
             # object; the rest of the file was kept.
             unchanged = _same(doc, {k: v for k, v in was[0].items() if k != top_key})
-        if unchanged:
+        # A backup whose server of anvil's name equals the installed one was
+        # taken while anvil was already installed (an earlier install whose
+        # record is gone). Putting it back whole would leave anvil in place.
+        anvils_own = was is not None and was[1] is not None and _same(was[1], now[1])
+        if unchanged and not anvils_own:
             _restore(path, bak)
             _remove(bak)
             return {"action": "restored"}
-        # A server of that name from before the install goes back in. An
-        # entry equal to the one being removed is anvil's own, from an earlier
-        # install whose record is gone.
+        # A server of that name from before the install goes back in, unless
+        # it is anvil's own as above.
         own = was[1] if was is not None and was[2] else None
         put_back = own is not None and not _same(own, now[1])
         if was is None or not was[2] or (put_back and not now[2]):
