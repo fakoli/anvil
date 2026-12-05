@@ -122,6 +122,9 @@ def create_bundle(
     resolved_actor = resolve_actor(actor)
     resolved_coordinator = coordinator if coordinator is not None else resolved_actor
     try:
+        # A claim or bundle whose lease has run out stays `active` until it is
+        # reaped, and would refuse members that are in fact free.
+        _reap_stale_claims(backend)
         bundle = BundleCatalog(backend, SystemClock(), actor=resolved_actor).create(
             bundle_id,
             prd_id=prd_id,
