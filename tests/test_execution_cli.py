@@ -387,3 +387,47 @@ def test_upgrade_cli_cannot_bypass_frozen_candidate(monkeypatch, arguments):
     result = CliRunner().invoke(app, ["run-configure", *arguments, "--json"])
     assert result.exit_code == 1
     assert json.loads(result.output)["error"]["code"] == "invalid_registration"
+
+
+@pytest.mark.parametrize("existing", [None, b"llm_model: preserved\n"])
+def test_upgrade_preview_without_registration_says_how_to_register(
+    tmp_path, monkeypatch, existing
+):
+    config = tmp_path / "owner" / "config.yaml"
+    if existing is not None:
+        config.parent.mkdir(mode=0o700)
+        config.write_bytes(existing)
+        config.chmod(0o600)
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(config))
+
+    result = CliRunner().invoke(app, ["run-configure", "--upgrade", "--preview"])
+
+    assert result.exit_code == 1
+    error = json.loads(result.output)["error"]
+    assert error["code"] == "invalid_registration"
+    assert "No execution adapter is registered" in error["message"]
+    assert "anvil run-configure --script" in error["message"]
+    assert "Errno" not in error["message"]
+    assert not list(tmp_path.rglob("*.execution-upgrades"))
+
+
+@pytest.mark.parametrize("existing", [None, b"llm_model: preserved\n"])
+def test_upgrade_confirm_of_unknown_preview_says_how_to_create_one(
+    tmp_path, monkeypatch, existing
+):
+    config = tmp_path / "owner" / "config.yaml"
+    if existing is not None:
+        config.parent.mkdir(mode=0o700)
+        config.write_bytes(existing)
+        config.chmod(0o600)
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(config))
+    preview_id = "a" * 32
+
+    result = CliRunner().invoke(app, ["run-configure", "--upgrade", "--confirm", preview_id])
+
+    assert result.exit_code == 1
+    error = json.loads(result.output)["error"]
+    assert error["code"] == "invalid_registration"
+    assert f"No upgrade preview {preview_id} exists" in error["message"]
+    assert "anvil run-configure --upgrade --preview" in error["message"]
+    assert "Errno" not in error["message"]

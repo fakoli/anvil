@@ -400,7 +400,13 @@ def preview_execution_adapter_upgrade(
     )
 
     path = global_config_path()
-    original = execution_file_bytes(path, 1024 * 1024)
+    original = execution_file_bytes(path, 1024 * 1024, missing_ok=True)
+    if original is None or "execution_adapter" not in execution_config_mapping(original):
+        raise ValueError(
+            "No execution adapter is registered, so there is nothing to upgrade. "
+            "Register one first: anvil run-configure --script PATH "
+            "--interpreter PATH --profile PATH --write"
+        )
     previous = execution_adapter_from_config(original)
     candidate = register_execution_adapter(
         script or Path(previous.script), interpreter or Path(previous.interpreter),
@@ -488,7 +494,14 @@ def confirm_execution_adapter_upgrade(preview_id: str) -> dict[str, object]:
 
     path = global_config_path()
     directory = path.parent / (path.name + ".execution-upgrades") / identifier(preview_id)
-    preview_bytes = execution_file_bytes(directory / "preview.json", 1024 * 1024)
+    preview_bytes = execution_file_bytes(
+        directory / "preview.json", 1024 * 1024, missing_ok=True
+    )
+    if preview_bytes is None:
+        raise ValueError(
+            f"No upgrade preview {preview_id} exists. Create one first: "
+            "anvil run-configure --upgrade --preview"
+        )
     preview = json.loads(preview_bytes)
     expected_fields = {
         "schema", "preview_id", "config_path", "created_at", "expires_at", "config_sha256",

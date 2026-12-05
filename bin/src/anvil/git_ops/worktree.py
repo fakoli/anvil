@@ -38,6 +38,8 @@ from anvil.state.models import ClaimGitMetadata
 _MAX_GIT_OBSERVATION_BYTES = 8 * 1024 * 1024
 _GIT_OBSERVATION_POLL_SECONDS = 0.01
 _MAX_REF_TRANSACTION_OUTPUT_BYTES = 64 * 1024
+# Dirty paths named in a dirty-worktree refusal before "+N more".
+_MAX_DIRTY_PATHS_SHOWN = 10
 
 __all__ = [
     "ClaimGitPlan",
@@ -665,14 +667,16 @@ def resolve_claim_plan(
         if head_ref_result is not None and head_ref_result.returncode == 0
         else None
     )
-    caller_dirty = _working_tree_dirty(
+    dirty_status = _working_tree_status(
         caller_root,
         ignored_paths=normalized_ignored_paths,
     )
+    caller_dirty = bool(dirty_status)
     if not isolated and caller_dirty:
         raise ClaimPlanError(
             "dirty_shared_tree",
-            "A shared-tree claim requires a clean caller worktree",
+            "A shared-tree claim requires a clean caller worktree; "
+            f"uncommitted: {_dirty_paths(dirty_status)}",
         )
     if not isolated and linked and not shared_tree:
         raise ClaimPlanError(
@@ -850,11 +854,12 @@ def resolve_claim_plan(
             ClaimPlanPrecondition("caller_clean", str(caller_root), "clean")
         )
     elif target_owner is not None:
-        target_dirty = _working_tree_dirty(Path(target_owner.path))
-        if target_dirty:
+        target_status = _working_tree_status(Path(target_owner.path))
+        if target_status:
             raise ClaimPlanError(
                 "target_worktree_dirty",
-                "An existing claim worktree must be clean before reuse",
+                "An existing claim worktree must be clean before reuse; "
+                f"uncommitted: {_dirty_paths(target_status)}",
             )
         preconditions.append(
             ClaimPlanPrecondition("target_clean", target_owner.path, "clean")
@@ -1601,6 +1606,15 @@ def _working_tree_dirty(
     *,
     ignored_paths: tuple[str, ...] = (),
 ) -> bool:
+    return bool(_working_tree_status(cwd, ignored_paths=ignored_paths))
+
+
+def _working_tree_status(
+    cwd: Path,
+    *,
+    ignored_paths: tuple[str, ...] = (),
+) -> str:
+    """``git status --porcelain=v1`` for *cwd*; empty when the tree is clean."""
     root = cwd.resolve(strict=False)
     exclusions: list[str] = []
     for raw_path in ignored_paths:
@@ -1620,7 +1634,22 @@ def _working_tree_dirty(
     result = _run_git(args, root)
     if result is None or result.returncode != 0:
         raise ClaimPlanError("caller_dirty_unavailable", "Worktree dirtiness is unknown")
-    return bool(result.stdout)
+    return result.stdout
+
+
+def _dirty_paths(status: str) -> str:
+    """The paths in porcelain *status*, escaped and capped, for a refusal message."""
+    from anvil.planning.diagnostics import sanitize_parse_error_text
+
+    # Porcelain v1 lines are two status letters, a space, then the path.
+    paths = [line[3:] for line in status.split("\n") if line]
+    shown = [
+        sanitize_parse_error_text(path, byte_limit=1024)
+        for path in paths[:_MAX_DIRTY_PATHS_SHOWN]
+    ]
+    if len(paths) > len(shown):
+        shown.append(f"+{len(paths) - len(shown)} more")
+    return ", ".join(shown)
 
 
 def _symbolic_head(cwd: Path) -> str | None:
