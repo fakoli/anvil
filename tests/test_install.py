@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -255,6 +256,114 @@ def test_write_json_preserves_unrelated_server(sandbox: dict[str, Path]) -> None
     data = json.loads(cfg.read_text())
     assert data["mcpServers"]["other"] == {"command": "x"}
     assert "anvil" in data["mcpServers"]
+
+
+@pytest.mark.parametrize(
+    ("original", "reason"),
+    [
+        ('// my settings\n{\n  "theme": "One Dark",\n}\n', "is not plain JSON"),
+        ('{"theme": "One Dark", "vim_mode": true,}\n', "is not plain JSON"),
+        ('["not", "an", "object"]\n', "does not hold a JSON object"),
+        ('{"theme": "One Dark", "context_servers": ["a list"]}\n', "is not a JSON object"),
+        ('\ufeff{"theme": "One Dark"}\n', "is not plain JSON"),
+    ],
+    ids=["comments", "trailing-comma", "array", "server-table-not-an-object", "byte-order-mark"],
+)
+@pytest.mark.parametrize("flags", [[], ["--write"]], ids=["dry-run", "write"])
+def test_a_config_that_cannot_be_merged_is_refused_and_left_alone(
+    sandbox: dict[str, Path], original: str, reason: str, flags: list[str]
+) -> None:
+    """Editor settings files often carry comments or trailing commas. Install
+    used to treat such a file as empty, report "merged", and write a file
+    holding only the anvil server: every setting the user had was gone. It
+    is refused in dry-run and in --write, and nothing is touched."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text(original, encoding="utf-8")
+
+    result = runner.invoke(app, ["install", "zed", *flags], catch_exceptions=False)
+
+    assert result.exit_code == 2, result.stdout + result.stderr
+    message = " ".join(result.stderr.split())
+    assert reason in message
+    assert "anvil mcp-config zed" in message and "`context_servers`" in message
+    # Only a file that would be started over is said to be replaced whole.
+    assert ("replace the whole file" in message) == (reason != "is not a JSON object")
+    assert cfg.read_text(encoding="utf-8") == original
+    assert sorted(p.name for p in cfg.parent.iterdir()) == ["settings.json"]
+    assert not (sandbox["home"] / ".anvil" / "install-log.json").exists()
+
+    as_json = runner.invoke(app, ["install", "zed", *flags, "--json"], catch_exceptions=False)
+    assert as_json.exit_code == 2, as_json.stdout + as_json.stderr
+    assert json.loads(as_json.stdout)["error"]["code"] == "bad_request"
+    assert cfg.read_text(encoding="utf-8") == original
+
+
+def test_the_by_hand_command_carries_the_install_flags(sandbox: dict[str, Path]) -> None:
+    """The command the refusal names must print the block this install would
+    have merged, so it repeats --root and --uv-run."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("// settings\n{}\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["install", "zed", "--uv-run", "--root", str(sandbox["project"])],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 2, result.stdout + result.stderr
+    # The root may come back quoted (a temp path can hold a space or a
+    # quote), so it is read back the way a shell would read it.
+    named = "".join(result.stderr.split("\n")).split("`")[1]
+    assert named.startswith("anvil mcp-config zed --uv-run --root ")
+    if os.name == "nt":
+        assert str(sandbox["project"]) in named
+    else:
+        assert shlex.split(named)[-1] == str(sandbox["project"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting")
+def test_the_by_hand_command_quotes_a_root_the_shell_would_change(
+    sandbox: dict[str, Path],
+) -> None:
+    """A space, a quote or a `$` in --root must reach `mcp-config` unchanged."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("// settings\n{}\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["install", "zed", "--root", "/srv/it's $HOME"], catch_exceptions=False
+    )
+
+    assert result.exit_code == 2, result.stdout + result.stderr
+    message = " ".join(result.stderr.split())
+    named = message.split("`")[1]
+    assert shlex.split(named) == ["anvil", "mcp-config", "zed", "--root", "/srv/it's $HOME"]
+
+
+def test_a_null_server_table_is_filled_in(sandbox: dict[str, Path]) -> None:
+    """A table set to null holds no servers, so nothing is lost by filling it."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('{"theme": "One Dark", "context_servers": null}\n', encoding="utf-8")
+
+    result = runner.invoke(app, ["install", "zed", "--write"], catch_exceptions=False)
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["theme"] == "One Dark" and list(data["context_servers"]) == ["anvil"]
+
+
+def test_an_empty_config_file_is_still_merged_into(sandbox: dict[str, Path]) -> None:
+    """An empty file holds nothing to lose, so it is not refused."""
+    cfg = sandbox["home"] / ".config" / "zed" / "settings.json"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("\n")
+
+    result = runner.invoke(app, ["install", "zed", "--write"], catch_exceptions=False)
+
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert list(json.loads(cfg.read_text())) == ["context_servers"]
 
 
 def test_codex_never_touches_config_toml(sandbox: dict[str, Path]) -> None:

@@ -28,6 +28,7 @@ import importlib.resources
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -299,35 +300,73 @@ def _resolve(dest: str, scope: str) -> Path:
     return base / rel
 
 
+class _UnmergeableConfig(ValueError):
+    """The existing config file cannot be merged into without replacing it."""
+
+
 def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) -> str:
     """Return the merged JSON text: load existing (if any), splice the anvil
     server under its top key, serialize with ``indent=2``.
 
     Re-running replaces the ``anvil`` server in place (server id is the shared
     ``_SERVER_ID``) → idempotent. A pre-existing unrelated server is preserved.
+
+    Raises _UnmergeableConfig for a file this cannot merge into: one that is not plain
+    JSON (editor settings often carry comments or trailing commas), or whose
+    top level or server table is not an object. Starting over from an empty
+    document, or an empty server table, would replace what the user has there.
+    A server table that is absent or ``null`` holds nothing and is filled in.
     """
     top_key, _, _ = CLIENTS[client]
     block = json.loads(build_config(client, use_uv_run=use_uv_run, root=root))
     server_spec = block[top_key][_SERVER_ID]
+    # The command that prints the same block this install would have merged.
+    by_hand_cmd = f"anvil mcp-config {client}" + (" --uv-run" if use_uv_run else "")
+    if root:
+        # Quoted for a POSIX shell. ponytail: on Windows only spaces and
+        # quotes are handled (the argument rules, not a shell's): `&` or
+        # `%VAR%` in a path is still read by cmd.exe, and no one quoting is
+        # right for both cmd.exe and PowerShell.
+        quoted = subprocess.list2cmdline([root]) if os.name == "nt" else shlex.quote(root)
+        by_hand_cmd += f" --root {quoted}"
+    by_hand = (
+        f"Add the server by hand: `{by_hand_cmd}` prints the "
+        f"`{_SERVER_ID}` entry to put under `{top_key}`."
+    )
+    whole_file = (
+        "anvil will not rewrite it, because that would replace the whole file. "
+        + by_hand
+    )
 
     existing: dict[str, Any]
-    if path.is_file():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            existing = {}
-        if not isinstance(existing, dict):
-            existing = {}
-    else:
+    text = path.read_text(encoding="utf-8") if path.is_file() else None
+    if text is None:
         # Fresh file: seed from the generated block so non-server top-level keys
         # (e.g. opencode's $schema) are written too — matching `mcp-config`
         # output and the committed reference. No-op for clients whose block is
         # only the server table.
         existing = block
+    elif not text.strip():
+        existing = {}  # an empty file holds nothing to lose
+    else:
+        try:
+            existing = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise _UnmergeableConfig(
+                f"{path} is not plain JSON ({exc.msg}, line {exc.lineno}); it may "
+                f"use comments or trailing commas. {whole_file}"
+            ) from exc
+        if not isinstance(existing, dict):
+            raise _UnmergeableConfig(f"{path} does not hold a JSON object. {whole_file}")
 
     servers = existing.get(top_key)
-    if not isinstance(servers, dict):
+    if servers is None:  # absent, or an explicit null: no servers to lose
         servers = {}
+    elif not isinstance(servers, dict):
+        raise _UnmergeableConfig(
+            f"`{top_key}` in {path} is not a JSON object. anvil will not replace "
+            f"what is there. {by_hand}"
+        )
     servers[_SERVER_ID] = server_spec
     existing[top_key] = servers
     return json.dumps(existing, indent=2) + "\n"
@@ -963,6 +1002,19 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
     return {"harness": harness, "restored": results}
 
 
+def _link_refusal(label: str, dest: Path, scope: str) -> str | None:
+    """Why ``--write`` must not go through ``dest``, or None when it may."""
+    if dest.is_symlink() and not dest.exists():
+        return f"{label} target {dest} is a broken symlink; refusing to write."
+    if scope == "project" and not dest.resolve().is_relative_to(_project_root().resolve()):
+        return (
+            f"{label} target {dest} resolves outside the project "
+            f"({dest.resolve()}) through a symlink; refusing to write. "
+            "Replace the link with a regular file and re-run."
+        )
+    return None
+
+
 def _plan_actions(
     h: Harness, *, use_uv_run: bool, root: str | None
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1191,10 +1243,16 @@ def install(
 
     try:
         mcp, instr = _plan_actions(h, use_uv_run=use_uv_run, root=root)
-    except ValueError as e:  # ambiguous markers / self-collision — refuse cleanly
+    except ValueError as e:  # ambiguous markers, self-collision, unmergeable config
+        msg = str(e)
+        if write and isinstance(e, _UnmergeableConfig) and h.mcp_path is not None:
+            # The config was read through a link --write refuses anyway (see
+            # below); that is the thing to report, not the file's contents.
+            dest = _resolve(h.mcp_path, h.mcp_scope)
+            msg = _link_refusal("MCP config", dest, h.mcp_scope) or msg
         if json_output:
-            fail(_COMMAND, str(e), code="bad_request", exit_code=2)
-        typer.echo(f"Error: {e}", err=True)
+            fail(_COMMAND, msg, code="bad_request", exit_code=2)
+        typer.echo(f"Error: {msg}", err=True)
         raise typer.Exit(code=2) from e
     if automations and not h.supports_automations:
         msg = f"--automations is Codex-only; {harness} has no automation system."
@@ -1268,23 +1326,13 @@ def install(
         # original bytes into the project as ``.anvil-bak``. Links that stay
         # inside the project (``AGENTS.md -> CLAUDE.md``) and home-scoped
         # links (dotfile managers) keep working.
-        project_root = _project_root().resolve()
         for label, act, scope in (
             ("MCP config", mcp, h.mcp_scope),
             ("instruction", instr, h.instr_scope),
         ):
             p = act.get("path")
             if act.get("action") in ("wrote", "merged") and p:
-                pp = Path(p)
-                msg = None
-                if pp.is_symlink() and not pp.exists():
-                    msg = f"{label} target {p} is a broken symlink; refusing to write."
-                elif scope == "project" and not pp.resolve().is_relative_to(project_root):
-                    msg = (
-                        f"{label} target {p} resolves outside the project "
-                        f"({pp.resolve()}) through a symlink; refusing to write. "
-                        "Replace the link with a regular file and re-run."
-                    )
+                msg = _link_refusal(label, Path(p), scope)
                 if msg is not None:
                     if json_output:
                         fail(_COMMAND, msg, code="bad_request", exit_code=2)
