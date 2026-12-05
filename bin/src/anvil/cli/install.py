@@ -967,9 +967,11 @@ def _split_anvil(path: Path, client: str) -> tuple[dict[str, Any], Any, bool] | 
 
 
 def _blank(path: Path) -> bool:
+    """Whether the file holds nothing but white space: the same test
+    ``_split_anvil`` uses to read a file as an empty object."""
     try:
-        return not path.read_bytes().strip()
-    except OSError:
+        return not path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
         return False
 
 

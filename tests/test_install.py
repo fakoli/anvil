@@ -1152,7 +1152,7 @@ def test_rollback_keeps_the_backup_when_the_rewrite_fails(
     assert not Path(f"{cfg}.anvil-bak").exists()
 
 
-@pytest.mark.parametrize("emptied", ["", "\n"])
+@pytest.mark.parametrize("emptied", ["", "\n", "\u00a0\u2028\n"])
 def test_rollback_puts_the_backup_back_over_an_emptied_config(
     sandbox: dict[str, Path], emptied: str
 ) -> None:
@@ -1161,10 +1161,19 @@ def test_rollback_puts_the_backup_back_over_an_emptied_config(
     cfg = _cursor_config(sandbox, {"other": {"command": "x"}})
     original = cfg.read_text()
     _install_cursor()
-    cfg.write_text(emptied)
+    cfg.write_text(emptied, encoding="utf-8")
     assert "# restored:" in _rollback_cursor()
     assert cfg.read_text() == original
     assert not Path(f"{cfg}.anvil-bak").exists()
+
+
+def test_rollback_deletes_a_created_config_that_was_emptied(sandbox: dict[str, Path]) -> None:
+    """There is no backup to put back when anvil created the file."""
+    cfg = _cursor_config(sandbox, None)
+    _install_cursor()
+    cfg.write_text("")
+    assert "# deleted:" in _rollback_cursor()
+    assert not cfg.exists()
 
 
 def test_rollback_rewrites_text_that_json_can_only_carry_escaped(
