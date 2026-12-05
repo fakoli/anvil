@@ -462,8 +462,9 @@ to dispatch in parallel this wave.
 
 ### Mutating tools
 
-`claim_task`, `claim_bundle`, `release_task`, `renew_claim`, `submit_progress`,
-`submit_completion_evidence`, `update_task_status`, and `get_project_summary` run
+`claim_task`, `create_bundle`, `claim_bundle`, `release_task`, `renew_claim`,
+`submit_progress`, `submit_completion_evidence`, `update_task_status`, and
+`get_project_summary` run
 `detect_and_release_stale` at the top of their call. This is automatic on those paths.
 Other mutators validate their own lifecycle preconditions but do not promise a global
 stale-claim sweep. See
@@ -954,7 +955,8 @@ Creates a planned bundle. Required inputs are `bundle_id`, `prd_id`, ordered `ta
 `coordinator`, and `actor`. Optional policy inputs are `max_tasks` (12),
 `max_serial_stages` (6), `max_reviews` (3), `max_rereviews` (1), and
 `required_angles`. Returns `BundleDetailResponse`. Member tasks must exist in the named
-PRD and satisfy the bundle's dependency and throughput constraints.
+PRD and satisfy the bundle's dependency and throughput constraints. Stale-claim reaping
+runs first.
 
 ### `list_bundles`
 
@@ -1821,8 +1823,8 @@ before deciding whether to retry, release, or escalate.
 
 ## Stale-claim reaping
 
-`get_next_task`, `claim_task`, `claim_bundle`, `release_task`, `renew_claim`, `submit_progress`,
-`submit_completion_evidence`, `update_task_status`, and `get_project_summary` call
+`get_next_task`, `claim_task`, `create_bundle`, `claim_bundle`, `release_task`, `renew_claim`,
+`submit_progress`, `submit_completion_evidence`, `update_task_status`, and `get_project_summary` call
 `detect_and_release_stale` before performing their operation. Other tools, including
 the remaining read-only listers, do not promise reaping.
 

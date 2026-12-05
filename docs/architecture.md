@@ -447,7 +447,7 @@ mechanisms layered together:
    claim-bound attestation. Accepted attestations are generation-bound and
    consumed once; audit-only free-text progress does not extend a lease.
 3. **Stale-claim reaping.** CLI `next`, claim/release/renew, packet,
-   submit/apply, and bundle-lease paths call
+   submit/apply, `bundle create`, and bundle-lease paths call
    [`detect_and_release_stale()`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/claims/stale.py)
    before coordinated work. MCP additionally reaps on its documented progress,
    status-summary, and task-status entry points (the exact list is below).
@@ -522,7 +522,7 @@ tag-disables them at startup).
   `apply_review_decision`, `edit_dependencies`, `find_decisions`,
   `describe_surface`, and `create_bundle`.
 - **Stale-sweep entry points:** `get_next_task`, `claim_task`, `claim_bundle`,
-  `release_task`, `renew_claim`, `submit_progress`,
+  `create_bundle`, `release_task`, `renew_claim`, `submit_progress`,
   `submit_completion_evidence`, `update_task_status`, and
   `get_project_summary`.
 
