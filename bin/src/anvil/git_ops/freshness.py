@@ -39,6 +39,7 @@ __all__ = [
     "missing_ref_reason",
     "nearest_base",
     "probe_conflicts",
+    "repository_top",
     "resolve_base",
 ]
 
@@ -279,6 +280,16 @@ def changed_files(
     return _diff_paths([f"{base_ref}...{branch}"], (base_ref, branch), cwd)
 
 
+def repository_top(cwd: Path) -> Path | None:
+    """The top directory of the checkout *cwd* is in: what the paths
+    :func:`changed_files` returns are relative to. A linked worktree is its
+    own checkout. None when git cannot say. Never raises."""
+    result = _run_git(["rev-parse", "--show-toplevel"], cwd)
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        return None
+    return Path(result.stdout.strip()).resolve()
+
+
 def nearest_base(
     branch: str, candidates: Iterable[str | None], *, cwd: Path
 ) -> str | None:
@@ -287,12 +298,13 @@ def nearest_base(
     A base that lags behind where the branch really started makes the commits
     it lacks look like the branch's own work. For each candidate this counts
     ``git rev-list --count <candidate>..<branch>``; the smallest count wins
-    and a tie goes to the earlier candidate. A candidate that is None, does
-    not resolve or cannot be counted is dropped. Returns the winner as it was
-    named, or None when no candidate is left. Never raises.
+    and a tie goes to the earlier candidate. A candidate that is None, is the
+    branch itself (always nearest, and no base), does not resolve or cannot be
+    counted is dropped. Returns the winner as it was named, or None when no
+    candidate is left. Never raises.
     """
     best: tuple[int, str] | None = None
-    for candidate in dict.fromkeys(c for c in candidates if c):
+    for candidate in dict.fromkeys(c for c in candidates if c and c != branch):
         result = _run_git(["rev-list", "--count", f"{candidate}..{branch}"], cwd)
         counted = result.stdout.strip() if result is not None else ""
         if result is None or result.returncode != 0 or not counted.isdigit():

@@ -33,6 +33,7 @@ from anvil.git_ops.freshness import (
     differing_files,
     nearest_base,
     probe_conflicts,
+    repository_top,
     resolve_base,
 )
 from anvil.git_ops.worktree import (
@@ -2732,6 +2733,16 @@ class TestNearestBase:
         assert nearest_base("one", [default, "lagging"], cwd=git_repo) == default
         assert nearest_base("one", ["lagging"], cwd=git_repo) == "lagging"
 
+    def test_the_branch_is_no_base_for_itself(self, git_repo: Path) -> None:
+        """Nothing is nearer to a branch than the branch, and measured from
+        itself it changed nothing."""
+        default = _default_branch(git_repo)
+        _git(git_repo, "branch", "lagging")
+        _commit_file(git_repo, "base.txt", "base\n", "the default branch moves on")
+
+        assert nearest_base(default, [default, "lagging"], cwd=git_repo) == "lagging"
+        assert nearest_base(default, [default], cwd=git_repo) is None
+
     def test_a_candidate_that_cannot_be_counted_is_dropped(
         self, git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -2758,3 +2769,29 @@ class TestNearestBase:
         assert nearest_base("one", [default], cwd=tmp_path / "missing") is None
         monkeypatch.setenv("PATH", str(tmp_path / "missing"))
         assert nearest_base("one", [default], cwd=git_repo) is None
+
+
+@pytest.mark.slow
+class TestRepositoryTop:
+    def test_top_of_the_checkout_from_anywhere_in_it(
+        self, git_repo: Path, tmp_path: Path
+    ) -> None:
+        """A linked worktree is a checkout of its own, with its own top."""
+        (git_repo / "sub" / "deep").mkdir(parents=True)
+        linked = tmp_path / "linked"
+        _git(git_repo, "worktree", "add", "-b", "one", str(linked))
+        (linked / "sub").mkdir()
+
+        assert repository_top(git_repo) == git_repo.resolve()
+        assert repository_top(git_repo / "sub" / "deep") == git_repo.resolve()
+        assert repository_top(linked / "sub") == linked.resolve()
+
+    def test_none_when_git_cannot_say(
+        self, git_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        assert repository_top(outside) is None
+        assert repository_top(outside / "missing") is None
+        monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+        assert repository_top(git_repo) is None

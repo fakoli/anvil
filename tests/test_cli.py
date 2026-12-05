@@ -13157,7 +13157,7 @@ def _observed_part(result: Result, expected: dict[str, Any]) -> dict[str, Any]:
     """The keys of *expected*, as a successful ``--json`` result has them."""
     assert result.exit_code == 0, result.output
     block = _observed_block(result)
-    return {key: block[key] for key in expected}
+    return {key: block.get(key, block) for key in expected}
 
 
 def _project_with_origin(tmp_path: Path) -> tuple[Path, str]:
@@ -13170,6 +13170,26 @@ def _project_with_origin(tmp_path: Path) -> tuple[Path, str]:
     _git_out(project, "remote", "add", "origin", str(tmp_path / "origin.git"))
     _git_out(project, "push", "origin", default)
     return project, default
+
+
+def _observed_project_in(repo: Path, project: Path) -> None:
+    """A repository at *repo* and, in *project* (the repository or a directory
+    below its top), an observed-files project, planned and promoted. The PRD
+    goes where the state is, whichever layout is in force."""
+    from anvil.cli._helpers import _resolve_state_dir
+
+    _git_out(repo.parent, "init", str(repo))
+    for key, value in (("user.email", "test@test.test"), ("user.name", "Test User")):
+        _git_out(repo, "config", key, value)
+    _commit_files(repo, {"README.md": "initial\n"}, "initial")
+    project.mkdir(parents=True, exist_ok=True)
+    _do_init(project, name="Observed Files Project")
+    (_resolve_state_dir(project) / "prd.md").write_text(_OBSERVED_PRD, encoding="utf-8")
+    for cmd in (
+        ["prd", "parse"], ["prd", "review"], ["prd", "review", "--approve"],
+        ["plan"], ["review", "tasks"],
+    ):
+        assert _invoke_cmd(project, cmd).exit_code == 0
 
 
 @pytest.mark.slow
@@ -13425,8 +13445,15 @@ class TestObservedFilesSubmitApply:
     ) -> None:
         """The claim was made on a branch cut from another unmerged branch and
         recorded the commit it started at. That commit is nearer than the
-        default branch, and text shows its id shortened."""
+        default branch, and text shows its id shortened. An earlier claim of
+        the task, on another branch, says nothing about where this one began."""
         _setup_merge_check_project(tmp_path, _OBSERVED_PRD)
+        elsewhere = _claim_with_commit(tmp_path, "T001", {"src/dropped.py": "d\n"})
+        assert _invoke_cmd(
+            tmp_path,
+            ["release", elsewhere["id"], "--reason", "starting over", "--actor", "agent-t001"],
+        ).exit_code == 0
+        _git_out(tmp_path, "checkout", _default_branch_name(tmp_path))
         _git_out(tmp_path, "checkout", "-b", "feature/parent")
         _commit_files(tmp_path, {"parent/only.py": "p\n"}, "unmerged parent work")
         start = _git_out(tmp_path, "rev-parse", "HEAD")
@@ -13447,6 +13474,172 @@ class TestObservedFilesSubmitApply:
             "Observed files (advisory): 1 file(s) committed on 'feature/child' "
             f"since {start[:12]}."
         ) in _invoke_cmd(tmp_path, ["apply", "T001"]).output.splitlines()
+
+    @pytest.mark.parametrize("ended", ["released", "rejected"])
+    def test_a_later_claim_on_the_same_branch_still_reports_the_whole_task(
+        self, tmp_path: Path, ended: str
+    ) -> None:
+        """A claim that lapsed or was released, or a submission that was
+        rejected, and then a new claim attached to the same branch. That claim
+        starts at commits the task already made; the first one on the branch
+        says where the work began."""
+        _setup_merge_check_project(tmp_path, _OBSERVED_PRD)
+        first = _claim_with_commit(
+            tmp_path, "T001", {"src/app.py": "x\n", "docs/outside.md": "y\n"}
+        )
+        if ended == "released":
+            steps = [
+                ["release", first["id"], "--reason", "lease lapsed", "--actor", "agent-t001"]
+            ]
+        else:
+            steps = [
+                ["submit", "T001", "--commands", "echo merged-ok",
+                 "--files-changed", "src/app.py", "--actor", "agent-t001"],
+                ["apply", "T001", "--reject", "--reason", "incomplete"],
+                ["review", "tasks"],
+            ]
+        for step in steps:
+            done = _invoke_cmd(tmp_path, step)
+            assert done.exit_code == 0, done.output
+        second = _claim_with_commit(
+            tmp_path, "T001", {"src/app.py": "fixed\n"}, branch=first["branch"]
+        )
+        assert second["git_metadata"]["claim_start_sha"] != (
+            first["git_metadata"]["claim_start_sha"]
+        )
+        whole = {
+            "branch": first["branch"], "base_ref": _default_branch_name(tmp_path),
+            "files": ["docs/outside.md", "src/app.py"],
+            "outside_scope": ["docs/outside.md"], "reported_not_changed": [],
+        }
+        assert _observed_part(
+            _submit_reporting(tmp_path, "T001", "src/app.py,docs/outside.md", "--json"),
+            whole,
+        ) == whole
+        assert _observed_part(_invoke_cmd(tmp_path, ["apply", "T001", "--json"]), whole) == whole
+
+    @pytest.mark.parametrize("with_origin", [True, False], ids=["origin", "no-origin"])
+    def test_a_claim_on_the_default_branch_reports_what_it_committed_there(
+        self, tmp_path: Path, with_origin: bool
+    ) -> None:
+        """The branch is the default branch, which is then no base for it:
+        ``origin/<default>`` is, or with no origin the commit the claim
+        started from."""
+        if with_origin:
+            project, default = _project_with_origin(tmp_path)
+        else:
+            project = tmp_path
+            _setup_merge_check_project(project, _OBSERVED_PRD)
+            default = _default_branch_name(project)
+        claim = _claim_with_commit(
+            project, "T001", {"src/app.py": "x\n", "docs/outside.md": "y\n"}, branch=default
+        )
+        own = {
+            "branch": default,
+            "base_ref": (
+                f"origin/{default}" if with_origin
+                else claim["git_metadata"]["claim_start_sha"]
+            ),
+            "files": ["docs/outside.md", "src/app.py"],
+            "outside_scope": ["docs/outside.md"],
+        }
+        assert _observed_part(
+            _submit_reporting(project, "T001", "src/app.py,docs/outside.md", "--json"), own
+        ) == own
+        assert _observed_part(_invoke_cmd(project, ["apply", "T001", "--json"]), own) == own
+
+    def test_a_project_below_the_top_of_its_repository_is_clean_when_it_is(
+        self, tmp_path: Path
+    ) -> None:
+        """The project and its state are in a directory of a larger
+        repository. A change inside the scope and fully reported, both named
+        from the project as the PRD names them, is nothing to report."""
+        project = tmp_path / "repo" / "sub"
+        _observed_project_in(tmp_path / "repo", project)
+        _claim_with_commit(project, "T001", {"src/app.py": "x\n", "src/util.py": "y\n"})
+        clean: dict[str, Any] = {"files": ["src/app.py", "src/util.py"]}
+        for name in _OBSERVED_LISTS:
+            clean[name] = []
+            clean[f"{name}_count"] = 0
+        assert _observed_part(
+            _submit_reporting(project, "T001", "src/app.py,src/util.py", "--json"), clean
+        ) == clean
+        assert _observed_part(_invoke_cmd(project, ["apply", "T001", "--json"]), clean) == clean
+        assert "Observed files" not in _invoke_cmd(project, ["apply", "T001"]).output
+
+    def test_a_project_below_the_top_of_its_repository_names_files_from_the_project(
+        self, tmp_path: Path
+    ) -> None:
+        """What is listed is named from the project too: a file elsewhere in
+        the repository by the way up to it, and a reported full path by where
+        it lies from the project."""
+        repo, project = tmp_path / "repo", tmp_path / "repo" / "sub"
+        _observed_project_in(repo, project)
+        _claim_with_commit(
+            project, "T001",
+            {"src/app.py": "x\n", "docs/extra.md": "y\n", "../shared/outside.py": "z\n"},
+        )
+        reported = ",".join(
+            ["docs/extra.md", str(project / "src" / "app.py"), str(repo / "shared" / "outside.py")]
+        )
+        named = {
+            "files": ["../shared/outside.py", "docs/extra.md", "src/app.py"],
+            "outside_scope": ["../shared/outside.py", "docs/extra.md"],
+            "reported_not_changed": [], "changed_not_reported": [],
+        }
+        assert _observed_part(_submit_reporting(project, "T001", reported, "--json"), named) == named
+        assert _observed_part(_invoke_cmd(project, ["apply", "T001", "--json"]), named) == named
+
+    def test_full_paths_reported_from_a_subdirectory_are_read_from_the_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Home-workspace layout: the state is outside the repository and the
+        project is the whole checkout, wherever in it the command is run. A
+        full path is the file git names, not a path from the shell's
+        directory."""
+        monkeypatch.setenv("ANVIL_STATE_LAYOUT", "workspace")
+        repo = tmp_path / "repo"
+        _observed_project_in(repo, repo)
+        assert not (repo / ".anvil").exists()
+        _claim_with_commit(repo, "T001", {"src/app.py": "x\n", "src/util.py": "y\n"})
+        reported = ",".join(str(repo / "src" / name) for name in ("app.py", "util.py"))
+        clean = {
+            "files": ["src/app.py", "src/util.py"], "outside_scope": [],
+            "reported_not_changed": [], "changed_not_reported": [],
+            "changed_not_reported_count": 0,
+        }
+        assert _observed_part(
+            _submit_reporting(repo / "src", "T001", reported, "--json"), clean
+        ) == clean
+        assert _observed_part(_invoke_cmd(repo / "src", ["apply", "T001", "--json"]), clean) == clean
+
+    def test_names_are_compared_as_git_gives_them_when_the_top_is_unknown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import anvil.git_ops.freshness as freshness_mod
+
+        _setup_merge_check_project(tmp_path, _OBSERVED_PRD)
+        _claim_with_commit(tmp_path, "T001", {"docs/extra.md": "y\n"})
+        monkeypatch.setattr(freshness_mod, "repository_top", lambda cwd: None)
+        own = {"files": ["docs/extra.md"], "changed_not_reported": []}
+        assert _observed_part(
+            _submit_reporting(tmp_path, "T001", str(tmp_path / "docs" / "extra.md"), "--json"),
+            own,
+        ) == own
+
+    def test_a_name_from_the_top_is_translated_without_the_shell_directory(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from_top = _packet_apply_module()._from_top
+
+        def gone() -> str:
+            raise FileNotFoundError("the shell's directory was removed")
+
+        monkeypatch.setattr(os, "getcwd", gone)
+        assert from_top("sub/src/app.py", "sub") == "src/app.py"
+        assert from_top("sub/src/app.py", "sub/src") == "app.py"
+        assert from_top("shared/x.py", "sub/deep") == "../../shared/x.py"
+        assert from_top("src/app.py", ".") == "src/app.py"
 
     def test_scope_and_branch_are_those_of_the_claim_the_evidence_was_submitted_under(
         self, tmp_path: Path
@@ -13547,8 +13740,8 @@ class TestObservedFilesSubmitApply:
         (tmp_path / "src" / "app.py").write_text("uncommitted\n", encoding="utf-8")
         skipped = {
             "skipped": (
-                f"no committed changes on '{claim['branch']}' since "
-                f"{_default_branch_name(tmp_path)}"
+                f"'{claim['branch']}' has no committed change that "
+                f"{_default_branch_name(tmp_path)} lacks (not committed, or already merged?)"
             )
         }
         text = _submit_reporting(tmp_path, "T001", "src/app.py")

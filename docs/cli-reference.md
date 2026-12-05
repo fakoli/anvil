@@ -1457,12 +1457,14 @@ gaps remain separate in `missing_legacy_evidence` while the historical
 changed: the files committed on the task's branch since its merge base with
 the base it started from. Three bases are tried: `origin/<default>` as last
 fetched (the local default branch when there is no origin), the local default
-branch, and the commit the claim recorded as its start. The one the branch is
-the fewest commits ahead of is used, and the first of them wins a tie, so
-commits that are on the local default branch but not pushed yet, or on the
-branch the claim was started on, are not taken for the task's. `submit`
-compares the list of files with what was declared and with what was reported,
-and names three things:
+branch, and the commit recorded as the start of the task's first claim on
+that branch. The one the branch is the fewest commits ahead of is used, and
+the first of them wins a tie, so commits that are on the local default branch
+but not pushed yet, or on the branch the claim was started on, are not taken
+for the task's. A branch is never measured from itself: a claim made on the
+default branch is measured from `origin/<default>`, or from that start commit
+when there is no origin. `submit` compares the list of files with what was
+declared and with what was reported, and names three things:
 
 - **Outside the claim's expected files** — a changed file that the claim's
   `expected_files` does not list. Reported only when the claim declares a
@@ -1475,9 +1477,15 @@ and names three things:
   report says so once instead of listing every file.
 
 Paths are compared the way the claim overlap check compares them: relative
-spelling, separators and case are normalized. A reported absolute path that
-lies under the project root is read as the path relative to it. An
-`expected_files` entry is one file path; a directory or a pattern covers
+spelling, separators and case are normalized. Files are named from the
+project directory, as the PRD and `--files-changed` name them. With the
+default home-workspace state the project is the whole checkout, wherever in
+it the command is run, and the names are the ones git gives. When the project
+and its state are in a subdirectory of a larger repository, git's names are
+translated to that directory: `files` and the three lists are then relative
+to the project, and a file elsewhere in the repository starts with `../`. A
+reported absolute path inside the checkout is read as the file it points at.
+An `expected_files` entry is one file path; a directory or a pattern covers
 nothing but itself. A renamed file is listed under its old and its new path.
 
 The report is advisory. It never changes the exit code or refuses the
@@ -1506,7 +1514,7 @@ the block is always present as `data.observed_files`:
 ```
 
 `base_ref` names the base that was used: a ref name, or the full commit id
-when the claim's start commit was the nearest. Text shows a commit id by its
+when a claim's start commit was the nearest. Text shows a commit id by its
 first 12 characters. Each list holds at most 200 paths, and the `_count`
 beside it is the real total. When nothing was reported,
 `changed_not_reported` stays empty and its count equals `files_count`. When
@@ -1514,16 +1522,28 @@ the comparison cannot be made, the block is
 `{"skipped": "<reason>"}` instead and text mode prints nothing. That happens
 when no branch is recorded for the task, git is missing, the directory is not
 a repository, no base resolves, git cannot diff the branch, the branch has no
-committed changes since the base, or the claim belongs to a bundle or a root
-set (one shared branch, or several repositories, is not one task's work).
+committed change that the base lacks (nothing is committed yet, or the branch
+is already merged), or the claim belongs to a bundle or a root set (one shared
+branch, or several repositories, is not one task's work).
 
-Two limits follow from reading the branch as a whole. A claim made on a
-branch that was cut from another unmerged branch reports only its own files,
-because the claim recorded the commit it started at. That stops holding once
-the stack is rebased, or when the branch is moved onto another unmerged
-branch after the claim: the other branch's files are then listed too. In a
-project that commits its event log (`events_storage: git`), the log is a
-committed file and is listed like any other.
+Three limits follow from reading the branch as a whole, from the nearest base
+that can be found:
+
+- **Stacked branches.** A claim made on a branch cut from another unmerged
+  branch lists only its own files for as long as the stack is left as it was.
+  Once the whole stack is rebased onto a newer default branch, the default
+  branch is the nearest base and the parent branch's files are listed too.
+  When the parent gains a commit and the claim branch is rebased onto it, the
+  recorded start commit is still the nearest base, and only the files of that
+  new commit are listed beside the task's own. A branch claimed from the
+  default branch and later rebased onto an unmerged branch lists that
+  branch's files.
+- **Commits made before the first claim.** When a task's first claim is
+  attached to a branch that already holds commits for the task, those commits
+  are not listed: they cannot be told from the work of a parent branch.
+- **A committed event log.** In a project that commits its event log
+  (`events_storage: git`), the log is a committed file and is listed like any
+  other.
 
 **Example:**
 

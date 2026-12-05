@@ -32,6 +32,7 @@ from anvil.cli._helpers import (
     _open_backend,
     _reap_stale_claims,
     _require_state_dir,
+    _resolve_base_dir,
     _resolve_project_dir,
     _resolve_state_dir,
     canonical_prd_id,
@@ -378,9 +379,18 @@ def _observed_files_block(
     branch, the base is resolved here from the refs as they stand: no fetch.
 
     That base is one of three candidates, with the local default branch and
-    the commit the claim started from: ``nearest_base`` keeps the one the
-    branch is the fewest commits ahead of, so a base that lags behind where
-    the branch really started does not pass its commits off as the task's.
+    the commit the task's first claim on this branch started from:
+    ``nearest_base`` keeps the one the branch is the fewest commits ahead of,
+    so a base that lags behind where the branch really started does not pass
+    its commits off as the task's. The first claim, not the evidence's: a
+    later claim attached to the same branch starts at commits the task
+    already made there.
+
+    git names files from the top of the checkout, a claim and a report from
+    the project. The project is the directory that holds its state when that
+    is where git runs (in-repository state, ``ANVIL_ROOT``), and the checkout
+    itself otherwise (home workspace), so the names are translated before
+    they are compared.
     """
     try:
         from anvil.claims.conflicts import compare_observed_files
@@ -389,6 +399,7 @@ def _observed_files_block(
             _local_default_branch,
             changed_files,
             nearest_base,
+            repository_top,
             resolve_base,
         )
 
@@ -411,7 +422,12 @@ def _observed_files_block(
             base_ref, base_reason = base.ref, base.reason
         else:
             base_ref, base_reason = merge_block["base_ref"], merge_block["base_reason"]
-        started = claim.git_metadata if claim is not None else None
+        first = min(
+            (c for c in backend.task_action_context(task_id)[0] if c.branch == branch),
+            key=lambda c: c.generation,
+            default=None,
+        )
+        started = first.git_metadata if first is not None else None
         base_ref = (
             nearest_base(
                 branch,
@@ -432,15 +448,21 @@ def _observed_files_block(
         if not files:
             # Not "every reported file is unchanged": the work may simply be
             # uncommitted.
-            return {"skipped": f"no committed changes on '{branch}' since {base_ref}"}
+            return {
+                "skipped": f"'{branch}' has no committed change that {base_ref} lacks "
+                "(not committed, or already merged?)"
+            }
+        top = repository_top(project_root) or project_root
+        project = project_root if _resolve_base_dir(cwd) == project_root else top
+        prefix = project.relative_to(top).as_posix()
         return {
             "branch": branch,
             "base_ref": base_ref,
             **compare_observed_files(
-                files,
+                [_from_top(name, prefix) for name in files],
                 claim.expected_files if claim is not None else [],
                 [
-                    _project_relative(path, project_root)
+                    _project_relative(path, top, prefix)
                     for path in (evidence.files_changed if evidence is not None else [])
                 ],
             ),
@@ -449,15 +471,25 @@ def _observed_files_block(
         return {"skipped": f"files not observed ({type(exc).__name__}: {exc})"}
 
 
-def _project_relative(path: str, root: Path) -> str:
-    """An absolute *path* under *root* as git names it: relative to the root,
-    with posix separators. Any other path as it was written."""
+def _from_top(name: str, prefix: str) -> str:
+    """*name*, relative to the top of a checkout, as a path relative to the
+    project directory *prefix* names there ("." for the top itself). A file
+    outside that directory starts with ``../``."""
+    import posixpath
+
+    # Anchored at "/" so that the result owes nothing to the shell's directory.
+    return posixpath.relpath(f"/{name}", f"/{prefix}")
+
+
+def _project_relative(path: str, top: Path, prefix: str) -> str:
+    """An absolute *path* inside the checkout at *top* as ``_from_top`` names
+    it. Any other path as it was written."""
     import os
 
     if os.path.isabs(path):
         for spelling in (path, os.path.realpath(path)):
             try:
-                return Path(spelling).relative_to(root).as_posix()
+                return _from_top(Path(spelling).relative_to(top).as_posix(), prefix)
             except ValueError:
                 continue
     return path
