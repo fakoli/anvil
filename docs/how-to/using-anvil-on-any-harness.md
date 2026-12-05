@@ -66,11 +66,12 @@ neither. `--rollback` undoes a previous `--write` for any harness, and native in
 run the harness's own uninstall command. A config file anvil merged into is put back
 from the `<file>.anvil-bak` backup taken at write time when nothing but anvil's server
 has changed since. If you edited the file after the install, rollback keeps your
-edits and takes out only the `anvil` server (a different server of that name you had
-before the install is put back); the file is then rewritten as indented JSON. The same
-happens, edited or not, when the backup already holds the very server install writes:
-rollback cannot tell that copy from one left by an earlier install, so it takes the
-server out and rewrites the file, and does not put the backup back. A config file anvil
+edits and takes out only the `anvil` server; the file is then rewritten as indented
+JSON. A server of that name in the backup is put back when it differs from the one now
+in the file. When the two are the same, edited or not, rollback cannot tell the backup
+from one left by an earlier install: it takes the server out and rewrites the file, and
+does not put the backup back. If you had already removed the installed server by hand,
+a server of that name in the backup counts as yours and comes back. A config file anvil
 created is deleted unless you added to it. A file that is now empty gets the backup
 back. Any other file that can no longer be read as a JSON object is left as it is, and
 rollback says so. Whenever rollback cannot merge the backup back into an edited file, or
