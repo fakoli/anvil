@@ -1691,11 +1691,11 @@ None.
 ```json
 {
   "api_version": "26",
-  "engine_version": "0.6.27",
-  "display_version": "0.6.27",
+  "engine_version": "0.6.28",
+  "display_version": "0.6.28",
   "build_kind": "release_artifact",
   "commit": "abcdef123456",
-  "tag": "v0.6.27",
+  "tag": "v0.6.28",
   "tag_distance": 0,
   "dirty": false,
   "schema_version": 26,
@@ -1788,7 +1788,7 @@ object with a stable `code`, e.g.
 schema compatibility failures, which are bounded and path-free:
 
 ```json
-{"error":{"code":"schema_mismatch","database_schema":27,"direction":"newer","engine_version":"0.6.27","guidance":"Upgrade anvil-state, then restart the CLI, harness, and MCP server. Do not delete state.","remediation_code":"upgrade_engine","restart_required":true,"supported_schema":26}}
+{"error":{"code":"schema_mismatch","database_schema":27,"direction":"newer","engine_version":"0.6.28","guidance":"Upgrade anvil-state, then restart the CLI, harness, and MCP server. Do not delete state.","remediation_code":"upgrade_engine","restart_required":true,"supported_schema":26}}
 ```
 
 The server closes a backend that fails initialization. Because each tool call opens fresh
