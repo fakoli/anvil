@@ -1316,6 +1316,19 @@ class TestResolveClaimPlan:
         assert "uncommitted: dirty-00.txt, dirty-01.txt" in message
         assert message.endswith("dirty-09.txt, +2 more")
 
+    def test_claim_plan_dirty_refusal_lists_ten_files_without_a_remainder(
+        self, git_repo: Path
+    ) -> None:
+        for index in range(10):
+            (git_repo / f"dirty-{index:02}.txt").write_text("dirty\n", encoding="utf-8")
+
+        with pytest.raises(ClaimPlanError) as exc:
+            resolve_claim_plan("T002", "Shared", cwd=git_repo)
+
+        assert str(exc.value).endswith("uncommitted: " + ", ".join(
+            f"dirty-{index:02}.txt" for index in range(10)
+        ))
+
     @pytest.mark.parametrize("ahead", ["local", "remote"])
     def test_worktree_base_selects_known_descendant(
         self,

@@ -880,11 +880,19 @@ def _check_claims_direct(state_dir: Path) -> _Finding:
     now = SystemClock().now()
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        select = (
+            "SELECT id, task_id, lease_expires_at, {} FROM claims "
+            "WHERE status = 'active'"
+        )
         try:
-            rows = conn.execute(
-                "SELECT id, task_id, lease_expires_at FROM claims "
-                "WHERE status = 'active'"
-            ).fetchall()
+            try:
+                # A bundle member is released through its coordinator claim.
+                rows = conn.execute(
+                    select.format("COALESCE(bundle_claim_id, id)")
+                ).fetchall()
+            except sqlite3.OperationalError:
+                # bundle_claim_id is newer than the oldest schemas read here.
+                rows = conn.execute(select.format("id")).fetchall()
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 — degrade to info, never crash
@@ -897,13 +905,15 @@ def _check_claims_direct(state_dir: Path) -> _Finding:
 
     active = len(rows)
     stale_ids: list[str] = []
-    for claim_id, _task_id, lease_raw in rows:
+    release_ids: list[str] = []
+    for claim_id, _task_id, lease_raw, release_id in rows:
         try:
             lease = datetime.fromisoformat(str(lease_raw))
         except (TypeError, ValueError):
             continue
         if lease < now:
             stale_ids.append(str(claim_id))
+            release_ids.append(str(release_id))
 
     detail = {"active": active, "stale": len(stale_ids), "stale_claim_ids": stale_ids}
     if stale_ids:
@@ -912,7 +922,7 @@ def _check_claims_direct(state_dir: Path) -> _Finding:
             _ERROR,
             f"{len(stale_ids)} stale claim(s) with expired leases "
             f"(of {active} active). Release them with "
-            f"{_release_commands(stale_ids)}.",
+            f"{_release_commands(release_ids)}.",
             detail,
         )
     return _Finding(

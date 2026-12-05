@@ -305,6 +305,7 @@ class FixAction(BaseModel):
         For state-backend mutations (``stale_claim``) this is a
         ``anvil ...`` invocation string for audit clarity even
         though the engine reaches into the backend directly.
+        ``"not attempted"`` when the engine left the fix to a human.
     result:
         ``"applied"`` (run, succeeded), ``"skipped"`` (dry-run or no-op),
         or ``"failed"`` (exception bubbled).
@@ -319,6 +320,10 @@ class FixAction(BaseModel):
     command: str
     result: str
     error: str | None = None
+
+
+class _NotAttempted(Exception):
+    """A fix the engine leaves to a human: it ran nothing."""
 
 
 # ---------------------------------------------------------------------------
@@ -457,7 +462,10 @@ class ReconciliationEngine:
                 actions.append(FixAction(
                     kind=d.kind,
                     target_id=d.target_id,
-                    command=command,
+                    # The suggestion was not run, so it must not read as failed.
+                    command=(
+                        "not attempted" if isinstance(exc, _NotAttempted) else command
+                    ),
                     result="failed",
                     error=str(exc),
                 ))
@@ -944,6 +952,14 @@ class ReconciliationEngine:
         from anvil.state.models import EventDraft
 
         claim_id = d.payload.get("claim_id") or d.target_id
+        claim = self._backend.get_claim(claim_id)
+        if claim is not None and claim.bundle_claim_id:
+            # A member is released only with its whole bundle: a human's call.
+            raise _NotAttempted(
+                f"claim '{claim_id}' is a bundle member and the automatic fix "
+                "does not release a whole bundle; to release it, run: "
+                f"{d.suggested_fix}"
+            )
         draft = EventDraft(
             timestamp=self._clock.now(),
             actor="reconciliation",

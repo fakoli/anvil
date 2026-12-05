@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 
@@ -410,8 +411,10 @@ def test_bundle_delivery_without_a_reference_names_the_missing_options(tmp_path)
     )
     assert created.exit_code == 0, created.output
 
-    for subcommand in ("checkpoint", "reconcile"):
-        arguments = ["bundle", subcommand, "B001", "--actor", "coordinator"]
+    for subcommand, empty in itertools.product(
+        ("checkpoint", "reconcile"), ([], ["--commit", "", "--pr-url", ""])
+    ):
+        arguments = ["bundle", subcommand, "B001", "--actor", "coordinator", *empty]
         text = _invoke(tmp_path, arguments)
         assert text.exit_code == 1
         assert text.stdout == ""
@@ -419,6 +422,7 @@ def test_bundle_delivery_without_a_reference_names_the_missing_options(tmp_path)
         assert "\n" not in line, "a usage error is one line"
         assert line.startswith("Error: ")
         assert "--commit" in line and "--pr-url" in line
+        assert "commit_sha over MCP" in line and "pr_url over MCP" in line
 
         as_json = _invoke(tmp_path, [*arguments, "--json"])
         assert as_json.exit_code == 1
@@ -652,11 +656,11 @@ def test_bundle_lease_mutations_run_stale_reaper(tmp_path, monkeypatch) -> None:
     assert len(calls) == 3
 
 
-def test_stale_bundle_member_hints_release_the_coordinator_claim(
-    tmp_path, monkeypatch
-) -> None:
-    """A member claim cannot be released on its own; the hints must not offer it."""
-    import shlex
+def _stale_bundle(tmp_path, monkeypatch) -> tuple[str, list[str]]:
+    """Claim a two-member bundle, then move the clock past its lease.
+
+    Returns the coordinator claim id and the member claim ids.
+    """
     import sqlite3
     from datetime import UTC, datetime, timedelta
 
@@ -672,9 +676,21 @@ def test_stale_bundle_member_hints_release_the_coordinator_claim(
         assert prepared.exit_code == 0, prepared.output
     with sqlite3.connect(tmp_path / ".anvil" / "state.db") as conn:
         (coordinator_claim,) = conn.execute("SELECT id FROM bundle_claims").fetchone()
-    command = f'anvil release {coordinator_claim} --force --reason "stale lease"'
+        members = [row[0] for row in conn.execute("SELECT id FROM claims ORDER BY id")]
+    assert len(members) == 2 and coordinator_claim not in members
     later = datetime.now(UTC) + timedelta(days=2)
     monkeypatch.setattr("anvil.clock.SystemClock", lambda: FrozenClock(later))
+    return coordinator_claim, members
+
+
+def test_stale_bundle_member_hints_release_the_coordinator_claim(
+    tmp_path, monkeypatch
+) -> None:
+    """A member claim cannot be released on its own; the hints must not offer it."""
+    import shlex
+
+    coordinator_claim, _members = _stale_bundle(tmp_path, monkeypatch)
+    command = f'anvil release {coordinator_claim} --force --reason "stale lease"'
 
     scan = _invoke(tmp_path, ["sync"])
     assert scan.exit_code == 0, scan.output
@@ -691,3 +707,47 @@ def test_stale_bundle_member_hints_release_the_coordinator_claim(
     released = _invoke(tmp_path, shlex.split(command)[1:])
     assert released.exit_code == 0, released.output
     assert "No discrepancies found." in _invoke(tmp_path, ["sync"]).output
+
+
+def test_doctor_direct_read_hints_release_the_coordinator_claim(
+    tmp_path, monkeypatch
+) -> None:
+    """The fallback that reads state.db directly must not offer member ids either."""
+    coordinator_claim, members = _stale_bundle(tmp_path, monkeypatch)
+    # An unusable config keeps the backend from opening, which selects the fallback.
+    (tmp_path / ".anvil" / "config.yaml").write_text("events_storage: bogus\n")
+
+    doctor = _invoke(tmp_path, ["doctor", "--json"])
+    findings = {f["check"]: f for f in json.loads(doctor.stdout)["data"]["findings"]}
+
+    assert findings["state_db"]["severity"] == "error"
+    claims = findings["claims"]
+    assert claims["message"].count("anvil release ") == 1
+    assert f"`anvil release {coordinator_claim} --force`" in claims["message"]
+    assert sorted(claims["detail"]["stale_claim_ids"]) == members
+
+
+def test_sync_fix_leaves_a_stale_bundle_to_its_coordinator(
+    tmp_path, monkeypatch
+) -> None:
+    """The automatic fix does not release a bundle, and must not look as if it tried."""
+    import sqlite3
+
+    coordinator_claim, members = _stale_bundle(tmp_path, monkeypatch)
+    command = f'anvil release {coordinator_claim} --force --reason "stale lease"'
+
+    fixed = _invoke(tmp_path, ["sync", "--fix", "--yes"])
+
+    assert fixed.exit_code == 0, fixed.output
+    for member in members:
+        assert (
+            f"[FAIL] stale_claim {member}: not attempted — claim '{member}' is a "
+            "bundle member and the automatic fix does not release a whole bundle; "
+            f"to release it, run: {command}"
+        ) in fixed.output
+    assert f": {command} —" not in fixed.output
+    with sqlite3.connect(tmp_path / ".anvil" / "state.db") as conn:
+        statuses = conn.execute(
+            "SELECT status FROM claims UNION ALL SELECT status FROM bundle_claims"
+        ).fetchall()
+    assert statuses == [("active",)] * 3

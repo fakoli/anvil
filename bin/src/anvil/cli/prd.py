@@ -770,10 +770,11 @@ def prd_review(
 
         if prd_model.status.value == "approved":
             # Without this, each form of the command sends the user to the other.
+            scope = "" if prd_model.id in _DEFAULT_PRD_IDS else f" --prd {prd_model.id}"
             typer.echo(
                 "Error: PRD is already approved; there is nothing left to review "
                 "or approve. To change it, edit the PRD source and run "
-                "`anvil prd parse`; a material change returns it to draft.",
+                f"`anvil prd parse{scope}`; a material change returns it to draft.",
                 err=True,
             )
             raise typer.Exit(code=1)

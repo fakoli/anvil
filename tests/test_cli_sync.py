@@ -2279,7 +2279,9 @@ class TestTombstoneFlipsSyncStateAndIsReconciled:
         # The remote item is back: the suggested command clears the flag.
         patched_registry[_TEST_PROVIDER_ID] = _make_scripted_provider_cls()
         argv = shlex.split(drift.suggested_fix, comments=True)
-        assert argv[0] == "anvil"
+        assert argv == [
+            "anvil", "sync", "provider", _TEST_PROVIDER_ID, "--pull", "--task", "T001",
+        ]
         restored = runner.invoke(
             app,
             [*argv[1:], "--cwd", str(initialized_project)],
