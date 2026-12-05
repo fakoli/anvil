@@ -1455,9 +1455,14 @@ gaps remain separate in `missing_legacy_evidence` while the historical
 
 **Observed files.** `submit` also reads from git what the claim branch really
 changed: the files committed on the task's branch since its merge base with
-the integration base (`origin/<default>` as last fetched, else the local
-default branch). It compares that list with what was declared and with what
-was reported, and names three things:
+the base it started from. Three bases are tried: `origin/<default>` as last
+fetched (the local default branch when there is no origin), the local default
+branch, and the commit the claim recorded as its start. The one the branch is
+the fewest commits ahead of is used, and the first of them wins a tie, so
+commits that are on the local default branch but not pushed yet, or on the
+branch the claim was started on, are not taken for the task's. `submit`
+compares the list of files with what was declared and with what was reported,
+and names three things:
 
 - **Outside the claim's expected files** — a changed file that the claim's
   `expected_files` does not list. Reported only when the claim declares a
@@ -1470,8 +1475,10 @@ was reported, and names three things:
   report says so once instead of listing every file.
 
 Paths are compared the way the claim overlap check compares them: relative
-spelling, separators and case are normalized. An `expected_files` entry is
-one file path; a directory or a pattern covers nothing but itself.
+spelling, separators and case are normalized. A reported absolute path that
+lies under the project root is read as the path relative to it. An
+`expected_files` entry is one file path; a directory or a pattern covers
+nothing but itself. A renamed file is listed under its old and its new path.
 
 The report is advisory. It never changes the exit code or refuses the
 submission, and it stores nothing: it is read from git each time and is not
@@ -1498,19 +1505,25 @@ the block is always present as `data.observed_files`:
 }
 ```
 
-Each list holds at most 200 paths, and the `_count` beside it is the real
-total. When nothing was reported, `changed_not_reported` stays empty and its
-count equals `files_count`. When the comparison cannot be made, the block is
+`base_ref` names the base that was used: a ref name, or the full commit id
+when the claim's start commit was the nearest. Text shows a commit id by its
+first 12 characters. Each list holds at most 200 paths, and the `_count`
+beside it is the real total. When nothing was reported,
+`changed_not_reported` stays empty and its count equals `files_count`. When
+the comparison cannot be made, the block is
 `{"skipped": "<reason>"}` instead and text mode prints nothing. That happens
 when no branch is recorded for the task, git is missing, the directory is not
 a repository, no base resolves, git cannot diff the branch, the branch has no
 committed changes since the base, or the claim belongs to a bundle or a root
 set (one shared branch, or several repositories, is not one task's work).
 
-Two limits follow from reading the branch as a whole. A branch started from
-another unmerged branch also lists that branch's files. In a project that
-commits its event log (`events_storage: git`), the log is a committed file
-and is listed like any other.
+Two limits follow from reading the branch as a whole. A claim made on a
+branch that was cut from another unmerged branch reports only its own files,
+because the claim recorded the commit it started at. That stops holding once
+the stack is rebased, or when the branch is moved onto another unmerged
+branch after the claim: the other branch's files are then listed too. In a
+project that commits its event log (`events_storage: git`), the log is a
+committed file and is listed like any other.
 
 **Example:**
 
@@ -1633,9 +1646,10 @@ refusal).
 else. The comparison is made again from git at review time. The reported list
 is the `files_changed` stored on the task's latest evidence, and the scope is
 the `expected_files` of the claim that evidence was submitted under. The
-branch and base are the ones the merge check resolved; with
-`merge_check: "off"`, and on `--reject`, the refs are read as they stand and
-nothing is fetched.
+branch is the one recorded on that claim. The base is chosen as in `submit`,
+with the base the merge check just resolved in place of `origin/<default>` as
+last fetched; with `merge_check: "off"`, and on `--reject`, the refs are read
+as they stand and nothing is fetched.
 
 The JSON envelope carries the block under `data.observed_files` in
 review-only mode and with `--approve` or `--reject`, and under

@@ -13153,6 +13153,25 @@ def _observed_block(result: Result) -> dict[str, Any]:
     return block
 
 
+def _observed_part(result: Result, expected: dict[str, Any]) -> dict[str, Any]:
+    """The keys of *expected*, as a successful ``--json`` result has them."""
+    assert result.exit_code == 0, result.output
+    block = _observed_block(result)
+    return {key: block[key] for key in expected}
+
+
+def _project_with_origin(tmp_path: Path) -> tuple[Path, str]:
+    """An observed-files project beside a bare origin holding its default
+    branch. Returns the project and the name of that branch."""
+    project = tmp_path / "project"
+    _setup_merge_check_project(project, _OBSERVED_PRD)
+    default = _default_branch_name(project)
+    _git_out(project, "init", "--bare", str(tmp_path / "origin.git"))
+    _git_out(project, "remote", "add", "origin", str(tmp_path / "origin.git"))
+    _git_out(project, "push", "origin", default)
+    return project, default
+
+
 @pytest.mark.slow
 class TestObservedFilesSubmitApply:
     @pytest.mark.parametrize("as_json", [True, False], ids=["json", "text"])
@@ -13308,19 +13327,213 @@ class TestObservedFilesSubmitApply:
 
     @pytest.mark.parametrize("merge_check", ["advisory", "off"])
     def test_skipped_when_no_base_resolves(self, tmp_path: Path, merge_check: str) -> None:
-        """Neither an origin nor a local main/master: skipped, whether apply
-        reuses the merge check's base or resolves its own."""
-        _setup_merge_check_project(tmp_path, _OBSERVED_PRD)
+        """Neither an origin nor a local main/master, and a claim made before
+        the directory was a repository, so with no start commit on record:
+        skipped, whether apply reuses the merge check's base or resolves its
+        own."""
+        _do_init_and_plan(tmp_path, with_git=False)
         _append_config(tmp_path, f'merge_check: "{merge_check}"\n')
-        _claim_with_commit(tmp_path, "T001", {"docs/extra.md": "y\n"})
-        _git_out(tmp_path, "branch", "-m", _default_branch_name(tmp_path), "trunk")
+        first = _get_first_ready_task_id(tmp_path)
+        assert first is not None
+        _do_claim(tmp_path, first, actor="agent-test")
+        _git_out(tmp_path, "init", "--initial-branch=trunk")
+        for key, value in (("user.email", "test@test.test"), ("user.name", "Test User")):
+            _git_out(tmp_path, "config", key, value)
+        _commit_files(tmp_path, {"README.md": "initial\n"}, "initial")
+        # No branch on the claim: the one named after the task is found.
+        _git_out(tmp_path, "checkout", "-b", f"agent/{first.lower()}-work")
+        _commit_files(tmp_path, {"src/a.py": "x\n"}, "work")
         skipped = {
             "skipped": "no base ref (no remote 'origin' and no local main/master branch)"
         }
-        submit = _submit_reporting(tmp_path, "T001", "docs/extra.md", "--json")
+        submit = _invoke_cmd(
+            tmp_path,
+            [
+                "submit", first, "--commands", "pytest -q", "--files-changed", "src/a.py",
+                "--actor", "agent-test", "--json",
+            ],
+        )
         assert submit.exit_code == 0, submit.output
         assert _observed_block(submit) == skipped
-        assert _observed_block(_invoke_cmd(tmp_path, ["apply", "T001", "--json"])) == skipped
+        assert _observed_block(_invoke_cmd(tmp_path, ["apply", first, "--json"])) == skipped
+
+    @pytest.mark.parametrize("merge_check", ["advisory", "off"])
+    def test_an_unrecognized_default_branch_leaves_the_claim_start_commit(
+        self, tmp_path: Path, merge_check: str
+    ) -> None:
+        """No origin and no local main/master, so no base by name; the commit
+        the claim started from is on record and is the base."""
+        _setup_merge_check_project(tmp_path, _OBSERVED_PRD)
+        _append_config(tmp_path, f'merge_check: "{merge_check}"\n')
+        claim = _claim_with_commit(tmp_path, "T001", {"docs/extra.md": "y\n"})
+        _git_out(tmp_path, "branch", "-m", _default_branch_name(tmp_path), "trunk")
+        own = {
+            "base_ref": claim["git_metadata"]["claim_start_sha"],
+            "files": ["docs/extra.md"],
+        }
+        assert _observed_part(
+            _submit_reporting(tmp_path, "T001", "docs/extra.md", "--json"), own
+        ) == own
+        assert _observed_part(_invoke_cmd(tmp_path, ["apply", "T001", "--json"]), own) == own
+
+    def test_unpushed_commits_on_the_default_branch_are_not_the_tasks(
+        self, tmp_path: Path
+    ) -> None:
+        """The local default branch is one unpushed commit ahead of
+        ``origin/<default>`` and the claim branch starts from it. That commit
+        belongs to the base, at submit and at apply."""
+        project, default = _project_with_origin(tmp_path)
+        _commit_files(project, {"other/sibling.py": "s\n"}, "not pushed")
+        claim = _claim_with_commit(project, "T001", {"src/app.py": "x\n"})
+        own = {
+            "branch": claim["branch"], "base_ref": default, "files": ["src/app.py"],
+            "outside_scope": [], "changed_not_reported": [],
+        }
+        assert _observed_part(
+            _submit_reporting(project, "T001", "src/app.py", "--json"), own
+        ) == own
+        assert _observed_part(_invoke_cmd(project, ["apply", "T001", "--json"]), own) == own
+        assert _observed_part(
+            _invoke_cmd(project, ["apply", "T001", "--approve", "--reviewer", "rv", "--json"]),
+            own,
+        ) == own
+
+    def test_a_branch_rebased_onto_a_newer_base_reports_only_its_own_files(
+        self, tmp_path: Path
+    ) -> None:
+        """``origin/<default>`` moved on and the branch was rebased onto it, as
+        a stale merge check asks. Measured from the commit the claim started
+        at, everything the base gained would pass for the task's work."""
+        project, default = _project_with_origin(tmp_path)
+        claim = _claim_with_commit(project, "T001", {"src/app.py": "x\n"})
+        _git_out(project, "checkout", "-b", "upstream", f"origin/{default}")
+        _commit_files(project, {"base/newer.py": "n\n"}, "the base moves on")
+        _git_out(project, "push", "origin", f"upstream:{default}")
+        _git_out(project, "checkout", claim["branch"])
+        _git_out(project, "rebase", f"origin/{default}")
+        own = {
+            "branch": claim["branch"], "base_ref": f"origin/{default}",
+            "files": ["src/app.py"],
+        }
+        assert _observed_part(
+            _submit_reporting(project, "T001", "src/app.py", "--json"), own
+        ) == own
+        assert _observed_part(_invoke_cmd(project, ["apply", "T001", "--json"]), own) == own
+
+    def test_a_branch_stacked_on_an_unmerged_one_reports_only_its_own_files(
+        self, tmp_path: Path
+    ) -> None:
+        """The claim was made on a branch cut from another unmerged branch and
+        recorded the commit it started at. That commit is nearer than the
+        default branch, and text shows its id shortened."""
+        _setup_merge_check_project(tmp_path, _OBSERVED_PRD)
+        _git_out(tmp_path, "checkout", "-b", "feature/parent")
+        _commit_files(tmp_path, {"parent/only.py": "p\n"}, "unmerged parent work")
+        start = _git_out(tmp_path, "rev-parse", "HEAD")
+        _git_out(tmp_path, "branch", "feature/child")
+        claim = _claim_with_commit(
+            tmp_path, "T001", {"src/app.py": "x\n"}, branch="feature/child"
+        )
+        assert claim["git_metadata"]["claim_start_sha"] == start
+        own = {
+            "branch": "feature/child", "base_ref": start, "files": ["src/app.py"],
+            "reported_not_changed": ["src/ghost.py"],
+        }
+        assert _observed_part(
+            _submit_reporting(tmp_path, "T001", "src/app.py,src/ghost.py", "--json"), own
+        ) == own
+        assert _observed_part(_invoke_cmd(tmp_path, ["apply", "T001", "--json"]), own) == own
+        assert (
+            "Observed files (advisory): 1 file(s) committed on 'feature/child' "
+            f"since {start[:12]}."
+        ) in _invoke_cmd(tmp_path, ["apply", "T001"]).output.splitlines()
+
+    def test_scope_and_branch_are_those_of_the_claim_the_evidence_was_submitted_under(
+        self, tmp_path: Path
+    ) -> None:
+        """Rejected, re-planned with another scope and claimed again on
+        another branch: until the second claim submits, the evidence on record
+        is the first claim's, and so are the scope and the branch it is read
+        against. Neither command runs at this moment (a claim needs a ready
+        task, a review a submitted one), so the block is built directly."""
+        from anvil.cli._helpers import _open_backend
+
+        _setup_merge_check_project(tmp_path, _OBSERVED_PRD)
+        first = _claim_with_commit(tmp_path, "T001", {"docs/extra.md": "y\n"})
+        assert _submit_reporting(tmp_path, "T001", "docs/extra.md").exit_code == 0
+        rejected = _invoke_cmd(tmp_path, ["apply", "T001", "--reject", "--reason", "scope"])
+        assert rejected.exit_code == 0, rejected.output
+        _write_prd(tmp_path, _OBSERVED_PRD.replace("src/app.py, src/util.py", "docs/extra.md"))
+        for cmd in (
+            ["prd", "parse"], ["prd", "review"], ["prd", "review", "--approve"],
+            ["plan"], ["review", "tasks"],
+        ):
+            assert _invoke_cmd(tmp_path, cmd).exit_code == 0
+        second = _claim_with_commit(
+            tmp_path, "T001", {"src/app.py": "x\n"}, branch="second/try"
+        )
+        assert second["expected_files"] == ["docs/extra.md"]
+
+        observe = _packet_apply_module()._observed_files_block
+        backend = _open_backend(tmp_path / ".anvil", project_root=tmp_path)
+        try:
+            block = observe("T001", backend, tmp_path)
+            # A merge check that found no branch has no base to lend either.
+            unaided = observe("T001", backend, tmp_path, {"skipped": "no branch"})
+        finally:
+            backend.close()
+        assert block["branch"] == first["branch"]
+        assert block["files"] == ["docs/extra.md"]
+        assert block["outside_scope"] == ["docs/extra.md"]
+        assert unaided == block
+
+    def test_the_project_read_is_the_one_cwd_or_anvil_root_names(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Run from another directory, the observation reads the repository
+        the command was pointed at: by ``--cwd``, or by ``ANVIL_ROOT``."""
+        project = tmp_path / "project"
+        _setup_merge_check_project(project, _OBSERVED_PRD)
+        claim = _claim_with_commit(project, "T001", {"docs/extra.md": "y\n"})
+        own = {"branch": claim["branch"], "outside_scope": ["docs/extra.md"]}
+        (tmp_path / "elsewhere").mkdir()
+        monkeypatch.chdir(tmp_path / "elsewhere")
+
+        by_flag = runner.invoke(
+            app,
+            [
+                "submit", "T001", "--commands", "echo merged-ok",
+                "--files-changed", "docs/extra.md", "--actor", "agent-t001",
+                "--json", "--cwd", str(project),
+            ],
+            catch_exceptions=False,
+        )
+        assert _observed_part(by_flag, own) == own
+        monkeypatch.setenv("ANVIL_ROOT", str(project))
+        by_env = runner.invoke(app, ["apply", "T001", "--json"], catch_exceptions=False)
+        assert _observed_part(by_env, own) == own
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
+    def test_an_absolute_reported_path_under_the_project_is_the_file_git_names(
+        self, tmp_path: Path
+    ) -> None:
+        """Reported by its full path, directly or through a link to the
+        project, a file is the one git names. A path outside the project
+        stays as it was written."""
+        project = tmp_path / "project"
+        _setup_merge_check_project(project, _OBSERVED_PRD)
+        _claim_with_commit(project, "T001", {"src/app.py": "x\n", "src/util.py": "y\n"})
+        (tmp_path / "link").symlink_to(project)
+        outside = str(tmp_path / "elsewhere" / "notes.md")
+        reported = ",".join(
+            [str(project / "src" / "app.py"), str(tmp_path / "link" / "src" / "util.py"), outside]
+        )
+        own = {
+            "files": ["src/app.py", "src/util.py"], "changed_not_reported": [],
+            "changed_not_reported_count": 0, "reported_not_changed": [outside],
+        }
+        assert _observed_part(_submit_reporting(project, "T001", reported, "--json"), own) == own
+        assert _observed_part(_invoke_cmd(project, ["apply", "T001", "--json"]), own) == own
 
     def test_skipped_when_nothing_is_committed_on_the_branch(self, tmp_path: Path) -> None:
         """Uncommitted work is not observed, so a reported file is not called
@@ -13470,6 +13683,23 @@ class TestObservedFilesSubmitApply:
             "  Changed but not reported (500): "
             + ", ".join(paths[:10]) + ", +490 more"
         )
+
+    def test_text_shortens_a_commit_id_and_no_other_base(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Twelve characters of a 40- or 64-character commit id; a ref name
+        is printed whole, however long."""
+        for base, shown in (
+            ("a" * 40, "a" * 12),
+            ("b" * 64, "b" * 12),
+            ("c" * 41, "c" * 41),
+            ("release/" + "d" * 32, "release/" + "d" * 32),
+        ):
+            _packet_apply_module()._echo_observed_files_block({
+                "branch": "one", "base_ref": base, "files_count": 1,
+                "outside_scope": ["x.py"], "outside_scope_count": 1,
+            })
+            assert capsys.readouterr().out.splitlines()[0].endswith(f" since {shown}.")
 
 
 # ---------------------------------------------------------------------------

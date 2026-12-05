@@ -370,16 +370,27 @@ def _observed_files_block(
     result is ``{"skipped": reason}``, never an exception in `submit` or
     `apply`. Uncommitted work is not observed.
 
-    The scope and the reported list come from the task's latest evidence and
-    the claim it was submitted under. *merge_block* is the report
-    ``_merge_check_block`` built, whose branch and base are reused. Without
-    one (`submit`; `apply` with ``merge_check: off`` or ``--reject``) both
-    are resolved here from the refs as they stand: no fetch.
+    The scope, the reported list and the branch come from the task's latest
+    evidence and the claim it was submitted under; a claim with no recorded
+    branch falls back to the merge check's lookup. *merge_block* is the report
+    ``_merge_check_block`` built, whose base is reused. Without one (`submit`;
+    `apply` with ``merge_check: off`` or ``--reject``), or when it found no
+    branch, the base is resolved here from the refs as they stand: no fetch.
+
+    That base is one of three candidates, with the local default branch and
+    the commit the claim started from: ``nearest_base`` keeps the one the
+    branch is the fewest commits ahead of, so a base that lags behind where
+    the branch really started does not pass its commits off as the task's.
     """
     try:
         from anvil.claims.conflicts import compare_observed_files
         from anvil.cli.merge_check import _branch_for_task
-        from anvil.git_ops.freshness import changed_files, resolve_base
+        from anvil.git_ops.freshness import (
+            _local_default_branch,
+            changed_files,
+            nearest_base,
+            resolve_base,
+        )
 
         evidence = backend.get_latest_evidence(task_id)
         claim = backend.get_claim(evidence.claim_id) if evidence is not None else None
@@ -389,18 +400,30 @@ def _observed_files_block(
             # One branch for a whole bundle, several repositories for a root
             # set: neither diff says what this one task changed.
             return {"skipped": "the claim belongs to a bundle or a root set"}
-        project_root = (cwd or Path.cwd()).resolve()
-        if merge_block is None:
-            branch = _branch_for_task(backend, task_id, project_root)
-            if branch is None:
-                return {"skipped": "no branch recorded for this task"}
+        project_root = _resolve_project_dir(cwd)
+        branch = (claim.branch if claim is not None else None) or _branch_for_task(
+            backend, task_id, project_root
+        )
+        if branch is None:
+            return {"skipped": "no branch recorded for this task"}
+        if merge_block is None or "skipped" in merge_block:
             base = resolve_base(project_root, fetch=False)
             base_ref, base_reason = base.ref, base.reason
-        elif "skipped" in merge_block:
-            return {"skipped": merge_block["skipped"]}
         else:
-            branch = merge_block["branch"]
             base_ref, base_reason = merge_block["base_ref"], merge_block["base_reason"]
+        started = claim.git_metadata if claim is not None else None
+        base_ref = (
+            nearest_base(
+                branch,
+                [
+                    base_ref,
+                    _local_default_branch(project_root),
+                    started.claim_start_sha if started is not None else None,
+                ],
+                cwd=project_root,
+            )
+            or base_ref
+        )
         if base_ref is None:
             return {"skipped": f"no base ref ({base_reason})"}
         files, why = changed_files(base_ref, branch, cwd=project_root)
@@ -416,11 +439,28 @@ def _observed_files_block(
             **compare_observed_files(
                 files,
                 claim.expected_files if claim is not None else [],
-                evidence.files_changed if evidence is not None else [],
+                [
+                    _project_relative(path, project_root)
+                    for path in (evidence.files_changed if evidence is not None else [])
+                ],
             ),
         }
     except Exception as exc:  # noqa: BLE001 — advisory: never break submit/apply
         return {"skipped": f"files not observed ({type(exc).__name__}: {exc})"}
+
+
+def _project_relative(path: str, root: Path) -> str:
+    """An absolute *path* under *root* as git names it: relative to the root,
+    with posix separators. Any other path as it was written."""
+    import os
+
+    if os.path.isabs(path):
+        for spelling in (path, os.path.realpath(path)):
+            try:
+                return Path(spelling).relative_to(root).as_posix()
+            except ValueError:
+                continue
+    return path
 
 
 def _echo_observed_files_block(block: dict[str, Any]) -> None:
@@ -439,9 +479,12 @@ def _echo_observed_files_block(block: dict[str, Any]) -> None:
     ]
     if not findings:
         return
+    base = str(block["base_ref"])
+    if len(base) in (40, 64) and not base.strip("0123456789abcdef"):
+        base = base[:12]  # a commit id, not a ref name
     typer.echo(
         f"Observed files (advisory): {block['files_count']} file(s) committed on "
-        f"'{_inert(block['branch'])}' since {_inert(block['base_ref'])}."
+        f"'{_inert(block['branch'])}' since {_inert(base)}."
     )
     for label, paths, count in findings:
         if not paths:  # nothing was reported: said once, not once per file

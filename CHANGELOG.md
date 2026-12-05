@@ -44,15 +44,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   conflict is not listed again.
 - `anvil submit` and `anvil apply` now report what the task's branch really
   changed (#299). They read from git the files committed on the branch since
-  its merge base with the integration base, and say which of them are outside
-  the claim's `expected_files` (only when the claim declares a scope), which
-  reported files the branch did not change, and which changed files were not
-  reported. Text mode adds a short block only when there is something to say;
-  `--json` always carries `data.observed_files`, with at most 200 paths per
-  list and the real totals beside them, or `{"skipped": "<reason>"}` when the
-  comparison cannot be made. The report is advisory and nothing is stored: it
-  never changes an exit code or a review decision, and it covers committed
-  changes only. `submit` does not fetch.
+  its merge base with the base it started from, and say which of them are
+  outside the claim's `expected_files` (only when the claim declares a scope),
+  which reported files the branch did not change, and which changed files were
+  not reported. The base is the nearest of three: `origin/<default>` as last
+  fetched, the local default branch, and the commit the claim recorded as its
+  start, so commits not pushed yet or made on the branch the claim started on
+  are not taken for the task's. Text mode adds a short block only when there
+  is something to say. `--json` carries the block as `data.observed_files` on
+  `submit` and on `apply` in review-only mode and with `--approve` or
+  `--reject`, and as `error.observed_files` on a strict merge refusal, with at
+  most 200 paths per list and the real totals beside them, or
+  `{"skipped": "<reason>"}` when the comparison cannot be made. The report is
+  advisory and nothing is stored: it never changes an exit code or a review
+  decision, and it covers committed changes only. `submit` does not fetch.
 
 ### Changed
 
