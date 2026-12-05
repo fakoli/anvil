@@ -588,12 +588,14 @@ regress tasks that have already advanced past `drafted`.
   partition (conflict-group inference still spans all PRDs). Omit for the
   default PRD (`.anvil/prd.md`).
 - `--no-llm` *(flag)* — disable the LLM task-generation backstop. When the
-  PRD has at least one feature and no tasks, the default behaviour calls the
-  LLM to generate tasks. The generated section is appended to `prd.md` only
-  when the PRD has no `## Tasks` heading; with a heading already there (empty,
-  or holding only a comment) nothing is written and the plan ends with 0
-  tasks. With `--no-llm` the command fails loudly instead so tasks can be
-  authored manually.
+  PRD has at least one feature and no `## Tasks` heading, the default
+  behaviour calls the LLM to generate tasks and appends them to `prd.md`.
+  With a heading already there and no task under it (empty, or holding only
+  a comment) the LLM is not called: nothing is written, the plan ends with 0
+  tasks and, in text mode, a note on stderr says to author tasks under the
+  heading or remove it (`--json` prints no note). With
+  `--no-llm` the command fails loudly instead so tasks can be authored
+  manually.
 - `--prune-force` *(flag)* — force-delete orphan tasks (removed from
   `prd.md`) that have already advanced past `ready` status (claimed /
   in_progress / needs_review / etc.). Without it, such orphans make `plan`
@@ -1040,7 +1042,11 @@ Emits a `claim.released` event with the optional reason.
 
 - `0` — claim released.
 - `1` — `CLAIM_ID` not found, already released, or owned by another actor
-  without `--force`; or the state checks refuse the release (`--json`: code
+  without `--force`; or the claim belongs to a bundle member, with or without
+  `--force`. A member's claim is released with its bundle, by the coordinator:
+  `anvil bundle release <bundle>`. Once the bundle's lease has expired the
+  member claim has ended with it, and the refusal says there is nothing to
+  release. Also `1` when the state checks refuse the release (`--json`: code
   `event_rejected`). One such case is a stale claim whose task another claim
   now holds: releasing it would take the task away from that holder.
 

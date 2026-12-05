@@ -1296,12 +1296,12 @@ feature/task graph, runs dependency + conflict-group inference, promotes
 A refusal or losing Git lineage cannot leave a partial or mismatched graph. Mirrors
 `anvil plan`.
 
-`use_llm` defaults to `true`: when the PRD has features but no tasks, the
+`use_llm` defaults to `true`: when the PRD has features but no `## Tasks` heading, the
 deterministic parser yields zero tasks, so `plan_tasks` calls the LLM task-generation
-backstop. When the PRD has no `## Tasks` heading it appends the generated `## Tasks`
-section to `prd.md` and re-parses before any events are emitted; with a heading already
-there (empty, or holding only a comment) nothing is written and the call returns
-`task_count=0` with `llm_generated=true`. The provider defaults to the Claude subscription via the Agent SDK; pin
+backstop, appends the generated `## Tasks` section to `prd.md`, and re-parses before any
+events are emitted. With a heading already there and no task under it (empty, or holding
+only a comment) the LLM is not called: `prd.md` is left as it is and the call returns
+`task_count=0` with `llm_generated=false`. The provider defaults to the Claude subscription via the Agent SDK; pin
 `codex`, or an API provider (`anthropic`/`bedrock`/`custom`/`openai`) together with
 `llm_allow_api: true`, in `.anvil/config.yaml`. `llm_fallback: true` (env auto-detect) also
 requires `llm_allow_api: true`, and `llm_provider: harness` makes the backstop refuse rather
@@ -1353,7 +1353,7 @@ default partition.
 `warnings` mirrors the bounded parse errors surfaced as warnings during plan
 (matching the CLI); the adjacent count fields disclose omitted diagnostics.
 `llm_generated` is `true` when this call drafted a `## Tasks` section via the LLM backstop
-(the draft is appended to `prd.md` only when the PRD had no `## Tasks` heading); `llm_provider` names the resolved provider in that case, else
+and appended it to `prd.md`; `llm_provider` names the resolved provider in that case, else
 `null`. `pruned_task_ids` / `pruned_feature_ids` list any IDs deleted by the orphan-prune
 step (empty when nothing was pruned).
 
