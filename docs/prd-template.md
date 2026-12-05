@@ -498,7 +498,10 @@ structured fields and an optional free-form description paragraph.
 ### T001: <Task Title>
 ```
 
-IDs must be zero-padded to three digits: `T001`, `T002`, etc. Subtasks are authored
+Write IDs as `T` plus at least three digits: `T001`, `T002`, etc. A shorter id
+such as `### T1:` is not read as an id: the whole heading becomes the title and the
+task gets the next automatic id (a separator form such as `### T-1:` is a parse
+error). Subtasks are authored
 the same way under their parent's ID (`### T001.1:`, `### T001.2:`); `anvil expand
 T001 --use-llm` proposes them but does not write them.
 

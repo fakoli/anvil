@@ -96,14 +96,17 @@ Suggested fix: `anvil sync --fix --yes` will offer to delete the branch.
 
 ### 2. Orphan packets
 
-A packet file `packets/<task-id>.md` exists but no corresponding task is
+A packet file `packets/<task-id>.md` (for a qualified id, `:` becomes `-`:
+`packets/release-T001.md`) exists but no corresponding task is
 present in SQLite. Often caused by a task being deleted (manually or by replay
 inconsistency) while its evidence packet remained on disk.
 
 How to detect:
 - `Glob` for `packets/*.md` to enumerate packet files
-- Compare each file stem against `anvil list --json` task IDs
-- Mismatches are orphans
+- Compare each file stem against the `anvil list --json` task IDs, both as
+  written and with path-unsafe characters replaced by `-` (a named-PRD task
+  `release:T001` is stored as `packets/release-T001.md`)
+- A stem that matches neither form is an orphan
 
 Suggested fix: archive or delete the orphan packet file.
 

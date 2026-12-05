@@ -17,8 +17,8 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Changed
 
-- The project is now presented as **Anvil State** in the documentation, package
-  metadata, plugin listings, and the CLI help text. Nothing a client depends on
+- The project is now presented as **Anvil State** in the documentation, plugin
+  manifests, plugin listings, and the CLI help text. Nothing a client depends on
   moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
   import package, the MCP server id, the state directory, and the environment
   variables are unchanged.

@@ -124,7 +124,8 @@
     etc.).
   - `2` — meaning is command-specific: for `sync` / `sync github` /
     `sync provider` it means one or more tasks parked awaiting
-    `manual_merge` resolution; a handful of other commands (`mcp-config`,
+    `manual_merge` resolution (not reachable today: no mapping can be set to
+    `manual_merge`); a handful of other commands (`mcp-config`,
     `install`, `deps`, the native-harness gates) reuse `2` for their own
     bad-request / block outcomes — see each command's own Exit codes. `deps`
     exits `2` for a bad request only in human mode; with `--json` the same
@@ -1042,8 +1043,9 @@ anvil release C002 --force --reason "actor abandoned"
 expiry and last-heartbeat timestamp. Use this from a long-running agent loop
 to prevent the stale-claim reaper from reclaiming the task mid-flight.
 Renewal is progress-gated: the lease is extended only when the claim shows
-progress since the last heartbeat (a changed expected file or an accepted
-progress attestation). Otherwise the command prints "Renew declined" and
+progress since the last heartbeat (a hook-recorded `file_changed` event on one
+of the claim's expected files, or an accepted progress attestation; an edit made
+without the file-change hook does not count). Otherwise the command prints "Renew declined" and
 leaves the lease unchanged.
 
 **Positional arguments:**

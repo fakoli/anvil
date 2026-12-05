@@ -64,7 +64,7 @@ Returns the single highest-priority `ready` task with no unmet dependencies and 
 
 If the user wants to see the full ready queue rather than the top pick, run `anvil list --status ready` yourself and present it.
 
-If `next` returns nothing, the queue is empty, fully claimed, or PRD-gated. Run `anvil status` yourself and diagnose inline. The claim gate is **per-PRD**: each task is gated by its OWNING PRD's status, not by the project-total `PRD:` line under `PROJECT TOTAL`. So read the per-PRD blocks (`PRD <id> (<status>)`, each with its own `Tasks:` and `Active claims:` lines) — find the block whose status is not `approved` yet still shows a non-zero ready count: that PRD's gate is closed and is hiding its ready tasks from `next`. On a multi-PRD project the project-total `PRD:` line can read `approved` while a specific PRD owning the ready task is still `draft`, so do **not** conclude "the gate is open" from that line alone. Tell the user which PRD is blocking and to run `anvil prd review --prd <id>` (then `--approve`) on it.
+If `next` returns nothing, the queue is empty, fully claimed, blocked by dependencies or conflict groups, or withheld by the accept-rate governor (`anvil next --json` reports why in `withheld_reason`). `next` does **not** check PRD approval: it can recommend a `ready` task whose owning PRD is not `approved`, and `anvil claim` then refuses with `owning PRD is not bound to an exact approved canonical revision`. The claim gate is **per-PRD**: each task is gated by its OWNING PRD's status, not by the project-total `PRD:` line under `PROJECT TOTAL`. When a claim is refused that way, run `anvil status` yourself and read the per-PRD blocks (`PRD <id> (<status>)`, each with its own `Tasks:` and `Active claims:` lines): the block whose status is not `approved` is the closed gate. On a multi-PRD project the project-total `PRD:` line can read `approved` while a specific PRD owning the ready task is still `draft`, so do **not** conclude "the gate is open" from that line alone. Tell the user which PRD is blocking and to run `anvil prd review --prd <id>` (then `--approve`) on it.
 
 ---
 
@@ -269,7 +269,7 @@ For **decision-presentation discipline** — how to surface multi-option choices
 
 ## Common Pitfalls
 
-- **Claiming while PRD is still `draft`.** The claim gate checks the PRD status and raises `ClaimError` before touching anything else (only `approved` passes). Run `anvil prd review`, then `--approve`, first.
+- **Claiming while PRD is still `draft`.** `anvil claim` refuses with `Error: owning PRD is not bound to an exact approved canonical revision` (JSON code `prd_source_unapproved`) before touching anything else; only `approved` passes. Run `anvil prd review`, then `--approve`, first.
 - **Ignoring the `agent_suitability` score.** Claiming a task scored `1` or `2` with an unsuitable model can consume an entire lease and produce output that needs complete rework. Check `anvil show TASK_ID` before committing.
 - **Ignoring the echoed expiry on long sessions.** Bundled PostToolUse heartbeats attempt progress-gated renewal, but they do not extend a claim without qualifying progress. Inspect status and run `anvil renew CLAIM_ID` before expiry when work is genuinely continuing.
 - **Calling `renew` after the lease has already expired.** `renew` raises `ClaimError` on an expired lease — the lease cannot be extended retroactively. Re-claim the task after it returns to `ready`.

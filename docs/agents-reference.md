@@ -112,7 +112,7 @@ Edit and Write are scoped strictly to producing sync-report files under `.anvil/
 
 **The four reconciliation checks:**
 1. **Orphan branches** — git branch whose embedded task ID is not present in `anvil list --json`.
-2. **Orphan packets** — packet file `packets/<TASK_ID>.md` with no matching task in SQLite.
+2. **Orphan packets** — packet file `packets/<TASK_ID>.md` (a qualified id is stored with `:` replaced by `-`) with no matching task in SQLite.
 3. **Stale claims** — claim row in SQLite with no matching worktree at the expected path. (The engine's own `stale_claim` check, reported by `anvil sync`, is an active claim whose lease has expired.)
 4. **Missing sync_mappings** — task with sync evidence (events log shows `sync.push.completed`) but no row in `sync_mappings`.
 

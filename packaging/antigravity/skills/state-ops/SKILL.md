@@ -158,7 +158,7 @@ Run `anvil claim T001` to acquire the lease.
 
 This is the standard agent-loop entry point. Run it instead of manually scanning `list` output when the goal is simply to find work. After `next` returns a task ID, run `show TASK_ID` to read the full detail before claiming.
 
-If `next` finds nothing claimable, it prints that the queue is empty (exit 0 — an empty queue is not an error; with `-q`/`--quiet` it prints nothing and exits 3 instead). Check `status` — the queue is either empty, fully claimed, or PRD-gated.
+If `next` finds nothing claimable, it prints that the queue is empty (exit 0 — an empty queue is not an error; with `-q`/`--quiet` it prints nothing and exits 3 instead). Check `status` — the queue is either empty, fully claimed, blocked, or withheld by the accept-rate governor. An unapproved PRD does not hide tasks from `next`; it makes `anvil claim` refuse.
 
 ### Step 5 — Check for conflicts
 

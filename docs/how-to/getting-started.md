@@ -218,7 +218,7 @@ anvil claim T001
 #   Run `anvil renew CBA2432F4 --actor cc80db5f1e33f5f6` to extend the lease before it expires.
 ```
 
-Claim IDs are random — yours will not be `CBA2432F4` — and the lease defaults to 240 minutes; `anvil renew <claim-id>` extends it once progress has been observed (a change to the task's files, or an attested progress artifact). The claim also created the `agent/t001-implement-uppercase-cli` branch in **your project's** git repo (state lives in the workspace, branches live where the code is).
+Claim IDs are random — yours will not be `CBA2432F4` — and the lease defaults to 240 minutes; `anvil renew <claim-id>` extends it once progress has been observed (a `file_changed` event recorded by the file-change hook for one of the task's expected files, or an accepted progress attestation; in a plain shell without hooks, editing a file does not count). The claim also created the `agent/t001-implement-uppercase-cli` branch in **your project's** git repo (state lives in the workspace, branches live where the code is).
 
 ```bash
 anvil packet T001
