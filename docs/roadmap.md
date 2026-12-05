@@ -16,8 +16,8 @@ can check for itself.
 - **Published measurements.** How often an incomplete or fabricated submission
   gets through each gate mode, and how often the reviewing agent passes work
   it should not.
-- **Portable proofs.** Export an acceptance proof to an existing proof format,
-  so it can be checked without Anvil State.
+- **Proof export to a standard format.** Export an acceptance proof to an
+  existing proof format, so it can be checked without Anvil State.
 
 ## Next: more places to sync
 

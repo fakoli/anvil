@@ -16,12 +16,14 @@ For architectural depth, see
 No. Canonical state lives locally (SQLite + JSONL) — by default in a
 per-project workspace under your **home** directory,
 `~/.anvil/workspaces/<dir>-<hash8>/.anvil/`, not inside your repo. Run
-`anvil status` to see the exact resolved path, or set
+`anvil status --path-only` to see the exact resolved path, or set
 `ANVIL_STATE_LAYOUT=local` to keep state in-repo at `./.anvil/` instead.
 GitHub Issues is an opt-in *sync target* via the
-bidirectional sync engine — never the source of truth. The CLI works fully
-offline; `init`, `plan`, `claim`, `submit`, and `apply` make zero network
-calls.
+bidirectional sync engine — never the source of truth. The CLI works
+offline. Two commands reach out when they can: `apply` fetches `origin` for
+its merge-freshness check (set `merge_check: off` to skip; it falls back to
+the local base offline), and `plan` calls the LLM planner only when the PRD
+has no `## Tasks` section (`--no-llm` disables it).
 
 If you do want GitHub Issues as an external projection (so non-developers can
 read and comment in a familiar surface), set `GITHUB_REPOSITORY` and either
@@ -43,9 +45,10 @@ in `bin/src/anvil/planning/` and run with no network.
 
 The three optional `--use-llm` augmentations do not require an API key
 either: by default they run through the Claude Agent SDK subscription
-path (no API key — it uses your existing `claude` CLI login), with
-`ANTHROPIC_API_KEY`, Bedrock, and OpenAI-compatible custom endpoints as
-configurable alternatives. `plan --use-llm` extends short task
+path (no API key — it uses your existing `claude` CLI login). The
+configurable alternatives are `codex` (subscription), `harness` (no model
+calls), and the API providers `openai`, `anthropic`, `bedrock`, and `custom`,
+which need `llm_allow_api: true`. `plan --use-llm` extends short task
 descriptions, `score --use-llm` adds a trade-off paragraph to the
 explanation, and `expand --use-llm` proposes sub-tasks for tasks with
 `complexity >= 4`. The numeric scores, task IDs, dependencies, and status
@@ -53,8 +56,9 @@ transitions are never touched by the model — the LLM layer is strictly
 additive.
 
 `expand` is the only command that *requires* `--use-llm`; everything else
-has a deterministic baseline. For the API-key providers, the default model
-is `claude-sonnet-4-6` with ephemeral prompt caching on by default.
+has a deterministic baseline. For the Anthropic and Bedrock providers, the
+default model is `claude-sonnet-4-6` with ephemeral prompt caching on by
+default.
 
 See [`llm.md`](llm.md) for the full augmentation contract.
 
@@ -63,7 +67,7 @@ See [`llm.md`](llm.md) for the full augmentation contract.
 Any MCP-compatible runtime, and any agent that can run a shell command. The
 plugin is built first for Claude Code (where the skills, agents, and hooks
 compose natively), but the CLI and FastMCP stdio server are runtime-neutral.
-Claude Code, Codex, OpenClaw, and Pi get a native integration; Cursor,
+Claude Code, Codex, OpenClaw, Pi, and Antigravity get a native integration; Cursor,
 VS Code / Copilot, Windsurf, Zed, Amp, OpenCode, Roo, Cline, Continue, Goose,
 Gemini CLI, and OpenHands connect over MCP.
 [Using anvil on any harness](how-to/using-anvil-on-any-harness.md) has the
@@ -80,9 +84,9 @@ Two surfaces are always available:
   envelopes.
 
 When a harness has no MCP client, the CLI is the fallback: anything that can
-run a shell command can drive the same loop. Hooks are Claude
-Code-specific because they use the SessionStart / PreToolUse / PostToolUse
-contract — agents in other runtimes still get full coordination via
+run a shell command can drive the same loop. Hooks run where the harness
+supports them (Claude Code, Codex, Antigravity; OpenClaw via its plugin) —
+agents in other runtimes still get full coordination via
 claims + leases, just without the editor-time warning.
 
 See [`architecture.md` § CLI / MCP / hooks surface](architecture.md).
@@ -94,18 +98,20 @@ See [`architecture.md` § CLI / MCP / hooks surface](architecture.md).
 ### My claim lease expired — what happens to my task?
 
 The next mutating CLI or MCP call invokes `detect_and_release_stale()`,
-which releases your expired lease with `release_reason="stale"`. The task
+which marks your expired claim `stale` with `release_reason="lease_expired"`. The task
 returns to `ready` and becomes available to other actors. The audit event
 preserves the original claimant, so the history is not lost.
 
 To resume work yourself, run `anvil claim T001` again. If another
 actor claimed it in the meantime, the call exits non-zero with
-`task already claimed by <actor>`; pass `--force` to take it over (logged
-in the audit trail), or run `anvil next` to pick a different
+`Task 'T001' cannot be claimed: status is 'claimed', expected 'ready'`; to
+take it over, run `anvil release <claim-id> --force` and then claim again
+(logged in the audit trail), or run `anvil next` to pick a different
 ready task.
 
 Default lease is 240 minutes (configurable in the resolved `config.yaml`); the lease is extended
-by `anvil renew <claim-id>` or by the MCP `renew_claim` tool. Long-running
+by `anvil renew <claim-id>` or by the MCP `renew_claim` tool, once progress
+has been observed since the last heartbeat. Long-running
 work should heartbeat every few minutes — see
 [`architecture.md` § Concurrency model](architecture.md) for the four
 layered mechanisms (SQLite WAL + `BEGIN IMMEDIATE`, leases, heartbeats,
@@ -121,20 +127,20 @@ Full walkthrough: [`how-to/claiming-and-shipping-a-task.md`](how-to/claiming-and
 
 First to call `claim` wins. The claim transaction runs inside SQLite's
 `BEGIN IMMEDIATE` mode, so concurrent claimers serialize at the database
-layer. The losing call exits non-zero with `task already claimed by <actor>`
-and prints the active claim id and lease expiry.
+layer. The losing call exits non-zero with
+`Task 'T001' cannot be claimed: status is 'claimed', expected 'ready'`.
 
 The losing actor's options:
 
 - Run `anvil next` to get the next ready task with no conflict.
 - Wait for the lease to expire or for the holder to `release` voluntarily.
-- Pass `--force` to override (logged as a `claim.force_released` event so
-  the takeover is auditable).
+- Run `anvil release <claim-id> --force`, then claim again (logged as a
+  `claim.released` event with `force: true` so the takeover is auditable).
 
 A second safety layer catches overlap *before* the claim attempt: if the
 target task shares a `ConflictGroup` with an already-claimed task,
-`anvil next` will not surface it and `claim` will warn via
-pre-claim conflict check. See
+`anvil next` will not surface it and `claim` refuses unless you pass
+`--force`. See
 [`architecture.md` § Concurrency model](architecture.md).
 
 ### Does `--use-llm` cost money?
@@ -216,7 +222,7 @@ active lease. Every entry's `command` runs the shell-free dispatcher —
 `uv run --project bin python -P -m anvil.cli hook dispatch <name>` — there is
 no `.sh` script file for the manifest to resolve.
 
-To disable one hook without uninstalling the plugin, delete or comment out
+To disable one hook without uninstalling the plugin, delete
 its block in `hooks.json` and restart your Claude Code session. To turn
 every hook off at once, disable or uninstall the anvil plugin through your
 harness's plugin configuration; every hook also fast-paths to a silent
@@ -245,8 +251,12 @@ under your home directory, keyed by the project's canonical git repo:
 ├── state.db            # SQLite, WAL mode — the canonical state
 ├── events.jsonl        # append-only audit log (replay source)
 ├── prd.md              # PRD source (you edit this)
-└── packets/            # generated work packets (per-task markdown / json)
+├── packets/            # generated work packets (per-task markdown / json)
+└── proofs/             # signed acceptance proofs (one JSON per approval)
 ```
+
+The signing key is not in this directory: it is per user, at
+`~/.anvil/keys/ed25519.pem` (or under `$ANVIL_KEYS_DIR`).
 
 `<dir>-<hash8>` is the repo basename plus a short hash of its absolute
 path, so two projects that share a folder name never collide, and every git
@@ -269,8 +279,10 @@ state durable:
   - **Commit everything.** State, audit log, and packets all survive
     `git clone`. Simplest for solo work or small teams. Beware:
     `state.db` is binary and merge conflicts are unrecoverable manually
-    (use replay instead).
-  - **Gitignore `state.db`** (and `*.wal`, `*.shm`) but commit
+    (use replay instead). A committed `config.yaml` cannot enable API
+    planning or a custom endpoint; set those in the global config or the
+    environment.
+  - **Gitignore `state.db`** (and `state.db-wal`, `state.db-shm`) but commit
     `events.jsonl`. The replay guarantee means `state.db` is regenerable
     from the event log; this avoids binary merge conflicts while
     preserving audit history across clones.
@@ -321,9 +333,11 @@ cp -R "$STATE_DIR" "/backup/location/anvil-$(date +%Y-%m-%d)"
 ```
 
 That captures `state.db`, `events.jsonl`, `prd.md`, `config.yaml`, and any
-generated packets. Quiesce every Anvil writer before a file-level copy or
+generated packets and signed proofs. The signing key lives outside the state
+directory, at `~/.anvil/keys/ed25519.pem` (or under `$ANVIL_KEYS_DIR`), so
+back it up separately. Quiesce every Anvil writer before a file-level copy or
 restore, and preserve the complete state directory as one unit, including any
-`*.wal` and `*.shm` sidecars. Do not copy only the live database or discard its
+`state.db-wal` and `state.db-shm` sidecars. Do not copy only the live database or discard its
 sidecars.
 
 The replay guarantee (see next question) means `events.jsonl` alone is
@@ -411,7 +425,7 @@ the Linear case step by step.
 
 Per-provider acceptance criteria: provider module + transport (GraphQL or REST) + full-lifecycle
 respx tests + live nightly workflow gated on the provider's API key secret +
-`anvil sync <provider_id> --health` works.
+`anvil sync provider <provider_id> --health` works.
 
 Provider config schemas in `config.yaml` are co-required with the first
 new provider.
@@ -437,6 +451,6 @@ Three contribution shapes most appreciated right now:
   workflow is committed yet).
 
 For new architectural choices (a second backend, a daemon, a webhook
-listener), write a SPEC-FIRST design doc under `docs/specs/` before
-opening a PR — the SPEC-FIRST roadmap items are the precedents to
+listener), write a design doc under `docs/specs/` before
+opening a PR — the existing specs there are the precedents to
 mirror.

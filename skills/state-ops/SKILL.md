@@ -12,7 +12,7 @@ Read the canonical SQLite state that anvil maintains: project summary, task inve
 ## When to Use
 
 - When orienting before starting a work session — run `status` first, always.
-- Before claiming a task — confirm the PRD has passed review (`reviewed` or `approved`) and the task is `ready`.
+- Before claiming a task — confirm the PRD is `approved` and the task is `ready`.
 - When a claim was interrupted and the state of the queue is unclear.
 - When multiple agents are active and conflict risk is non-trivial.
 - When a task shows as `blocked` and the blocker chain needs tracing.
@@ -78,7 +78,7 @@ Run this first. The output orients every subsequent decision — it answers whet
 
 Key signals to look for:
 
-- `PRD: draft` — the claim gate is closed. No task can be claimed until the PRD reaches `reviewed` or `approved`. Proceed to the `prd` skill instead.
+- `PRD: draft` — the claim gate is closed. No task can be claimed until the PRD is `approved`. Proceed to the `prd` skill instead.
 - `Tasks: N total (0 ready, ...)` — all tasks are either upstream of ready or already active. Check blockers or the plan skill.
 - `(... 0 blocked)` becoming non-zero — identify which tasks are blocked before picking new work.
 - `Active claims: N` — determine whether adding another claim creates conflict risk.
@@ -236,13 +236,13 @@ Example of a PRD-gated project:
 active-claims:0 ready-tasks:8 blockers:0 prd-status:draft
 ```
 
-The second example blocks claiming even though `ready-tasks` is non-zero — the PRD gate is enforced by the claims manager, not by the `ready-tasks` count. A `draft` (or `rejected`) PRD blocks; `reviewed` or `approved` clears the gate.
+The second example blocks claiming even though `ready-tasks` is non-zero — the PRD gate is enforced by the claims manager, not by the `ready-tasks` count. Only an `approved` PRD clears the gate; `draft`, `reviewed`, `rejected` block.
 
 ---
 
 ## Common Pitfalls
 
-- **Claiming before the PRD passes review.** The claims manager enforces this gate — `anvil claim` errors while the PRD is `draft` or `rejected`. A `reviewed` or `approved` PRD clears the gate. Run `anvil status` first and check the `PRD:` line before attempting any claim.
+- **Claiming before the PRD is approved.** The claims manager enforces this gate — `anvil claim` errors until the PRD is `approved`. Run `anvil status` first and check the `PRD:` line before attempting any claim.
 - **Manually editing the state database.** Do not open the SQLite `state.db` directly to fix state. Every mutation should go through the CLI so the change is recorded in the event log. Manual edits produce state that cannot be replayed or audited.
 - **Assuming stale claims block the queue.** Stale leases are detected and cleared automatically on the next CLI or MCP operation — no manual intervention is needed. Wait one cycle (run any `anvil` command) and the task returns to `ready`.
 - **Confusing `conflicts` (file overlap) with `blockers` (dependency blockers).** `status` reports both separately. `blockers` are tasks stuck in `blocked` status due to unmet task dependencies. `conflicts` are active claims that overlap on files. Address them differently.

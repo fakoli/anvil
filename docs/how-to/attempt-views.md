@@ -1,6 +1,6 @@
 # Bounded current-attempt reads
 
-`anvil.attempt_view.read_attempt_view(state_dir, task_id, *, prd_id=None, limits=None)`
+`anvil.attempt_view.read_attempt_view(state_dir, task_id, *, prd_id=None, limits=None, observation_at=None, bundle=False)`
 is the observational Python read core behind `anvil packet TASK_ID --attempt` and
 the `get_attempt_view` MCP tool. Pass the state directory already
 resolved by Anvil; do not assume that a checkout contains its own `.anvil` directory.
@@ -16,8 +16,8 @@ metrics. Legacy reviews without an exact attempt binding remain explicitly unkno
 
 `history` separately labels earlier claims, evidence, and reviews. Its counts are
 totals including current records; `overflow: false` means the read is complete.
-There is no truncated-success result and no historical-reference retrieval API in
-this first slice. If mandatory facts or associated history cannot fit, the entire
+There is no truncated-success result and no historical-reference retrieval API.
+If mandatory facts or associated history cannot fit, the entire
 read refuses. `events` retains exact scoped event IDs, causal order, actor, native
 timestamps, and allowlisted identity/status facts for timing composition.
 
@@ -64,7 +64,10 @@ digests, capture times, and measured command intervals when native evidence has
 them. Capture-only duration remains unknown.
 
 Local acceptance and bundle/claim status do not prove source delivery or external
-custody release. `mutation_authority` is false; `source_delivery`, runner stop,
-external owner state, and unsupported acceptance invalidation state are explicitly
-unknown. The returned root binding identifies the retained reservation and
-digests; only the resource owner's current state can authorize its use.
+custody release. `mutation_authority` is false; runner stop and external owner
+state are explicitly unknown. `source_delivery` is `unknown` unless the task
+belongs to a bundle; it then lists each bundle's recorded status and checkpoint,
+with `deployed` unknown and `checkpoint_is_delivery_proof` false.
+`acceptance.invalidation` carries a recorded invalidation, or null. The returned
+root binding identifies the retained reservation and digests; only the resource
+owner's current state can authorize its use.

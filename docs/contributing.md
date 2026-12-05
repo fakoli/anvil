@@ -31,6 +31,16 @@ same pytest selection. The four partitions are disjoint and cover that entire
 selection. A single partition is partial verification. Do not put this option
 in inherited `PYTEST_ADDOPTS`, where it could silently narrow nested test runs.
 
+## Lint and type checks
+
+CI also enforces the repository-wide Ruff baseline and type-checks three
+modules with mypy. Run both before opening a pull request:
+
+```sh
+(cd bin && uv run --locked ruff check ..)
+uv run --project bin --locked mypy bin/src/anvil/mcp_server.py bin/src/anvil/planning/scoring.py bin/src/anvil/cli/plan.py
+```
+
 ## Working on the docs site
 
 The site is MkDocs Material, built from `docs/` and `mkdocs.yml`. CI builds it

@@ -22,7 +22,7 @@ anvil describe --json
 The response must contain all of the following before a version-1 consumer
 continues:
 
-- `api_version == "21"` for this engine release;
+- `api_version == "26"` for this engine release;
 - `operation_catalog.catalog_version == 1`;
 - the required `operation_id` with `operation_version == 1`;
 - the exact version-1 input, output, and error schema resource paths published
@@ -44,8 +44,8 @@ schema; it does not perform generic discovery negotiation. It validates the
 supported version-1 operation/schema headers, typed API metadata, complete
 canonical payload, applied limits and digest. The observed discovery API is
 reported as provenance, not interpreted as proof of compatibility or source
-identity. A deployment may use an independently qualified API20 reader alongside
-this API23 engine when its canonical version-1 snapshot contract matches.
+identity. A deployment may use an independently qualified older-API reader alongside
+this API26 engine when its canonical version-1 snapshot contract matches.
 Operators must qualify each pinned reader against canonical project controls;
 this adapter policy does not authorize generic consumers to ignore their pinned
 discovery API or permit migration, fallback or direct database reads.

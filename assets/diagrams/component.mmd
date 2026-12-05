@@ -4,13 +4,13 @@ graph TD
 
     subgraph Entry["Entry surfaces"]
         CLI["CLI<br/>anvil &lt;cmd&gt;"]
-        MCP["MCP server<br/>FastMCP stdio<br/>13 tools"]
+        MCP["MCP server<br/>FastMCP stdio<br/>39 tools (27 on default surface)"]
         Hooks["Hooks<br/>SessionStart / PreToolUse / PostToolUse"]
     end
 
     subgraph Plugin["Plugin layer (operating discipline)"]
-        Skills["Skills<br/>brainstorm, prd, plan, claim,<br/>execute, finish, state-ops"]
-        Agents["Plugin agents<br/>planner, critic, sentinel,<br/>state-keeper, docs-scribe,<br/>marketplace-scribe"]
+        Skills["Skills<br/>start-prd, prd, plan, claim,<br/>execute, finish, state-ops,<br/>resolve-decisions"]
+        Agents["Plugin agents<br/>planner, critic, sentinel,<br/>state-keeper, docs-scribe"]
     end
 
     subgraph Engine["State engine"]
@@ -32,9 +32,6 @@ graph TD
         SyncProto["SyncProvider Protocol<br/>+ registry"]
         GitHub["GitHubIssuesProvider<br/>gh CLI + httpx"]
     end
-
-    Flow["fakoli-flow<br/>(optional)"]
-    Crew["fakoli-crew<br/>(optional)"]
 
     User --> CLI
     User --> Skills
@@ -62,8 +59,3 @@ graph TD
     CLI --> SyncProto
     SyncProto --> GitHub
     GitHub --> Backend
-
-    Skills -.optional bridge.-> Flow
-    Skills -.optional bridge.-> Crew
-    Flow -.execute reads.-> CLI
-    Crew -.submits evidence.-> CLI

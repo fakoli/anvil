@@ -21,7 +21,8 @@ Every read command supports `--json` for a `{"ok":…,"command":…,"data":…}`
 envelope. **Prefer the MCP tool if your harness has MCP; otherwise use the CLI
 command in the same row.** The two provider-read operations are intentionally
 CLI-only execution surfaces; MCP clients discover their versioned contracts and
-schemas through `describe_surface`, then execute the documented CLI command.
+schemas through `describe_surface` (needs `ANVIL_MCP_PLANNING=1`) or
+`anvil describe --json`, then execute the documented CLI command.
 
 ## Native resume and frozen handoff
 
@@ -95,8 +96,8 @@ anvil apply T001           # show the gate verdict; a reviewer adds --approve
 | Show one task | `get_task` | `anvil show <id>` |
 | Next ready task | `get_next_task` | `anvil next` |
 | Claim task | `claim_task` | `anvil claim <id>` |
-| Release claim | `release_task` | `anvil release <id>` |
-| Renew claim lease | `renew_claim` | `anvil renew <id>` |
+| Release claim | `release_task` | `anvil release <claim-id>` |
+| Renew claim lease | `renew_claim` | `anvil renew <claim-id>` |
 | Work packet | `generate_work_packet` | `anvil packet <id>` |
 | Attempt history (read-only) | `get_attempt_view` | `anvil packet <id> --attempt --format json` |
 | Evidence preflight (advisory, read-only) | `read_evidence_preflight` | `anvil evidence-preflight <id> --json` |
@@ -160,5 +161,7 @@ the planning phase; the steady-state execution loop needs none of the 12.
   reachable via the CLI/MCP rows above without hooks, and blocking finish gates
   remain opt-in.
 - `uv` is the only prerequisite; the wrappers self-sync on first run.
-- Distribution: `anvil install <harness> --write` writes the MCP config and
-  drops this `AGENTS.md` where the harness reads it (dry-run by default).
+- Distribution: `anvil install <harness> --write` wires the harness (dry-run by
+  default). Codex also gets this `AGENTS.md` spliced into a removable block;
+  MCP-only harnesses get the MCP server only, so point the agent at this file
+  yourself.

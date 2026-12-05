@@ -33,8 +33,8 @@ sessions. Project leads can audit what was claimed, reviewed, and completed.
 infrastructure: a canonical state file holds the truth, derived views (work
 packets, markdown plans, dependency graphs) are projected from it, and the
 plan-then-apply rhythm gates execution behind review. The PRD is the
-configuration; the SQLite database is the state; `anvil apply` is the
-commit point that records evidence and transitions a task to `done`. Drift
+configuration; the SQLite database is the state; `anvil submit` records
+evidence and `anvil apply` is the reviewed commit point to `done`. Drift
 (stale claims, orphan branches, sync conflicts) is detected and reconciled,
 not papered over.
 
@@ -76,7 +76,7 @@ each other: the canonical project-state layer for agent teams.
 > packet quality after the economics turned out to be the real driver; the first
 > drafts overstated verification, so it is now a supporting differentiator and a
 > bet, not the headline. Mechanics in `design.md` § "Why risk-axis eligibility
-> now, matching later"; build tracked as epic **E13**.
+> now, matching later"; the risk-axis MVP has since shipped (experimental).
 > anvil = https://github.com/fakoli/anvil.
 
 **(Q)** The next layer of anvil's value is not a better orchestrator and not
@@ -98,10 +98,12 @@ what turns "fast but dumb" into "fast and sufficient," and because a well-scoped
 packet cuts steps, it also cuts tokens, which buys back capacity. Packet quality
 is a first-class, measured workstream, not a nicety.
 
-**(Q)** Agents *pull and self-select*; anvil never *places* work. A runtime polls,
+**(Q)** Agents *pull and self-select*; anvil never *auto*-places work. A runtime polls,
 finds a task it is eligible for (its risk within the runner's ceilings), claims it
 under a lease, executes, and submits evidence. anvil owns *eligibility*; the
-harness owns *assignment*; anvil never names a model. That pull model is what lets
+harness owns *assignment*; anvil never picks a model. Pull is the default; the
+opt-in `anvil run` lets an operator dispatch one task to a registered adapter
+with a model they name. That pull model is what lets
 the agency layer and the substrate layer evolve independently: you can swap the
 whole runtime fleet without touching the state contract, and a heterogeneous fleet
 self-selects by capability and degrades gracefully when a pool is throttled.
@@ -139,11 +141,12 @@ auto-record proof onto PRs). anvil does *not* yet hold the full fusion: it now
 emits a typed, signed, portable AcceptanceProof on every acceptance (bound to
 project + task + claim + actor + observed CommandProofs + event range; verified
 off-host via `anvil proof verify` against a fail-closed trust list), but its
-evidence gate is still advisory-by-default, the proof attests hook-recorded exit
-codes rather than independently re-executed work (a buffer-writing agent can
-fabricate a passing CommandProof), the artifact is a portable export rather than a
+evidence gate is still advisory-by-default, the proof attests exit codes that
+come from the hook writer or from a signed claim-bound proof artifact (including
+`anvil run`'s own verification run), which the apply gate itself does not
+re-execute (a buffer-writing agent can fabricate a passing CommandProof), the artifact is a portable export rather than a
 replayable one, and it is single-host SQLite. So present this as a bet anvil must still execute, never as a
-moat it occupies. (Replay-in-CI landed in 1.19.0 —
+moat it occupies. (Replay-in-CI has landed —
 `tests/test_replay_equivalence.py` checks *logical* equivalence via canonical
 serialized state, not byte-identical SQLite.)
 
@@ -154,7 +157,8 @@ single-vendor-inside-GitHub, the platform wins it. A *self-hosted* shared backen
 with accounts is the exact terrain that gets absorbed.
 
 **Scope discipline (anti-overstretch):** ship the *minimum* (risk-axis eligibility
-on `anvil next` + autonomous pull loops + the verifiable-proof bet) and let
+on `anvil next`, since shipped as experimental, + autonomous pull loops + the
+verifiable-proof bet) and let
 *measured* mis-routing pull richer machinery (`type`, `tier`, profiles, shared
 backend) into existence. Capacity-pools as a first-class concept stay deferred
 until a two-loop bake-off measures how often pools throttle and whether naive
@@ -168,7 +172,7 @@ spec and (ii) emit/ingest adapters. For a solo author the win condition is
 
 - **Not a SaaS.** State stays in a local per-project directory; no hosted backend, account, or telemetry. The default is a HOME workspace, with in-repo `.anvil/` available as an opt-in layout.
 - **Not a chat memory layer.** Chat history is not a database. State survives session resets, model swaps, and agent runtime changes.
-- **Not an issue tracker.** GitHub Issues is an opt-in *sync target* via the bidirectional Phase 8 sync engine, not the source of truth.
+- **Not an issue tracker.** GitHub Issues is an opt-in *sync target* via the bidirectional sync engine, not the source of truth.
 - **Not a coding agent.** It is the coordination layer around coding agents: work packets in, evidence out.
-- **Not (becoming) a SaaS, even in fleet mode.** The opt-in shared backend that lets a multi-host fleet pull from one job board is a database *you* run, not a hosted control plane with accounts or telemetry. The local-first, single-host default is unchanged.
-- **Not a model router.** anvil scores and labels work and matches *eligibility*; it never selects or names a model. Which model runs a job is the runner's choice, made from its own capability profile.
+- **Not (becoming) a SaaS, even in fleet mode.** A future opt-in shared backend that lets a multi-host fleet pull from one job board would be a database *you* run, not a hosted control plane with accounts or telemetry. The local-first, single-host default is unchanged.
+- **Not a model router.** anvil scores and labels work and matches *eligibility*; it never selects or names a model on its own. Which model runs a job is the runner's choice, made from its own capability profile (or, with the opt-in `anvil run`, the operator's explicit choice).

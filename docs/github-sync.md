@@ -86,7 +86,8 @@ which uses the *list of configured providers* to decide which tasks count
 as "done but unmapped" and need a sync.
 
 The optional `sync.providers` top-level config key narrows that list to
-an explicit subset (or opts out of sync entirely with an empty list).
+an explicit subset. An empty list turns off the `missing_sync_mapping`
+check; it does not disable `anvil sync github` / `anvil sync provider`.
 When the key is absent, the engine defaults to
 `sorted(PROVIDER_REGISTRY)` — every registered provider participates.
 
@@ -119,7 +120,7 @@ Every subcommand under `anvil sync` and its flags.
 | `anvil sync github --task T001`                   | Scope a sync pass to a single task.                                      |
 | `anvil sync github --prd P002`                    | Scope a sync pass to one PRD's tasks (multi-PRD; `$ANVIL_PRD` also works). Ignored when `--task` is also given. |
 | `anvil sync github --health`                      | Probe reachability + auth. Exits without touching state.                 |
-| `anvil sync github --fix`                         | Force `remote_wins` on every conflict for this iteration.                |
+| `anvil sync github --fix`                         | Force the `remote_wins` decision on every conflict for this iteration. Records the decision only; remote content is not applied (see [Conflict resolution strategies](#conflict-resolution-strategies)). |
 | `anvil sync github --watch`                       | Long-running poll loop. Ctrl-C exits.                                    |
 | `anvil sync github --watch --interval 30`         | Override poll cadence (seconds). `--interval 0` runs one iteration.      |
 | `anvil sync provider <id>`                        | Generic provider invocation. `<id>` resolves via `PROVIDER_REGISTRY`.    |
@@ -130,7 +131,8 @@ Exit codes:
 
 - `0` — success
 - `1` — generic error (auth missing, provider not registered, etc.)
-- `2` — operator input required (at least one task is parked in `manual_merge`)
+- `2` — operator input required (at least one task is parked in `manual_merge`;
+  not reachable today because no mapping can be set to `manual_merge`)
 
 ---
 
@@ -193,25 +195,44 @@ the local `last_synced_at` AND the local task's `updated_at` is also newer,
 the strategy decides what happens. The emitted `sync.conflict_detected`
 event records the choice in `resolution`.
 
+The strategy is set to `prompt` when the mapping is first pushed, and no
+CLI flag, config key, or MCP tool changes it afterwards (the
+`sync_github_conflict_strategy` config key is parsed but not read by the
+sync engine). Today every mapping therefore resolves through `prompt`;
+`--fix` forces `remote_wins` for one run. `local_wins` and `manual_merge`
+exist in the enum but cannot be selected.
+
 | Strategy        | Behaviour                                                                 | `resolution` string             |
 |-----------------|---------------------------------------------------------------------------|---------------------------------|
-| `local_wins`    | Record decision; local re-push deferred to the next push pass.            | `local_wins_deferred`           |
-| `remote_wins`   | Record decision; local mutation from remote deferred to the next pull.    | `remote_wins_deferred`          |
+| `local_wins`    | Record decision; mapping → `local_ahead`. The next push pass sends the local task. | `local_wins_deferred`           |
+| `remote_wins`   | Record decision; mapping → `remote_ahead`. Remote content is not applied to the local task. | `remote_wins_deferred`          |
 | `prompt`        | Interactive prompt: `[local/remote/skip]`. Defaults to local on `--yes` or non-tty. | `prompt_chose_local`, `prompt_chose_remote`, `prompt_skipped`, `prompt_defaulted_to_local` |
-| `manual_merge`  | Write `.anvil/.sync-conflicts/<task_id>.md`; refuse to sync this task. | `manual_merge_file_written`     |
+| `manual_merge`  | Write `.anvil/.sync-conflicts/<task_id>.md`; mapping → `conflict`; batch exits `2`. | `manual_merge_file_written`     |
 
-**`_deferred` is the current contract.** Recording a `local_wins` /
-`remote_wins` decision does NOT immediately mutate the other side in this
-iteration — the mutation rides the next push (for `local_wins`) or next
-pull (for `remote_wins`) pass. A future release may wire `*_applied` variants
-that mutate immediately; until then the deferred contract is the truthful
-one.
+**`_deferred` means the decision was recorded, nothing more.** Recording a
+`local_wins` / `remote_wins` decision does NOT mutate the other side in
+this iteration, and it advances the mapping's `last_synced_at` to the
+resolution point.
+
+- For `local_wins` (and the `prompt` fallbacks that choose local) the
+  mutation rides the next push pass, which sends every in-scope local task.
+- For `remote_wins` (via `--fix`, or `prompt_chose_remote`) nothing applies
+  the remote content later. Because `last_synced_at` moved past the remote
+  edit, the next pull sees no remote change, marks the mapping `in_sync`,
+  and leaves the local task as it was; the next push then sends the local
+  task to the remote. A later pull applies remote content only if the
+  issue is edited again after the conflict was recorded. To keep the
+  remote version, copy the change into the local task by hand.
 
 For `manual_merge`: the markdown file at
 `.anvil/.sync-conflicts/<task_id>.md` shows local and remote
-side-by-side. Resolve the file (edit local or accept remote), delete it,
-then rerun `anvil sync github` to continue. The batch exits with
-code `2` if any task is parked pending manual merge.
+side-by-side, and the batch exits with code `2` if any task is parked
+pending manual merge. Nothing reads the file back, so it does not block
+later syncs of that task.
+
+(`.anvil/` in this page means the state directory printed by
+`anvil status --path-only` — by default a per-project HOME workspace, not
+an in-repo directory.)
 
 ---
 
@@ -258,16 +279,18 @@ single `jq` over the JSONL.
 ### Querying the audit log
 
 ```bash
+events="$(anvil status --path-only)/events.jsonl"
+
 # Every deferred pull this week
-jq 'select(.action == "sync.pull.deferred")' .anvil/events.jsonl
+jq 'select(.action == "sync.pull.deferred")' "$events"
 
 # Every task with a local_moved_no_push hint awaiting --push
 jq 'select(.payload_json.resolution == "local_moved_no_push") | .target_id' \
-   .anvil/events.jsonl | sort -u
+   "$events" | sort -u
 
 # Conflict resolution histogram
 jq -r 'select(.action == "sync.conflict_detected") | .payload_json.resolution' \
-   .anvil/events.jsonl | sort | uniq -c
+   "$events" | sort | uniq -c
 ```
 
 ---
@@ -288,14 +311,17 @@ Discrepancy kinds:
 | `stale_claim`           | error    | yes       |
 | `missing_sync_mapping`  | warning  | no (prints CLI hint) |
 | `drift_sync_state`      | warning  | no (prints CLI hint) |
+| `missing_expected_file` | warning  | no (prints `anvil show <task>`) |
 
 `anvil sync --fix --yes` applies the auto-fixable kinds via the
 backend or a bounded git subprocess. The two stub-fix kinds
-(`missing_sync_mapping`, `drift_sync_state`) print the operator-facing
-`anvil sync provider <id> --pull --task <id>` command in
-`suggested_fix` but require manual execution — pushing or pulling
-requires the provider credentials and conflict-resolution flow, which
-the reconciliation engine does not own.
+(`missing_sync_mapping`, `drift_sync_state`) print an operator-facing
+`anvil sync provider <id> ... --task <id>` command in
+`suggested_fix` (`--push` for `missing_sync_mapping`, `--pull` for a
+conflicted or stale mapping) but require manual execution — pushing or
+pulling requires the provider credentials and conflict-resolution flow,
+which the reconciliation engine does not own. `--fix` lists these kinds,
+and `missing_expected_file`, as `[FAIL]` rather than fixing them.
 
 ---
 
@@ -311,11 +337,11 @@ from these events).
 | `sync.batch.completed`       | end of a `_run_sync_once` pass      |
 | `sync.push.started`          | per task, before `provider.push_task` |
 | `sync.push.completed`        | per task, on success                |
-| `sync.push.failed`           | per task, on `SyncProviderError`    |
+| `sync.push.failed`           | per task, on any provider exception |
 | `sync.push.deferred`         | per task, on the local-moved-only pull path (`resolution="local_moved_no_push"`) — hints that a follow-up `--push` is needed |
 | `sync.pull.started`          | per task, before `provider.fetch_task`|
 | `sync.pull.completed`        | per task, when the pull was honest (see [Audit honesty](#audit-honesty)) |
-| `sync.pull.failed`           | per task, on `SyncProviderError`    |
+| `sync.pull.failed`           | per task, on any provider exception |
 | `sync.pull.deferred`         | per task, when `manual_merge` or any of the six deferred conflict-resolution branches recorded an intent without mutating local state |
 | `sync.conflict_detected`     | per conflict, every strategy        |
 | `sync_mapping.upserted`      | per successful push (after persist) |
@@ -324,7 +350,7 @@ from these events).
 Filter the JSONL for forensic queries:
 
 ```bash
-jq 'select(.action | startswith("sync."))' .anvil/events.jsonl
+jq 'select(.action | startswith("sync."))' "$(anvil status --path-only)/events.jsonl"
 ```
 
 Audit emission failures are non-fatal — a sync that succeeded but whose
@@ -337,7 +363,7 @@ audit row failed to write logs to stderr rather than aborting the sync.
 | Trigger                                  | Surface                                                                              |
 |------------------------------------------|--------------------------------------------------------------------------------------|
 | `GITHUB_TOKEN` missing, no `gh auth`     | `--health` reports `auth_configured=False` with a hint; sync ops exit `1`.           |
-| `gh` uninstalled mid-`--watch`           | Transport flips to `http` on the next iteration's new provider instance (currently per-watch single instance — re-probe happens on restart). Each iteration prints the error and continues. |
+| `gh` uninstalled mid-`--watch`           | The transport is probed once per provider instance and `--watch` keeps one instance for its lifetime, so it stays on `gh_cli` until the watch is restarted. Each iteration prints the error and continues. |
 | Rate-limited                             | `RateLimitExceeded` → wrapped as `SyncProviderError` → batch loop continues; that single task gets `sync.push.failed` / `sync.pull.failed`. |
 | Issue deleted on remote                  | `fetch_task` returns `None`; sync logs `external_deleted` on stderr; SyncMapping's `sync_state` flips to `external_deleted` so `anvil sync` (reconciliation) surfaces a `drift_sync_state` discrepancy with `payload.reason='external_deleted'`. |
 | Provider raises arbitrary exception      | Caught by the best-effort wrapping loop in `_push_one_task` / `_pull_one_task`; surfaced on stderr with `exception_type` recorded in the audit event; loop continues with the next task. |
@@ -350,11 +376,12 @@ audit row failed to write logs to stderr rather than aborting the sync.
 The `sync_mappings` table was introduced by a schema bump (additive: new
 `external_url` column, new `provider_metadata_json` column, new
 `UNIQUE(external_system, external_id)`, FK flipped to `ON DELETE
-CASCADE`). Every schema step since then has stayed additive, so a
-database at any older version auto-upgrades straight through to the
-current schema on first open — no operator action required. See
-[`migrations.md`](migrations.md) for the full version history, diffs,
-and rollback notes.
+CASCADE`). Later schema steps are not all additive: some rebuild tables,
+the v21 step returns previously reviewed or approved PRDs to `draft`
+(re-run `anvil prd parse`, `anvil prd review`, and
+`anvil prd review --approve`), and an upgrade is refused while task or
+bundle custody is active. Read [`migrations.md`](migrations.md) for the
+full version history, diffs, and rollback notes before upgrading.
 
 ---
 

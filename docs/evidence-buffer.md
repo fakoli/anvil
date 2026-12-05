@@ -27,12 +27,13 @@ by the active claim ID. The hook writes one file per claim:
 
 ```text
 .anvil/.evidence-buffer/
-├── 4F2A.json        # claim 4F2A's captured commands
-├── 7B91.json        # claim 7B91's captured commands
+├── C4F2A7B91.json   # claim C4F2A7B91's captured commands
+├── C7B91D3E0.json   # claim C7B91D3E0's captured commands
 └── orphan.json      # commands without an exact active claim/owner/session pin
 ```
 
-Each line in a file is one JSON object:
+Only claim IDs of the form `C` plus eight uppercase hex characters get a buffer
+file. Each line in a per-claim file is one JSON object:
 
 ```jsonc
 {
@@ -44,11 +45,11 @@ Each line in a file is one JSON object:
   "stdout_excerpt": "...up to 4000 chars...",
   "stderr_excerpt": "...up to 4000 chars...",
   "actor": "agent-x",
-  "claim_id": "4F2A",
+  "claim_id": "C4F2A7B91",
   "attribution": {
     "schema_version": 1,
     "project_id": "P1",
-    "claim_id": "4F2A",
+    "claim_id": "C4F2A7B91",
     "generation": 1,
     "claimed_by": "agent-x",
     "task_id": "T012",
@@ -66,12 +67,15 @@ Each line in a file is one JSON object:
 shell-free dispatcher computes it while reading the full payload; the legacy
 wrapper computes it before transporting bounded excerpts to the CLI. It lets the
 `CommandProof` attest to output that was never fully persisted. `kind` is
-written by the hook. The submit-side reconciler (`_read_command_proofs` in
-`packet_apply.py`) reads at most 16 proofs and 1 MiB, then validates the exact
+written by the hook. Lines in `orphan.json` omit `claim_id`, `attribution`, and
+`semantic_digest` and carry a `note` saying why the record was orphaned. The
+submit-side importer (`inspect_command_buffer` in `claims/evidence_import.py`)
+accepts at most 16 proofs and 1 MiB, and validates the exact
 `claim_id`, attribution, and
 domain-separated `semantic_digest` before importing the line. It silently
 **skips** malformed, cross-claim, tampered, and historical unattributed records
-rather than failing `submit`.
+rather than failing `submit`. Exceeding either limit is not skipped: `submit`
+fails with `command proof buffer exceeds its record limit` (or `... byte limit`).
 
 `stdout_excerpt` and `stderr_excerpt` are truncated to 4000 characters each
 to keep buffer files small and JSONL-friendly. Truncated outputs are still
@@ -129,7 +133,7 @@ disables capture.
 |---|---|---|
 | 1. Agent runs `pytest` (or other verification command) | Bash tool | `PostToolUse` hook fires |
 | 2. The dispatcher calls `anvil hook capture-evidence` directly (the legacy wrapper shells to it) | Hook | With exact `ANVIL_CLAIM_ID`, `ANVIL_ACTOR`, and session ownership, one attributed JSON line is appended to `<claim-id>.json`; Git claims use their immutable claim context, while non-Git claims bind the current task/PRD snapshot and omit repository fields. Otherwise a descriptive line goes to `orphan.json`. |
-| 3. Agent runs `anvil submit T012 --commands "pytest" --files-changed ...` | CLI | Reads `<claim-id>.json`, parses each well-formed line into a `CommandProof`, and embeds them in the `evidence.submitted` event's `proofs` field |
+| 3. Agent runs `anvil submit T012 --commands "pytest" --files-changed ...` | CLI | Reads `<claim-id>.json`, parses each well-formed line into a `CommandProof`, and embeds them in the `evidence.submitted` event's `proofs` field; a buffer over 16 proofs or 1 MiB fails the submit |
 | 4. `submit --output-file` provided directly | CLI | The buffer is bypassed; up to 8000 characters become a descriptive output excerpt. This never creates a typed proof or satisfies `required_proofs`. |
 | 5. `submit --command-proof-file ARTIFACT` provided | CLI | The bounded claim-bound artifact is validated against the explicit active claim, actor, generation, task/PRD revision, repository, cwd, command, timestamps, exit code, and output digest before it is imported as a typed proof. Repeat the flag for a batch. |
 
@@ -250,18 +254,19 @@ basis; tracked separately.
 
 ## Sentinel interaction
 
-The `sentinel` agent reads the per-claim buffer files when validating evidence completeness. After
-`submit` runs, the sentinel sees the durable `evidence.submitted` event in
-`state.db` and `events.jsonl` — the buffer file itself is still there on
-disk, unchanged, but the sentinel's evidence-completeness checks work off the
-durable event, not the buffer.
+The `sentinel` agent reads the per-claim buffer file (and `orphan.json` if
+present) when validating evidence completeness, then re-runs the task's
+verification commands rather than trusting the buffer alone. After `submit`
+runs, the durable `evidence.submitted` event is in `state.db` and
+`events.jsonl`, and the buffer file itself is still there on disk, unchanged,
+so the sentinel can still read it.
 
 ## Cleanup policy
 
 | Trigger | What happens |
 |---|---|
 | `anvil submit T012` succeeds | `<claim-id>.json` for T012's claim is read and embedded in `evidence.submitted`; the file itself is **not** deleted |
-| `anvil release T012` | Buffer file for the released claim is **not** auto-deleted; it remains on disk indefinitely until a manual clean. Because buffer files are keyed by claim ID and claim IDs are never reused, no future submit reads it again — re-claiming the task writes to a new `<new-claim-id>.json` instead |
+| `anvil release <CLAIM_ID>` | Buffer file for the released claim is **not** auto-deleted; it remains on disk indefinitely until a manual clean. Because buffer files are keyed by claim ID and claim IDs are never reused, no future submit reads it again — re-claiming the task writes to a new `<new-claim-id>.json` instead |
 | `anvil init --force` | The entire `.evidence-buffer/` directory is preserved (it's user data) |
 | Process crash mid-write | Append-only JSONL means a torn line is the worst case; subsequent reads skip malformed lines |
 
@@ -276,5 +281,5 @@ durable event, not the buffer.
 
 - `bin/src/anvil/cli/hooks.py` — the active dispatcher and CLI subcommand that write the buffer.
 - `hooks/capture-evidence.sh` — the retained legacy wrapper for the same subcommand.
-- `bin/src/anvil/cli/packet_apply.py::submit` — the read side that reconciles the buffer into `evidence.submitted`.
+- `bin/src/anvil/cli/packet_apply.py::submit` — the read side that reconciles the buffer into `evidence.submitted` (via `claims/evidence_import.py::inspect_command_buffer`).
 - [`docs/hooks-reference.md`](hooks-reference.md) — the broader hook lifecycle.

@@ -15,8 +15,8 @@ changes don't actually need a migration in the SQL sense; we just bump
 |---------|-----------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | v1      | Phase 2-7 | Initial schema (projects, prds, requirements, features, tasks, claims, evidence, decisions, reviews, events, conflict_groups). No `sync_mappings` table.                |
 | v2      | Phase 8 prep | `sync_mappings` table added (composite PK only; no UNIQUE on external_id; FK `ON DELETE RESTRICT`).                                                                  |
-| v3      | Phase 8 (v1.8.0) | `sync_mappings` adds `UNIQUE(external_system, external_id)`, `external_url` column, `provider_metadata_json` column, FK flipped to `ON DELETE CASCADE`.        |
-| v4      | Git-backed events Phase A (v1.22.0) | `events.id` CHECK widened to accept hash-chained ids (`E-<12 hex>`); nullable `events.seq` column added (replay-assigned display order in git mode; NULL in local mode).      |
+| v3      | Phase 8 (legacy v1.8.0) | `sync_mappings` adds `UNIQUE(external_system, external_id)`, `external_url` column, `provider_metadata_json` column, FK flipped to `ON DELETE CASCADE`.        |
+| v4      | Git-backed events Phase A (legacy v1.22.0) | `events.id` CHECK widened to accept hash-chained ids (`E-<12 hex>`); nullable `events.seq` column added (replay-assigned display order in git mode; NULL in local mode).      |
 | v5      | Non-feature task types (T015) | `tasks` adds `task_type TEXT NOT NULL DEFAULT 'feature'` so a brownfield PRD can describe bugfix / refactor / modify work. The DEFAULT backfills every existing row to `feature` (the pre-v5 meaning).      |
 | v6      | Typed proofs (SL-3 / B48) | `evidence` adds `proofs TEXT NOT NULL DEFAULT '[]'` — a JSON array of typed `ProofArtifact`s (CommandProof / DiffProof / LinkProof / AssertionProof). The DEFAULT backfills every existing row to "no typed proofs" (the pre-v6 meaning). Additive: legacy string evidence fields stay.      |
 | v7      | Multi-PRD persistence (v0.3 / T002) | `prds` becomes a multi-row table keyed on a single-column `id` PRIMARY KEY (not composite) and gains `title`/`target_version`/`target_tag`/`is_default`/`created_at`/`updated_at`, with a partial unique index enforcing at most one default PRD; `requirements`/`features`/`tasks` each gain a `prd_id` partition column (DEFAULT `'default'`); `requirements` also gains nullable `revision_introduced`/`revision_superseded` lineage columns; `sync_mappings` gains `prd_id`/`entity_kind` columns. The v6→v7 migration rebuilds `prds` (SQLite can't ALTER a PRIMARY KEY) and ALTER-backfills every other column via its DEFAULT, so existing rows adopt the default PRD with zero data loss.      |
@@ -198,7 +198,13 @@ coordinated claims retain their immutable owner reservation, request, digest,
 primary-root, and per-root Git facts. Existing claims remain `NULL`; migration
 does not inspect repositories or fabricate a multi-root authority.
 
-## Phase 8 (v1.8.0) — v1 / v2 → v3 auto-upgrade
+## Phase 8 (legacy v1.8.0) — v1 / v2 → v3 auto-upgrade
+
+> **Historical.** This section and the v4, v5, and v6 sections below record
+> the earliest upgrades, written when each was the newest schema. The "legacy
+> v1.x" labels are release numbers from before the version reset to 0.x. A
+> current engine does not stop at these versions: it runs the whole ladder
+> through the current `SCHEMA_VERSION` (26).
 
 The schema diff from v1/v2 to v3 is **purely additive**:
 
@@ -223,24 +229,33 @@ databases to v3 on first open: the DDL (which uses
 `CREATE TABLE IF NOT EXISTS`) is re-applied, then `PRAGMA user_version` is
 bumped. No data is rewritten and no offline migration is required.
 
-If you need to verify the upgrade manually:
+An engine of that era stamped `PRAGMA user_version` 3. To check a database
+today, read the version from the resolved state directory; a current engine
+prints the current schema version:
 
 ```bash
-$ sqlite3 .anvil/state.db "PRAGMA user_version;"
-3
+$ sqlite3 "$(anvil status --path-only)/state.db" "PRAGMA user_version;"
+26
 ```
 
-If the version is still 1, 2, or 3 after running any `anvil` command, the
-upgrade did not fire — `initialize()` was never invoked. Most likely a
-process-supervision oddity; open a bug.
+If the version is still lower after a normal state command has opened the
+project, the upgrade did not run. One cause is the active-custody refusal
+described under "Explicit migration" below; `anvil migrate state` (a dry
+run by default) reports the on-disk version without changing it.
 
-## Git-backed events Phase A (v1.22.0) — v0–v3 → v4 auto-upgrade { #git-backed-events }
+## Git-backed events Phase A (legacy v1.22.0) — v0–v3 → v4 auto-upgrade { #git-backed-events }
 
 Changing event storage with `anvil migrate-events --to git --yes` is a separate
 operation from a schema upgrade. Stop all writers and retained backend handles
 before conversion, retain its backup, then reopen clients afterward. Zero active
 claims alone does not establish that writers have stopped. Concurrent conversion
 is not qualified.
+Conversion is refused (exit 1, nothing written) once the history contains
+event-bound authority or accepted work — for example a revision-bound PRD
+review or approval, bundle events, or an accepted task — because changing
+event identities would break those bindings. Applying a conversion is
+POSIX-only (Windows refuses before touching state);
+`anvil migrate-events --to git --resume --yes` completes an interrupted one.
 The schema-26 release rollout uses `anvil migrate state` and preserves the
 existing event-storage format and history bytes.
 
@@ -255,10 +270,7 @@ That is deliberate and harmless: local mode never writes a hash id, and the
 git-mode entry path (`anvil migrate-events --to git`) rebuilds the
 projection from scratch, recreating `events` from the v4 DDL.
 
-```bash
-$ sqlite3 .anvil/state.db "PRAGMA user_version;"
-4
-```
+(Historical: an engine of that era stamped `PRAGMA user_version` 4.)
 
 ## Non-feature task types (T015) — v0–v4 → v5 auto-upgrade
 
@@ -270,10 +282,7 @@ meaning, so no data is rewritten and the loop behaves identically for tasks
 that predate the column. New PRDs can declare `**Type:** bugfix` (or
 `refactor` / `modify`) per task; everything else defaults to `feature`.
 
-```bash
-$ sqlite3 .anvil/state.db "PRAGMA user_version;"
-5
-```
+(Historical: an engine of that era stamped `PRAGMA user_version` 5.)
 
 ## Typed proofs (SL-3 / B48) — v0–v5 → v6 auto-upgrade
 
@@ -288,10 +297,7 @@ against a task's `Verification.required_proofs`. The legacy free-text
 `required_evidence` / string evidence fields are untouched (the change is
 additive, not a rename), so old `events.jsonl` logs replay unchanged.
 
-```bash
-$ sqlite3 .anvil/state.db "PRAGMA user_version;"
-6
-```
+(Historical: an engine of that era stamped `PRAGMA user_version` 6.)
 
 ## Explicit migration: `anvil migrate state`
 
@@ -420,11 +426,12 @@ adds an `adoptable_legacy_workspace` field (and a note) when one exists.
 Any non-additive schema change (renaming a column, dropping a table, changing
 a column's type, adding a NOT NULL with no default) requires:
 
-1. Bump `SCHEMA_VERSION` (one step at a time — v3 → v4, never v3 → v5).
-2. Add an `_upgrade_vN_to_vN_plus_one()` helper in `state/sqlite.py` that
-   runs the data migration in a single BEGIN IMMEDIATE.
-3. Call the helper from `_check_schema_version()` when `on_disk == N` and
-   `SCHEMA_VERSION == N + 1`.
+1. Bump `SCHEMA_VERSION` (one step at a time — v26 → v27, never v26 → v28).
+2. Add an `_m_to_v<N+1>(self, conn)` helper on `SqliteBackend` in
+   `state/sqlite.py` that performs the step idempotently.
+3. Append `(N, _m_to_v<N+1>)` to `SqliteBackend._MIGRATIONS`.
+   `_check_schema_version()` walks that ordered ladder; it has no
+   per-version branches to edit.
 4. Add a test that creates a v(N) db (raw SQL), opens it with the v(N+1)
    backend, and asserts the upgrade ran.
 5. Re-document in this file.
@@ -444,6 +451,14 @@ anvil replay \
 
 Compare the scratch projection before any separately authorized replacement of
 live state; replay itself never performs that replacement.
+
+To rebuild the live projection in place, use `anvil repair projection`. It
+replays the local `events.jsonl` into a scratch database, keeps an online
+backup of the current `state.db`, and publishes the rebuilt projection while
+holding the event-log lock; the event log itself is left untouched. It asks
+for confirmation unless `--yes` is given. See the
+[CLI reference](cli-reference.md) for `repair projection` and its siblings
+`repair project` and `repair local-event`.
 
 
 ## Schema24: task closure metadata

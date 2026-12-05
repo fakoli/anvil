@@ -81,13 +81,17 @@ edit `.anvil/config.yaml`:
 project_name: 'my-project'
 project_id: '...'
 
-# GitHub sync conflict strategy (top-level key).
+# Informational only: sets the `Sync:` line in `anvil status` to `github`.
+# `anvil sync github` runs whether or not this is set.
 sync_github_enabled: true
+# Parsed and validated, but the sync engine does not read it today
+# (see "Conflict resolution" below).
 sync_github_conflict_strategy: prompt   # local_wins | remote_wins | prompt | manual_merge
 
 # Optional: pin the providers the reconciliation engine scans.
 # Absent  → falls back to every registered provider (default).
-# Empty [] → opts out of every provider; sync becomes a no-op.
+# Empty [] → bare `anvil sync` stops reporting `missing_sync_mapping`.
+#            It does not disable `anvil sync github` / `anvil sync provider`.
 sync:
   providers:
     - github_issues
@@ -199,22 +203,34 @@ and the next poll continues.
 
 ## Conflict resolution
 
-When a task changes both locally AND remotely between syncs, the configured
+When a task changes both locally AND remotely between syncs, the mapping's
 strategy decides what happens. The strategy lives on each `SyncMapping`
-row (`conflict_resolution_strategy` enum) and defaults to `prompt` on
-first push.
+row (`conflict_resolution_strategy` enum) and is set to `prompt` on
+first push. No CLI flag, config key, or MCP tool changes it afterwards
+(the `sync_github_conflict_strategy` config key is not read by the sync
+engine), so today every mapping resolves through `prompt`, and `--fix`
+is the only way to force `remote_wins` for a run.
 
 | Strategy        | Behaviour                                                                          |
 |-----------------|------------------------------------------------------------------------------------|
-| `local_wins`    | Mapping flips to `local_ahead`; local re-push is deferred to the next push pass.   |
-| `remote_wins`   | Mapping flips to `remote_ahead`; local mutation from remote is deferred to the next pull. |
+| `local_wins`    | Mapping flips to `local_ahead`; the next push pass sends the local task to the remote. Reachable only as the `prompt` fallback or by answering `local`. |
+| `remote_wins`   | Mapping flips to `remote_ahead` and the decision is recorded. The remote content is **not** applied to the local task (see below). Reachable via `--fix` or by answering `remote`. |
 | `prompt`        | Interactive `[local/remote/skip]`. Defaults to `local_wins` on `--yes` or non-tty. |
-| `manual_merge`  | Writes `.anvil/.sync-conflicts/<task_id>.md`; exits `2`; refuses to sync this task until resolved. |
+| `manual_merge`  | Writes `.anvil/.sync-conflicts/<task_id>.md`; exits `2`. Not selectable today. |
 
-For `manual_merge`: the markdown file shows local and remote side-by-side.
-Resolve the file (edit local or accept remote), delete it, then rerun
-`anvil sync github` to continue. The batch exits `2` if any task
-is parked pending manual merge.
+**`remote_wins` does not pull the remote edit in.** Recording the decision
+also advances the mapping's `last_synced_at`, so the next pull no longer
+sees the remote as changed: it marks the mapping `in_sync` and leaves the
+local task as it was. The next push then sends the local task to the
+remote. A later pull applies remote content only if the issue is edited
+again after the conflict was recorded. To keep the remote version, copy
+the change into the local task by hand.
+
+For `manual_merge`: the markdown file shows local and remote side-by-side,
+and the batch exits `2` if any task is parked pending manual merge.
+Because no mapping can be set to `manual_merge` today, neither the file
+nor exit code `2` occurs in practice. Nothing reads the file back: once
+written, later syncs of that task are not blocked by it.
 
 (As with every `.anvil/…` path in this guide, `.sync-conflicts/` sits under
 wherever `anvil status` reports state actually lives — by default a
@@ -222,16 +238,18 @@ per-project HOME workspace under `~/.anvil/workspaces/<key>/`, not an
 in-repo directory. See [`getting-started.md#where-your-state-lives`](getting-started.md#where-your-state-lives).)
 
 **`prompt` won't work in `--watch`** (non-tty stdin → defaults to
-`local_wins`). For watch mode, either pick a deterministic strategy
-(`local_wins`, `remote_wins`, `manual_merge`) on the mapping, or accept
-that the prompt path falls back silently. The audit event records
+`local_wins`). There is no way to pick a different strategy on the
+mapping, so an unattended watch (non-tty, or `--yes`) resolves every
+conflict as `local_wins` unless `--fix` is passed. The audit event records
 `resolution="prompt_defaulted_to_local"` so you can grep for these later.
 
-With a provider, the `--fix` flag reconciles remote state into local on
-conflicts — it forces a pull for tasks whose `SyncMapping` is in the `conflict`
-state — useful when the remote is the trusted version after an out-of-band
-edit. (On the bare `anvil sync` command, described below, `--fix` means
-something else: apply the reconciliation fixes it lists.)
+With a provider, the `--fix` flag forces the `remote_wins` decision for
+every conflict detected in that pull (both sides changed since the last
+sync). It does not select mappings already in the `conflict` state, and
+it does not apply the remote content to the local task — see the
+`remote_wins` note above. (On the bare `anvil sync` command, described
+below, `--fix` means something else: apply the reconciliation fixes it
+lists.)
 
 ```bash
 anvil sync github --pull --fix
@@ -261,7 +279,8 @@ Discrepancy kinds it surfaces:
 - `orphan_worktree` — git worktree with no live claim (auto-fixable)
 - `stale_claim` — claim past its lease with no heartbeat (auto-fixable)
 - `missing_sync_mapping` — task is `done` but no mapping for a configured provider (manual: `anvil sync provider <id> --push --task <id>`)
-- `drift_sync_state` — mapping in a non-`in_sync` state past the freshness window (manual: pull or push)
+- `drift_sync_state` — mapping in `conflict` or `external_deleted`, or not synced within the freshness window (manual: pull or push)
+- `missing_expected_file` — a `done`/`accepted` task declares a file that is not on disk (manual: restore the file, amend the plan, or reopen the task)
 
 The two sync-related kinds print the suggested command but require manual
 execution — pushing/pulling needs provider credentials and conflict-resolution
@@ -277,10 +296,10 @@ flow that the reconciliation engine doesn't own.
 | `401 Unauthorized` on push/pull          | Token expired or scope insufficient. Run `gh auth refresh -s repo` or rotate `GITHUB_TOKEN`. |
 | `cannot instantiate provider 'github_issues'` | `GITHUB_REPOSITORY` env var missing or malformed. Export it as `owner/repo`.   |
 | `RateLimitExceeded` (HTTP 429)           | Wrapped as `SyncProviderError`; the batch loop continues with the next task. That task gets `sync.push.failed` / `sync.pull.failed`. Re-run after the window resets. |
-| `external_deleted` on stderr             | Issue was deleted on GitHub. Mapping flips to `external_deleted`; bare `anvil sync` surfaces it as drift; `--fix` prompts to remove the mapping. |
+| `external_deleted` on stderr             | Issue was deleted on GitHub. Mapping flips to `external_deleted`; bare `anvil sync` surfaces it as drift. There is no automatic fix: `anvil sync --fix` lists it as `[FAIL]` and leaves the mapping in place. |
 | Watch mode missed changes during a blip  | The outer `except Exception` keeps polling. Re-run `anvil sync github --pull` once to catch up. |
 | `--fix` without `--yes` in non-tty       | Exits `1` with `--fix requires --yes in non-interactive mode`.                      |
-| Exit code `2` from a sync run            | At least one task is parked in `manual_merge`. Resolve the file under `.anvil/.sync-conflicts/` (workspace-relative — see the note above), delete it, rerun. |
+| Exit code `2` from a sync run            | At least one task is parked in `manual_merge` (not selectable today — see Conflict resolution). The file is under `.anvil/.sync-conflicts/` (workspace-relative — see the note above). |
 
 For the complete failure-mode matrix (per-iteration error survival, transport
 flips, audit emission failures), see [`../github-sync.md` → Failure modes](../github-sync.md#failure-modes).
@@ -313,9 +332,11 @@ tombstone-aware fetch, non-throwing `health_check`.
 The Protocol uses `typing.Protocol` (structural typing, no inheritance).
 A new provider needs five methods: `push_task`, `fetch_task`, `list_tasks`,
 `delete_task`, `health_check`. Register at module load with
-`register_sync_provider("my_provider_id", MyProviderClass)`, and the CLI's
-`sync provider my_provider_id` command works end-to-end with no further
-plumbing.
+`register_sync_provider("my_provider_id", MyProviderClass)`. The module
+must also be imported from `bin/src/anvil/sync/providers/__init__.py` —
+there is no plugin discovery, so a provider that is never imported is
+never registered. With that import in place the CLI's
+`sync provider my_provider_id` command works end-to-end.
 
 See [`../sync-providers.md`](../sync-providers.md) for the interface
 contract, the `RecordedSyncProvider` test double, the error hierarchy, and

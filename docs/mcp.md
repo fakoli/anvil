@@ -32,6 +32,7 @@ The toolset is organized by lifecycle phase:
 - **Review gate** (`apply_review_decision`)
 - **Decision resolution** (`find_decisions`)
 - **Introspection** (`describe_surface`)
+- **Advisory reads** (`get_attempt_view`, `read_evidence_preflight`)
 
 Planning tools do not create branches or worktrees. `claim_task` and `claim_bundle`,
 however, use the same transactional shared-branch claim plan as the CLI when `cwd`
@@ -86,6 +87,7 @@ required. The plugin ships a `.mcp.json` at its root that Claude Code reads on s
         "--project",
         "${CLAUDE_PLUGIN_ROOT}/bin",
         "python",
+        "-P",
         "-m",
         "anvil.mcp_server"
       ]
@@ -97,17 +99,29 @@ required. The plugin ships a `.mcp.json` at its root that Claude Code reads on s
 `${CLAUDE_PLUGIN_ROOT}` is the absolute path to the installed plugin directory. `uv run
 --quiet --project ${CLAUDE_PLUGIN_ROOT}/bin` syncs the plugin's locked environment when
 needed (covering cold starts and `git pull` updates), then delegates to
-`python -m anvil.mcp_server` without relying on a shell or emitting uv chatter into the
+`python -P -m anvil.mcp_server` without relying on a shell or emitting uv chatter into the
 stdio MCP stream.
 
-Each tool call opens a fresh `SqliteBackend` against the `state.db` in the
-resolved state directory for the agent's current project. Agents can invoke
-from any project directory — the server re-resolves state on every call. In
-the examples below, `.anvil/...` is shorthand for a path inside that resolved
-directory unless local layout is named explicitly.
+Other clients: installing the `anvil-state` package also provides an `anvil-mcp` console
+script that starts the same server, and `anvil mcp-config <client>` prints a ready-made
+config entry for `claude-code`, `antigravity`, `cursor`, `windsurf`, `cline`, `vscode`,
+`zed`, `codex`, `opencode`, `roo`, `amp`, `continue`, or `goose` (options: `--uv-run`,
+`--root`, `--json`).
 
-**Prerequisite**: `anvil init` must have been run in the project root before any tool
-call will succeed.
+Each tool call opens a fresh `SqliteBackend` against the `state.db` in the
+resolved state directory. The server re-resolves state on every call, in this
+order: the tool's `cwd` argument, then the `ANVIL_ROOT` environment variable,
+then the server process's working directory. Where a table below gives
+`Path.cwd()` as the `cwd` default, it is shorthand for the last two steps.
+`get_project_summary`, `get_task`, `get_next_task`, `generate_work_packet`,
+`check_conflicts`, `get_dependency_graph`, and `update_task_status` take no
+`cwd` argument, so they always use `ANVIL_ROOT` or the server's working
+directory. In the examples below, `.anvil/...` is shorthand for a path inside
+that resolved directory unless local layout is named explicitly.
+
+**Prerequisite**: the project must be initialized (`anvil init` or `init_project`)
+before any tool other than `init_project`, `get_project_status`, and
+`describe_surface` will succeed.
 
 ---
 
@@ -173,15 +187,21 @@ None.
     "needs_review": 0,
     "accepted": 0,
     "done": 0,
-    "rejected": 0
+    "rejected": 0,
+    "closed": 0
   },
   "active_claim_count": 0,
   "blocked_task_count": 0,
-  "ready_task_count": 0
+  "ready_task_count": 0,
+  "prds": [],
+  "bundles": []
 }
 ```
 
-`prd_status` is `null` when no PRD has been parsed yet.
+`prd_status` is `null` when no PRD has been parsed yet. `prds` is an additive per-PRD
+rollup (one entry per PRD with `prd_id`, `status`, `task_counts`, `total_tasks`,
+`ready_task_count`, `active_claim_count`) and `bundles` is the execution-bundle rollup;
+the flat fields remain the project total.
 
 **Failure modes**
 
@@ -195,9 +215,9 @@ to spawn and whether the queue is draining or stacking up.
 
 ### `list_tasks`
 
-Returns tasks filtered by status, feature, or claiming actor. All three filters are optional
-and combinable. `status` and `feature_id` are pushed to SQL; `claimed_by` is an in-memory
-filter joined against active claims.
+Returns tasks filtered by status, feature, task type, or claiming actor. All four filters
+are optional and combinable. `status`, `feature_id`, and `task_type` are pushed to SQL;
+`claimed_by` is an in-memory filter joined against active claims.
 
 **Inputs**
 
@@ -206,15 +226,18 @@ filter joined against active claims.
 | `status`     | `string \| null` | no       | `null`  |
 | `feature_id` | `string \| null` | no       | `null`  |
 | `claimed_by` | `string \| null` | no       | `null`  |
+| `task_type`  | `string \| null` | no       | `null`  |
+| `cwd`        | `string \| null` | no       | `Path.cwd()` |
 
 Valid `status` values: `proposed`, `drafted`, `reviewed`, `ready`, `claimed`,
-`in_progress`, `blocked`, `needs_review`, `accepted`, `done`, `rejected`.
+`in_progress`, `blocked`, `needs_review`, `accepted`, `done`, `rejected`, `closed`.
+`status` is not validated: an unknown value returns an empty array rather than an error.
 
 **Output**
 
 A JSON array of Task objects serialized from their Pydantic models. Each element includes
 full task fields: `id`, `title`, `status`, `priority`, `feature_id`, `dependencies`,
-`conflict_groups`, `expected_files`, `scores`, and all other Task model fields.
+`conflict_groups`, `likely_files`, `scores`, and all other Task model fields.
 
 **Failure modes**
 
@@ -282,7 +305,7 @@ already claimed) are excluded.
 done-dependency set, active conflict groups) still span all PRDs, so cross-PRD coordination
 still applies. `null` keeps the all-PRDs behavior.
 
-`max_blast` / `max_review_risk` are optional risk-axis ceilings: when set, a task is offered
+`max_blast` / `max_review_risk` are optional risk-axis ceilings (integers 1–5): when set, a task is offered
 only if that dimension is CONFIRMED (human/LLM, not the filename-regex heuristic) and at or
 below the ceiling, using the same `within_risk_ceiling` helper the CLI's
 `ClaimManager.next_claimable` uses — so a weak/local runner can declare a ceiling and never
@@ -306,6 +329,8 @@ throttling; ownership, conflict, PRD, risk, and evidence gates remain enforced.
 
 **Failure modes**
 
+- `ToolError` — `max_blast` or `max_review_risk` is not an integer from 1 to 5.
+- `ToolError` — `prd_id` is not a valid PRD id.
 - `ToolError` — state directory not found.
 
 **When to call**: the standard first step for any agent entering the work loop — call
@@ -316,8 +341,10 @@ throttling; ownership, conflict, PRD, risk, and evidence gates remain enforced.
 ### `generate_work_packet`
 
 Renders a work packet for a task in markdown or JSON format. The packet includes task intent,
-acceptance criteria, constraints, non-goals, open dependencies, and the active claim if one
-exists. Delegates to `anvil.context.packets.render_packet`.
+acceptance criteria, constraints, non-goals, open dependencies, relevant assumptions, prior
+deferred review findings for the task's files, and the active claim if one exists. Renders
+through the fast-lane packet builder (`fast_lane_packet`) when the project config loads, and
+falls back to `anvil.context.packets.render_packet` otherwise.
 
 **Inputs**
 
@@ -539,10 +566,17 @@ PRD raises a bounded `ToolError`; no claim or Git mutation is created.
 |--------------------------|-------------------------|----------|---------|
 | `task_id`                | `string`                | yes      |         |
 | `claimed_by`             | `string`                | yes      |         |
-| `expected_files`         | `list[string] \| null`  | no       | `[]`    |
+| `expected_files`         | `list[string] \| null`  | no       | `null` (treated as `[]`) |
 | `lease_duration_seconds` | `int`                   | no       | `900`   |
 | `shared_tree`            | `bool`                  | no       | `false` |
 | `cwd`                    | `string \| null`        | no       | project root |
+
+`shared_tree` interacts with the `worktree_isolation` policy in `config.yaml` (`off`,
+`advisory` — the default — or `require`). Under `require` the tool refuses unless
+`shared_tree=true`, because the MCP server cannot create Git worktrees; claim through
+`anvil claim <task> --worktree` instead, or pass `shared_tree=true` to deliberately claim
+into the shared checkout. Under `advisory` with `shared_tree=false`, a collision warning is
+returned in `warnings` when other active claims share the checkout.
 
 `lease_duration_seconds` is converted to minutes (floor, minimum 1) before being passed
 to `ClaimManager`. The default 900 seconds gives a 15-minute MCP-side override — note that
@@ -562,6 +596,8 @@ and the project-level override is read from the resolved `config.yaml`.
   "worktree_path": null,
   "git_metadata": {"mode": "shared", "canonical_root": "...", "claim_start_sha": "...", "branch": "agent/t012-implement-auth", "target_path": "..."},
   "expected_files": ["src/auth/middleware.py", "tests/test_auth.py"],
+  "warnings": [],
+  "actor_identity": {"actor": "agent-welder-1", "authenticated": false, "notice": "..."},
   "generation": 2,
   "attestation_context": {"repository_id": "...", "claim_start_sha": "...", "expected_paths": [{"path": "src/auth/middleware.py", "baseline_sha256": "..."}]},
   "continuation": {"attest_progress": {"argv": ["anvil", "progress", "T012", "<phase>", "--attestation-file", "<path>", "--actor", "agent-welder-1"]}}
@@ -580,8 +616,10 @@ additive warning; legacy hook-observed file progress remains available.
 
 **Failure modes**
 
-- `ToolError` — PRD is not exactly approved for its current canonical source,
-  or is missing.
+- `ToolError` — task not found.
+- `ToolError` — `worktree_isolation: require` and `shared_tree` is not `true`.
+- `ToolError` — `prd_source_unapproved`: PRD is not exactly approved for its current
+  canonical source, or is missing.
 - `ToolError` — `ClaimError` from `ClaimManager` (task already claimed, task not in claimable state, etc.).
 - `ToolError` — bounded Git-plan refusal; no active claim or invocation-owned Git artifact remains.
 - `ToolError` — state directory not found.
@@ -651,9 +689,16 @@ be active at the point of the call.
 | `target_kind`    | `"task" \| "bundle"` | no | `"task"` |
 | `cwd`            | `string \| null` | no | `Path.cwd()` |
 
-`extend_seconds` is converted to minutes (floor, minimum 1). For task claims, the default
-extends by 15 minutes from the time of the call. For bundle claims it adds that interval to
-the later of the current lease expiry or the current time.
+`extend_seconds` is converted to minutes (floor, minimum 1). For task claims, the lease
+moves to that interval (15 minutes by default) from the time of the call **only when
+progress is recorded since the last heartbeat**: a pending accepted progress attestation,
+or a `file_changed` event on one of the claim's expected files (a legacy claim with no
+expected files and no attestation context stays permissive). Without progress the call
+succeeds as a no-op: `renewed` is `false`, `progress.source` is `"none"`, and the lease is
+unchanged. Renewal is refused once the claim is older than four times the renewal interval
+(60 minutes at the default), so heartbeating alone cannot hold a task indefinitely. For
+bundle claims it adds that interval to the later of the current lease expiry or the current
+time, with no progress requirement.
 For a coordinator bundle lease, pass the bundle ID as `task_id` and set
 `target_kind="bundle"`.
 
@@ -671,12 +716,17 @@ For a coordinator bundle lease, pass the bundle ID as `task_id` and set
 **Failure modes**
 
 - `ToolError` — no active claim found (claim may have already gone stale).
-- `ToolError` — `ClaimError` from `ClaimManager`.
+- `ToolError` — `actor_mismatch`: `actor` is not the claim owner (JSON message).
+- `ToolError` — `root_set_unsupported`: coordinated root-set claims renew through
+  `anvil renew`.
+- `ToolError` — `ClaimError` from `ClaimManager` (lease already expired, or the claim
+  exceeded its max age).
 - `ToolError` — state directory not found.
 
 **When to call**: every ~5 minutes while actively working on a claimed task (recommended
-in the execute skill). Missing a renewal window causes the claim to go stale and the task
-to re-enter the `ready` pool.
+in the execute skill), after progress has been recorded. Check `renewed` in the response:
+a renewal without progress leaves the lease unchanged, and an unextended lease goes stale
+so the task re-enters the `ready` pool.
 
 ---
 
@@ -700,11 +750,16 @@ for both payload kinds, canonical bytes, signing/trust rules, and base64 encodin
 |-----------|----------|----------|
 | `task_id` | `string` | yes      |
 | `actor`   | `string` | yes      |
-| `notes`   | `string \| null` | unless no attestation |
+| `notes`   | `string \| null` | unless `attestation_base64` or `timing` is supplied |
 | `phase`   | `string` | no       |
 | `detail`  | `string` | no       |
 | `attestation_base64` | `string \| null` | no |
 | `cwd` | `string \| null` | no |
+| `timing` | `object \| null` | no |
+
+`timing` is the optional canonical command-timing observation described under
+[Advisory attempt and evidence reads](#advisory-attempt-and-evidence-reads); when it is
+supplied, stale-claim reaping is skipped for the call.
 
 **Output**
 
@@ -719,6 +774,12 @@ for both payload kinds, canonical bytes, signing/trust rules, and base64 encodin
 **Failure modes**
 
 - `ToolError` — task not found.
+- `ToolError` — `actor_mismatch`: the task has an active claim and `actor` is not its
+  owner (JSON message).
+- `ToolError` — `notes` omitted with neither `attestation_base64` nor `timing`.
+- `ToolError` — `progress_attestation_error[<code>]`: the attestation was rejected.
+- `ToolError` — `timing_receipt_invalid` (malformed, oversized, or combined with
+  `attestation_base64`) or `timing_receipt_refused`.
 - `ToolError` — state directory not found.
 
 **When to call**: to emit a mid-task checkpoint visible in the event log — for example,
@@ -821,6 +882,9 @@ work without a second round-trip to `get_next_task`.
 
 - `ToolError` — task not found.
 - `ToolError` — no active claim found for the task (claim the task before submitting).
+- `ToolError` — `actor_mismatch`: `actor` is not the claim owner (JSON message).
+- `ToolError` — `invalid_category`: `category` is not a valid evidence role.
+- `ToolError` — `command_proof_error[<code>]`: a command-proof artifact failed validation.
 - `ToolError` — `EventRejected` from the backend.
 - `ToolError` — state directory not found.
 
@@ -976,8 +1040,8 @@ delivery examples.
 
 ### Workflow tools
 
-These eight tools complete the lifecycle so a non-Claude-Code MCP client can run the entire
-PRD-to-done flow without touching the CLI. All eight accept an optional `cwd` argument so a
+These nine tools complete the lifecycle so a non-Claude-Code MCP client can run the entire
+PRD-to-done flow without touching the CLI. All nine accept an optional `cwd` argument so a
 single MCP session can target multiple project roots. None of them perform git operations.
 
 ---
@@ -1009,9 +1073,12 @@ operations.
   "project_id": "from-mcp",
   "project_name": "From MCP",
   "state_dir": "/home/user/.anvil/workspaces/from-mcp-1a2b3c4d/.anvil",
-  "created": true
+  "created": true,
+  "prd_id": "default"
 }
 ```
+
+`prd_id` is the default PRD partition a freshly scaffolded project owns.
 
 **Failure modes**
 
@@ -1029,15 +1096,14 @@ planning-gated — it is not on the wire unless the server runs with
 
 Returns PRD status, task counts by state, active claims, ready-queue depth, and
 initialization flag. Mirrors `anvil status`. Returns `initialized: false` with empty
-counts when `.anvil/` is absent — does **not** raise. Use this as the canonical
-"am I bootstrapped?" probe.
+counts when the resolved state directory is absent — it does **not** raise for an
+uninitialized project. Use this as the canonical "am I bootstrapped?" probe.
 
 **Inputs**
 
 | Parameter | Type             | Required | Default      |
 |-----------|------------------|----------|--------------|
 | `cwd`     | `string \| null` | no       | `Path.cwd()` |
-| `prd_id`  | `string \| null` | no       | explicit value, `ANVIL_PRD`, then single/default PRD |
 
 **Output**
 
@@ -1051,16 +1117,25 @@ counts when `.anvil/` is absent — does **not** raise. Use this as the canonica
   "task_counts": { "proposed": 0, "drafted": 0, "...": "..." },
   "total_tasks": 3,
   "ready_queue_depth": 2,
-  "active_claim_count": 1
+  "active_claim_count": 1,
+  "prds": [],
+  "bundles": []
 }
 ```
+
+`prds` and `bundles` are the same additive per-PRD and execution-bundle rollups that
+`get_project_summary` returns; both are empty when the project is not initialized.
 
 `get_project_status` differs from `get_project_summary` in two ways: it accepts an explicit
 `cwd`, and it answers gracefully when the project is not initialized.
 
 **Failure modes**
 
-None — always returns a response.
+- `ToolError` — `cwd` is omitted and `ANVIL_ROOT` points at a directory with no `.anvil/`
+  (the Docker image sets `ANVIL_ROOT=/project`, so an uninitialized mount raises instead
+  of returning `initialized: false`).
+- `ToolError` — the state database schema is incompatible with this engine (see
+  [Error model](#error-model)).
 
 ---
 
@@ -1183,6 +1258,7 @@ and `prd review --approve`.
 | `approve`  | `bool`           | no       | `false`   |
 | `reviewer` | `string`         | no       | `"human"` |
 | `notes`    | `string \| null` | no       | `null`    |
+| `prd_id`   | `string \| null` | no       | explicit value, `ANVIL_PRD`, then single/default PRD |
 | `cwd`      | `string \| null` | no       | `Path.cwd()` |
 
 **Output**
@@ -1198,6 +1274,8 @@ and `prd review --approve`.
 **Failure modes**
 
 - `ToolError` — no PRD found (run `parse_prd` first).
+- `ToolError` — the canonical PRD source cannot be verified, or is not the exact parsed
+  revision (re-parse the managed PRD source, then retry).
 - `ToolError` — wrong starting status for the requested transition.
 - `ToolError` — a concurrent same-revision lifecycle transition made the
   revision/status precondition stale; the winning state remains unchanged.
@@ -1222,8 +1300,11 @@ A refusal or losing Git lineage cannot leave a partial or mismatched graph. Mirr
 deterministic parser yields zero tasks, so `plan_tasks` calls the LLM task-generation
 backstop, appends the generated `## Tasks` section to `prd.md`, and re-parses before any
 events are emitted. The provider defaults to the Claude subscription via the Agent SDK; pin
-`anthropic`/`bedrock`/`custom` in `.anvil/config.yaml`, or set `llm_fallback: true` for
-env auto-detect. Set `use_llm=false` to opt out and keep the deterministic parse; if the PRD
+`codex`, or an API provider (`anthropic`/`bedrock`/`custom`/`openai`) together with
+`llm_allow_api: true`, in `.anvil/config.yaml`. `llm_fallback: true` (env auto-detect) also
+requires `llm_allow_api: true`, and `llm_provider: harness` makes the backstop refuse rather
+than start a nested model (see [`llm.md`](llm.md)). Set `use_llm=false` to opt out and keep
+the deterministic parse; if the PRD
 still has zero tasks in that case, `plan_tasks` returns `task_count=0` rather than raising
 (unlike the CLI's `--no-llm`, which fails loudly in the same scenario). When the PRD already
 has a `## Tasks` section, `use_llm` has no effect — the deterministic parse is always used.
@@ -1278,6 +1359,7 @@ step (empty when nothing was pruned).
 
 - `ToolError` — project not initialized.
 - `ToolError` — PRD file not found.
+- `ToolError` — no PRD in state for the selected partition (call `parse_prd` first).
 - `ToolError` — LLM task-generation backstop failed (no provider available, the provider
   call itself failed, or the response contained no parseable task blocks).
 - `ToolError` — orphan tasks advanced past `ready` and `prune_force` was not set.
@@ -1322,9 +1404,25 @@ the same scope. Emits `task.scored` per scored task and mirrors
       "agent_suitability": 4
     }
   ],
-  "skipped_already_scored": 0
+  "skipped_already_scored": 0,
+  "auto_expand": true,
+  "auto_expand_threshold": 4,
+  "expansion_queue": [
+    {
+      "task_id": "T007",
+      "title": "Implement the parser",
+      "complexity": 4,
+      "suggested_subtasks": 3,
+      "expand_command": "anvil expand T007 --use-llm"
+    }
+  ]
 }
 ```
+
+`expansion_queue` lists every task in scope whose complexity is at or above the configured
+`auto_expand_threshold` when `auto_expand` is on (both from `config.yaml`), including tasks
+scored in earlier runs; it is empty when `auto_expand` is off. Expansion itself never runs
+here — each entry carries the exact CLI follow-up command.
 
 **Failure modes**
 
@@ -1399,8 +1497,13 @@ to `drafted` for rework. Mirrors `anvil apply TASK_ID --approve` and `--reject
 | `reason`    | `string \| null` | no       | `null` (required when `approve=false`) |
 | `reason_code` | rejection reason enum \| null | no | `null` |
 | `quality_findings` | list of quality-finding enums \| null | no | `null` |
-| `strict`    | `bool \| null`   | no       | `null` (defers to config `strict_evidence`) |
+| `strict`    | `bool \| null`   | no       | `null` (defers to `$ANVIL_STRICT_EVIDENCE`, then config `strict_evidence`, then `false`) |
 | `cwd`      | `string \| null` | no       | `Path.cwd()` |
+
+`reason_code` values: `unspecified_quality`, `quality_findings`, `evidence_incomplete`,
+`claim_stale`, `claim_force_released`, `bundle_review_required`. `quality_findings` values:
+`correctness`, `security`, `tests`, `scope`, `maintainability`, `documentation`,
+`performance`, `other` (no duplicates). Both are valid only when `approve=false`.
 
 For rejection, `reason_code` and `quality_findings` are assertions only. The
 backend derives the category under the append lock from the latest persisted
@@ -1454,6 +1557,13 @@ is claimable.
 - `ToolError` — task not found.
 - `ToolError` — task not in `needs_review` status (submit evidence first).
 - `ToolError` — `approve=false` without a `reason`.
+- `ToolError` — `reason_code` or `quality_findings` supplied with `approve=true`, or
+  duplicate `quality_findings` codes.
+- `ToolError` — `rejection_provenance_invalid`: the backend refused the asserted
+  rejection provenance.
+- `ToolError` — `base_stale` or `verifier_unavailable`: config `merge_check: strict` and
+  the claim branch is stale against its base, or the merge verification could not run
+  (approval refused; task stays `needs_review`).
 - `ToolError` — `claim_unproven`: the task's evidence contract has an
   enforceable unproven claim (approval refused; task stays `needs_review`).
 - `ToolError` — `evidence_incomplete`: strict evidence mode and required
@@ -1489,6 +1599,7 @@ power the `resolve-decisions` skill's Q&A loop. Mirrors `anvil prd find-decision
 | Parameter | Type             | Required | Default      |
 |-----------|------------------|----------|--------------|
 | `cwd`     | `string \| null` | no       | `Path.cwd()` |
+| `prd_id`  | `string \| null` | no       | explicit value, `ANVIL_PRD`, then single/default PRD |
 
 **Output**
 
@@ -1524,6 +1635,8 @@ agent walks the list and drives one Q&A per entry, so ordering shapes the conver
 - `ToolError` — project not initialized.
 - `ToolError` — PRD file missing. (Mirrors `parse_prd` rather than returning an empty
   response, so a fresh project doesn't silently look "resolved".)
+- `ToolError` — the selected PRD partition does not exist.
+- `ToolError` — the PRD fails to parse (fix `prd.md` and call `parse_prd` first).
 
 **CLI equivalent**
 
@@ -1622,16 +1735,19 @@ None.
 }
 ```
 
+Each operation entry also carries `fixture_resources`, `limits`, and `error_codes` (omitted
+above for brevity).
+
 `cli.commands`, `cli.contracts`, and `mcp.tools` are sorted for stable, diffable output.
 Grouped CLI commands render space-joined (e.g. `"prd parse"`) so the exact invocation path
 is visible. Each contract records long options owned by that exact node; a group does not
 inherit options from its descendants. Short aliases such as `-V` are intentionally outside
 this skill/release contract.
 
-For the v0.6.5 / Workbench provider-v1 compatibility profile, consumers must
+For the Workbench provider-v1 compatibility profile, consumers must
 fail closed before reading state unless the manifest reports exact
-`api_version == "18"`, operation-catalog version 1, the required operation at
-version 1, and the exact version-1 schema resource paths. Do not infer
+`api_version == "26"` (this engine release), operation-catalog version 1, the
+required operation at version 1, and the exact version-1 schema resource paths. Do not infer
 compatibility from the engine version. The provider reads use their cataloged
 CLI transports; an MCP-only host can still discover and pin the same contract
 with `describe_surface`. See [Provider read contracts](contracts/provider-reads-v1.md)
@@ -1653,8 +1769,13 @@ Every failure raises a FastMCP `ToolError`. Most messages are human-readable str
 describing what failed, what was expected, and what the agent should do next. There is no
 outer protocol envelope — `ToolError` is surfaced directly to the MCP client.
 
-Schema compatibility failures are the exception: their `ToolError` message is a bounded,
-path-free JSON object so clients can act on stable fields without parsing backend text:
+Three failure families are the exception — their `ToolError` message is a JSON object so
+clients can act on stable fields without parsing backend text: claim-ownership refusals
+(`{"code":"actor_mismatch","message":...,"owner":...,"resolved_actor":...,"remedies":{...},...}`),
+refusals from the advisory reads `get_attempt_view` / `read_evidence_preflight` (a read-error
+object with a stable `code`, e.g.
+`{"schema_id":"anvil.state.attempt-view-error.v1","code":"state_unavailable",...}`), and
+schema compatibility failures, which are bounded and path-free:
 
 ```json
 {"error":{"code":"schema_mismatch","database_schema":27,"direction":"newer","engine_version":"0.6.27","guidance":"Upgrade anvil-state, then restart the CLI, harness, and MCP server. Do not delete state.","remediation_code":"upgrade_engine","restart_required":true,"supported_schema":26}}
@@ -1668,9 +1789,12 @@ Example error message from `claim_task` when the owning PRD is not yet
 approved for its exact current source/material lineage:
 
 ```
-PRD 'default' must be approved for its exact current source before new claims.
-Run `anvil prd parse`, `anvil prd review`, and `anvil prd review --approve`.
+prd_source_unapproved: owning PRD is not bound to an exact approved canonical revision; parse, review, and approve it before claiming
 ```
+
+Many string errors start with a stable code prefix like this one (`prd_source_unapproved:`,
+`bundle_error:`, `claim_unproven:`, `evidence_incomplete:`, `root_set_unsupported:`,
+`progress_attestation_error[<code>]:`), so a client can branch on the prefix.
 
 Example error message from `update_task_status` when the transition is invalid:
 
@@ -1680,7 +1804,8 @@ This tool supports only: drafted↔ready and blocked toggle.
 ```
 
 The spec describes a structured `{code, message, target_id, payload}` envelope for future
-versions; the current implementation uses the `ToolError` string directly. Agents should
+versions; apart from the JSON families above, the current implementation uses the
+`ToolError` string directly. Agents should
 treat any `ToolError` as a terminal condition for the current operation and log the message
 before deciding whether to retry, release, or escalate.
 
@@ -1714,9 +1839,10 @@ or Python toolchain — the image bundles a pinned CPython and the locked depend
 ### Image contents and statelessness
 
 The image packages only what the MCP surface needs: `bin/pyproject.toml`, `bin/uv.lock`,
-`bin/src/anvil/`, and `README.md`. It installs dependencies from the lockfile with
-`uv sync --frozen --no-dev` (no LLM-provider extras — those stay opt-in, matching the host
-install) and runs as a non-root `fakoli` user. **No project state is baked into the image.**
+`bin/src/`, `bin/hatch_build.py`, and `bin/README.md`. It installs dependencies from the
+lockfile with `uv sync --frozen --no-dev` (no LLM-provider extras — those stay opt-in,
+matching the host install) and runs as a non-root `sandbox` user (uid 10001). **No project
+state is baked into the image.**
 The engine resolves `.anvil/state.db` from `ANVIL_ROOT` (falling back to the
 working directory), so the host project is **bind-mounted at runtime**.
 

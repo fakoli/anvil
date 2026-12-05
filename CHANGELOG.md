@@ -6,8 +6,30 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+### Added
+
+- `anvil install antigravity` installs anvil as a native Antigravity plugin. It
+  runs `agy plugin install` on the `packaging/antigravity` bundle (MCP server,
+  skills, subagents, rules, and hooks) from a local checkout, or from the
+  directory named by `ANVIL_ANTIGRAVITY_PLUGIN`; `--rollback` runs
+  `agy plugin uninstall anvil`. Without `--write` it prints the command only.
+- `anvil-state` is installed as a second name for the `anvil` command.
+
 ### Changed
 
+- The project is now presented as **Anvil State** in the documentation, package
+  metadata, plugin listings, and the CLI help text. Nothing a client depends on
+  moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
+  import package, the MCP server id, the state directory, and the environment
+  variables are unchanged.
+- The reference and how-to documentation was audited against the current
+  engine, command by command, and corrected. The larger corrections: the task
+  lifecycle (a task stays `claimed` until `submit`; nothing moves it to
+  `in_progress` implicitly), the PRD approval gate (a claim needs an approved,
+  revision-bound PRD, not a reviewed one), what `anvil sync github` does on a
+  conflict, bundle commands (qualified task ids, `--reviewer`), MCP tool counts
+  and API version, and command flags and output that had drifted. Version
+  numbers from the retired 1.x numbering are gone from the living docs.
 - Every command that opens project state is faster. The isolated schema-probe
   worker no longer imports the Pydantic models and the SQLite backend: its
   byte-level readers moved to `anvil.state._schema_file_reader`, and
@@ -24,6 +46,15 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- Deleting an enrolled standalone clone no longer blocks unrelated claims. The
+  root registry now loads a historical record whose checkout and Git common
+  directory are both gone; existing checkouts and unfinished reservations keep
+  strict validation.
+- The drain-loop template `packaging/loops/ci-drain.sh` no longer spins on a
+  task whose claim keeps being refused, checks command proofs with
+  `anvil evidence-preflight` before `submit`, reads the task id from the right
+  JSON field, fails closed on a malformed envelope, and falls back to the
+  interpreter `uv` manages when `python3` is missing.
 - Concurrent `append()` calls from threads sharing one backend no longer fail
   with `sqlite3.InterfaceError: bad parameter or other API misuse`. The
   root-set authorization and invalidation-custody reads that `append()` makes

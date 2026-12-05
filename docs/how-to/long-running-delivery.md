@@ -1,8 +1,10 @@
 # Long-running delivery
 
-Start in the intended checkout. `anvil status --json` reports its resolved State;
-an uninitialized replacement checkout does not establish that project history
-is absent. Inspect existing ownership and recorded attempts before claiming:
+Start in the intended checkout. Plain `anvil status` prints its resolved State
+path on the `Path:` line; `--json` reports the project id and counts without the
+path. An uninitialized replacement checkout does not establish that project
+history is absent. Inspect existing ownership and recorded attempts before
+claiming:
 
 ```bash
 anvil status --json
@@ -25,7 +27,9 @@ one State frontier and cumulative bounds. Default `anvil packet T001` still
 writes the ordinary packet.
 
 If complete inspection reports overflow, observe that the repository runner has
-stopped before releasing the rejected generation with `anvil release T001`.
+stopped before releasing the rejected generation with `anvil release CLAIM_ID`.
+`release` takes the claim ID, not the task ID; preflight reports it as
+`data.current_claim.id`.
 Preserve the original buffer and historical evidence. Inspect readiness and
 claim a fresh eligible generation; capture its literal required checks again.
 Do not trim, choose passing records, raise limits or relabel old captures. Bundle

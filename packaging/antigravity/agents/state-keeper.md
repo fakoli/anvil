@@ -70,12 +70,12 @@ the user could run via `anvil sync --fix --yes`).
 ### 1. Orphan branches
 
 A git branch is orphan when it was created from a claim (matches the
-`feat/<task-id>-*` or configured branch naming pattern) but the corresponding
+`agent/<task-id>-*` or configured `branch_prefix` naming pattern) but the corresponding
 task no longer exists in SQLite (or has been reverted to `proposed`).
 
 How to detect:
 - `git for-each-ref --format='%(refname:short)' refs/heads/` to list branches
-- Compare against `anvil list --status all --format json` to get all
+- Compare against `anvil list --json` to get all
   task IDs
 - Any branch whose embedded task ID is not present in the task list is orphan
 
@@ -83,16 +83,16 @@ Suggested fix: `anvil sync --fix --yes` will offer to delete the branch.
 
 ### 2. Orphan packets
 
-A packet file under `packets/<task-id>/` exists but no corresponding task is
+A packet file `packets/<task-id>.md` exists but no corresponding task is
 present in SQLite. Often caused by a task being deleted (manually or by replay
 inconsistency) while its evidence packet remained on disk.
 
 How to detect:
-- `Glob` for `packets/*/` to enumerate packet directories
-- Compare each directory name against `anvil list --status all` task IDs
+- `Glob` for `packets/*.md` to enumerate packet files
+- Compare each file stem against `anvil list --json` task IDs
 - Mismatches are orphans
 
-Suggested fix: archive or delete the orphan packet directory.
+Suggested fix: archive or delete the orphan packet file.
 
 ### 3. Stale claims
 
@@ -101,7 +101,8 @@ worktree directory is gone, or the working directory pointed to by the claim
 no longer contains the expected branch checkout.
 
 How to detect:
-- Query active claims: `anvil list --status claimed,in_progress --format json`
+- Query active claims: `anvil list --status claimed --json` (repeat with
+  `--status in_progress`; the filter takes one status)
 - For each claim, check whether the expected worktree path exists
   (`git worktree list --porcelain` output)
 - If a claim has no matching worktree, it is stale
@@ -111,13 +112,12 @@ Suggested fix: release the claim or recreate the worktree.
 ### 4. Missing sync_mappings
 
 A task is marked as synced to an external system (has an `external_id` field
-populated in its metadata, or the events log shows a `sync.pushed` event) but
+populated in its metadata, or the events log shows a `sync.push.completed` event) but
 there is no row in the `sync_mappings` table for it.
 
 How to detect:
-- Read `sync_mappings` table via `anvil sync list-mappings`
-  (when the CLI lands) or query the SQLite directly via `sqlite3` if the
-  CLI surface is incomplete
+- Read the `sync_mappings` table by querying the SQLite directly
+  (read-only) via `sqlite3`; no CLI command lists mappings
 - Cross-reference with tasks that have sync metadata
 - Any task with sync evidence but no mapping row is a discrepancy
 
@@ -172,7 +172,7 @@ calling CLI (`anvil sync`) can parse it:
 
 | Branch | Task ID | Severity | Suggested fix |
 |--------|---------|----------|---------------|
-| `feat/T999-foo` | T999 (not found) | warn | `anvil sync --fix --yes` to delete |
+| `agent/t999-foo` | T999 (not found) | warn | `anvil sync --fix --yes` to delete |
 
 (Or "None detected." if the section is empty.)
 
@@ -199,7 +199,7 @@ suggested fix.)
 review remediation actions interactively.
 
 <one-paragraph summary of the most significant findings and any cross-cutting
-observations — e.g., "all four orphan branches share prefix `feat/T2xx-`
+observations — e.g., "all four orphan branches share prefix `agent/t2xx-`
 suggesting a bulk task deletion was performed without cleanup">
 ```
 
@@ -226,9 +226,9 @@ observations the deterministic engine cannot infer.
    all four checks. If the project lacks `.anvil/`, stop and report.
 
 2. **Enumerate truth sources.**
-   - SQLite: `anvil list --status all --format json` (and the
-     `sync_mappings` query when implemented)
-   - Filesystem: `Glob` for `packets/*/`, list `.anvil/.evidence-buffer/`,
+   - SQLite: `anvil list --json` (and the
+     `sync_mappings` query)
+   - Filesystem: `Glob` for `packets/*.md`, list `.anvil/.evidence-buffer/`,
      and check worktree directories
    - Git: `git for-each-ref refs/heads/`, `git worktree list --porcelain`
 

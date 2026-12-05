@@ -24,13 +24,13 @@ Nothing moves to `claimed` without going through here.
 
 ## Prerequisites
 
-anvil must be initialized, and a ready task is claimable **iff its OWNING PRD is in `reviewed` or `approved` status**. A project can hold several release-scoped PRDs, each gated separately — the task id names its PRD (e.g. `v0.2:T001` is owned by the `v0.2` PRD; a bare `T001` by the default PRD), and the gate keys on that PRD, not on any single project-wide status. Confirm before proceeding:
+anvil must be initialized, and a ready task is claimable **iff its OWNING PRD is `approved` at its exact parsed revision**. A project can hold several release-scoped PRDs, each gated separately — the task id names its PRD (e.g. `v0.2:T001` is owned by the `v0.2` PRD; a bare `T001` by the default PRD), and the gate keys on that PRD, not on any single project-wide status. Confirm before proceeding:
 
 ```bash
 anvil status --json
 ```
 
-Resolve unavailable State and existing history through the shared workflow before any initialization. The claim gate enforces per-PRD: `anvil claim` raises `ClaimError` when the task's owning PRD is `draft`, `rejected`, or absent; `reviewed` and `approved` both pass. A `default` task can be claimable while a `v0.2` task is gated. If the owning PRD is still `draft`, use `/anvil:prd` for its review and approval authority. `anvil claim TASK_ID --prd PRD_ID` is supported; a qualified task ID also identifies its PRD. `release` and `renew` accept a claim ID and have no `--prd` flag.
+Resolve unavailable State and existing history through the shared workflow before any initialization. The claim gate enforces per-PRD: `anvil claim` refuses unless the task's owning PRD is `approved`; `reviewed` does not pass. A `default` task can be claimable while a `v0.2` task is gated. If the owning PRD is not `approved`, use `/anvil:prd` for its review and approval authority. `anvil claim TASK_ID --prd PRD_ID` is supported; a qualified task ID also identifies its PRD. `release` and `renew` accept a claim ID and have no `--prd` flag.
 
 Commands used in this skill (all ship today; confirm any with `anvil <cmd> --help`):
 
@@ -64,7 +64,7 @@ Returns the single highest-priority `ready` task with no unmet dependencies and 
 
 If the user wants to see the full ready queue rather than the top pick, run `anvil list --status ready` yourself and present it.
 
-If `next` returns nothing, the queue is empty, fully claimed, or PRD-gated. Run `anvil status` yourself and diagnose inline. The claim gate is **per-PRD**: each task is gated by its OWNING PRD's status, not by the project-total `PRD:` line under `PROJECT TOTAL`. So read the per-PRD blocks (`PRD <id> (<status>)`, each with its own `Tasks:` and `Active claims:` lines) — find the block whose status is neither `reviewed` nor `approved` yet still shows a non-zero ready count: that PRD's gate is closed and is hiding its ready tasks from `next`. On a multi-PRD project the project-total `PRD:` line can read `approved` while a specific PRD owning the ready task is still `draft`, so do **not** conclude "the gate is open" from that line alone. Tell the user which PRD is blocking and to run `anvil prd review --prd <id>` (or `--approve`) on it.
+If `next` returns nothing, the queue is empty, fully claimed, or PRD-gated. Run `anvil status` yourself and diagnose inline. The claim gate is **per-PRD**: each task is gated by its OWNING PRD's status, not by the project-total `PRD:` line under `PROJECT TOTAL`. So read the per-PRD blocks (`PRD <id> (<status>)`, each with its own `Tasks:` and `Active claims:` lines) — find the block whose status is not `approved` yet still shows a non-zero ready count: that PRD's gate is closed and is hiding its ready tasks from `next`. On a multi-PRD project the project-total `PRD:` line can read `approved` while a specific PRD owning the ready task is still `draft`, so do **not** conclude "the gate is open" from that line alone. Tell the user which PRD is blocking and to run `anvil prd review --prd <id>` (then `--approve`) on it.
 
 ---
 
@@ -269,7 +269,7 @@ For **decision-presentation discipline** — how to surface multi-option choices
 
 ## Common Pitfalls
 
-- **Claiming while PRD is still `draft`.** The claim gate checks the PRD status and raises `ClaimError` before touching anything else (only `reviewed` or `approved` pass). Run `anvil prd review` (then `--approve` if you want it approved) first.
+- **Claiming while PRD is still `draft`.** The claim gate checks the PRD status and raises `ClaimError` before touching anything else (only `approved` passes). Run `anvil prd review`, then `--approve`, first.
 - **Ignoring the `agent_suitability` score.** Claiming a task scored `1` or `2` with an unsuitable model can consume an entire lease and produce output that needs complete rework. Check `anvil show TASK_ID` before committing.
 - **Ignoring the echoed expiry on long sessions.** Bundled PostToolUse heartbeats attempt progress-gated renewal, but they do not extend a claim without qualifying progress. Inspect status and run `anvil renew CLAIM_ID` before expiry when work is genuinely continuing.
 - **Calling `renew` after the lease has already expired.** `renew` raises `ClaimError` on an expired lease — the lease cannot be extended retroactively. Re-claim the task after it returns to `ready`.

@@ -42,12 +42,15 @@ without parsing JSON:
 | exit | meaning |
 |---|---|
 | `0` | a task is ready |
-| `3` | the queue is empty (success — not an error) |
+| `3` | nothing is offered: the queue is empty, or the accept-rate governor is withholding work (success — not an error) |
 | other | a real error (no state dir, broken backend) |
 
 Need the task fields too? `anvil next --json` returns
 `{"ok":true,"command":"next","data":{"task":{…}}}`, or `{"data":{"task":null}}`
-on an empty queue (exit 0). Use `-q` for control flow, `--json` for the id.
+when nothing is offered (exit 0). Use `-q` for control flow, `--json` for the id.
+`data.withheld_reason` names the cause, for example `no_ready_tasks` for an
+empty queue, or `review_queue_saturated` or `actor_below_floor` when the
+governor is withholding work.
 
 ## 3. The loop body (already exists)
 
@@ -104,9 +107,12 @@ for every command in a bare shell, run the capture step yourself.
 check has a matching, passing command proof. Leasing + evidence gating are why
 parallel loops cannot double-claim or fake "done".
 
-This loop approves its own work. The CLI allows that, and the approval records
-who gave it. To keep a person in the loop, leave out the `apply` line: tasks
-then stop at `needs_review` until someone approves them.
+This loop approves its own work. The CLI allows that. The approval is recorded
+under `--reviewer` (default `$USER`, else `human`), not under the loop's
+`--actor`. To keep a person in the loop, leave out the `apply` line: tasks
+then stop at `needs_review` until someone approves them. Once `needs_review`
+holds `needs_review_cap` tasks (default `10`), `next` offers nothing more and
+`next -q` exits `3` with `ready` tasks still waiting.
 
 ## 4. Two modes, one primitive
 
@@ -137,6 +143,10 @@ while true; do
 done
 # queue drained
 ```
+
+A shared-tree claim is refused with `dirty_shared_tree` while the checkout has
+modified or untracked files, the body's `pytest.log` included. Commit or remove
+them before the next iteration, or claim with `--worktree`.
 
 The committed [`packaging/loops/ci-drain.sh`](https://github.com/fakoli/anvil/blob/main/packaging/loops/ci-drain.sh)
 is the full version. It also skips a lost lease so concurrent drainers don't

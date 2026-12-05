@@ -26,7 +26,7 @@ Three statuses, two gates, one source file:
 
 | Status     | Meaning                                                                 |
 |------------|-------------------------------------------------------------------------|
-| `draft`    | The file exists; either never parsed or just re-parsed. No tasks claimable. |
+| `draft`    | Parsed, or re-parsed with any change other than the title (before the first parse the status is `none`). No tasks claimable. |
 | `reviewed` | `prd parse` succeeded and you ran `prd review`. Still not claimable.    |
 | `approved` | `prd review --approve` ran. Tasks in `ready` status can now be claimed. |
 
@@ -44,8 +44,9 @@ stateDiagram-v2
     end note
 ```
 
-The `prd_status_gate` in
-[`state/transitions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/state/transitions.py) enforces the
+`require_canonical_prd_claim_binding` in
+[`planning/prd_persistence.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/planning/prd_persistence.py),
+called by `anvil claim` and the MCP claim tools, enforces the
 final hop: `ready → claimed` requires an `approved` PRD whose lifecycle binding
 still matches its exact canonical source and material lineage. A reparse that
 changes material returns the PRD to `draft`; review and approve it again. See
@@ -207,9 +208,10 @@ Run `anvil prd review` first.
 Symmetrically, calling `prd review` when the PRD is already `reviewed` or `approved`
 also fails — the command is single-shot per state.
 
-Pass `--reviewer NAME` and `--notes "..."` to record who reviewed and why. The values
-are stored verbatim on the `prd.reviewed` / `prd.approved` event and surface in the
-audit log.
+Pass `--reviewer NAME` and `--notes "..."` to record who reviewed and why. Both are
+stored verbatim on the `prd.reviewed` event and surface in the audit log; the
+`prd.approved` event records only the approver, so notes passed with `--approve` are
+not kept.
 
 ---
 
@@ -225,7 +227,8 @@ PRDs are not write-once. The expected loop:
 of a PRD creates its `Requirement` rows. A *re-parse* of an already-parsed PRD emits a
 `prd.revised` event instead: requirements that changed or disappeared are **superseded**,
 not deleted — their lineage is retained in `state.db` — and requirements that are new are
-added. Nothing is dropped on the floor. The scope is one PRD: re-parsing the default PRD
+added. Nothing is dropped on the floor. An ID dropped in an earlier revision is retired:
+re-adding it fails the parse, so use a new ID. The scope is one PRD: re-parsing the default PRD
 leaves a named PRD's rows untouched, and `anvil prd parse --prd v0.2` touches only
 `v0.2`'s requirements. This is documented at
 [`prd-template.md` → Parser Behavior at a Glance](../prd-template.md#parser-behavior-at-a-glance).
@@ -245,7 +248,9 @@ parser walks the bullet list in document order.
 
 The deterministic template parser is always available and free. LLM augmentation is
 opt-in and adds nothing structural — it only enriches text fields the deterministic
-engine already produced.
+engine already produced. One exception: when the PRD has no `## Tasks` section,
+`anvil plan` drafts tasks with the LLM by default and appends them to the PRD file;
+pass `--no-llm` to make it fail instead.
 
 ### What `--use-llm` adds
 
@@ -303,8 +308,8 @@ sub-task proposals on a complex task. Most PRDs ship without ever invoking the L
 |---|---|---|
 | `Parsed 0 requirements` | `## Requirements` is empty or items are prose paragraphs, not bulleted | Write each requirement as a `- ` bullet. The parser only walks `_BULLET_RE` matches inside the section. |
 | `Missing required '## Summary' section.` | Section heading misspelled or omitted | Use exact heading text shown in [`../prd-template.md`](../prd-template.md). Headings are case-insensitive after lowercasing but the word must match. |
-| `Task 'T001' references unknown feature 'F001'` | `**Feature:** F001` written but no matching `### F001:` heading exists | Add the feature block under `## Features`, or remove the cross-reference. The parser warns and continues. |
-| `Task 'T001' has no **Feature:** field` | Task block lacks a `**Feature:**` line | Add the field. Empty `feature_id` is allowed but creates an unowned task. |
+| `Task 'T001' references unknown feature 'F001'` | `**Feature:** F001` written but no matching `### F001:` heading exists | Add the feature block under `## Features`, or remove the cross-reference. The parse fails (exit 1) until it is fixed. |
+| `Task 'T001' has no **Feature:** field` | Task block lacks a `**Feature:**` line | Add the field. A task without `**Feature:**` fails the parse (exit 1). |
 | Scope creep in inferred features | `## Non-Goals` absent or vague | Add explicit out-of-scope items. The planner agent reads this section to bound feature inference. |
 | `--use-llm` fails with a provider-resolution error | An explicitly-pinned `llm_provider` (e.g. `bedrock`) is missing its extra/config, or the `claude` CLI is absent | Fix the pinned provider's config, or unpin it to fall back to the default `agent-sdk` provider (no API key needed). See [Failure mode](#failure-mode). |
 | Re-parse silently drops a hand-edited task description | `plan` regenerates `Task` rows from the PRD's source file; in-DB edits are not preserved | Make the change in the PRD's source file itself, then re-parse and re-plan. The PRD file is the source of truth. |

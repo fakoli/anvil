@@ -15,9 +15,13 @@ Create the claim before the external writer changes an expected path, then save
 the structured responses:
 
 ```console
-anvil status --json > status.json
-anvil claim T007 --actor external-writer --json > claim.json
+anvil status --json > ../status.json
+anvil claim T007 --actor external-writer --json > ../claim.json
 ```
+
+Write both files outside the checkout, as above, or to a git-ignored path. A
+shared-tree claim refuses a checkout that has untracked or modified files
+(`dirty_shared_tree`), and the redirect creates its file before the claim runs.
 
 The claim response contains `data.claim.generation` and
 `data.claim.attestation_context`. The context records the claim-start Git SHA,
@@ -95,7 +99,7 @@ Field meanings:
 | `envelope_id` | Producer-chosen non-empty identifier. It is audited but is not part of semantic identity or the signature. |
 | `schema_version` | Integer `1` exactly; booleans are not integers here. |
 | `kind` | `file` for current working-tree bytes, or `commit` for one path in a descendant commit. |
-| `project_id` | Exact `data.project_id` from `anvil status --json`. |
+| `project_id` | Exact `data.project.id` from `anvil status --json`. |
 | `claim_id`, `generation`, `task_id`, `claimed_by` | Exact values from the active claim. A later claim generation cannot replay an older artifact. |
 | `task_revision`, `prd_id`, `prd_revision`, `repository_id`, `claim_start_sha` | Copy verbatim from `claim.attestation_context`. |
 | `path` | One path in `attestation_context.expected_paths`, using its canonical `/`-separated spelling. Absolute paths, `..`, empty segments, Windows device names, alternate data streams, and unsafe trailing dots/spaces are rejected. |
@@ -189,8 +193,8 @@ args = parser.parse_args()
 
 claim = json.loads(args.claim.read_text(encoding="utf-8"))["data"]["claim"]
 project_id = json.loads(args.status.read_text(encoding="utf-8"))["data"][
-    "project_id"
-]
+    "project"
+]["id"]
 context = claim["attestation_context"]
 if context is None:
     raise SystemExit("claim has no attestation_context")
@@ -243,7 +247,7 @@ args.output.write_bytes(canonical_json_bytes(envelope))
 File-mode example after changing `src/feature.py`:
 
 ```console
-uv run --project bin python make_progress_attestation.py --claim claim.json --status status.json --path src/feature.py --kind file --envelope-id producer-run-42 --output progress.json
+uv run --project bin python make_progress_attestation.py --claim ../claim.json --status ../status.json --path src/feature.py --kind file --envelope-id producer-run-42 --output progress.json
 anvil progress T007 external-write --attestation-file progress.json --actor external-writer --json
 ```
 
@@ -254,7 +258,7 @@ Commit-mode example after committing the expected path on a descendant of the
 claim-start commit:
 
 ```console
-uv run --project bin python make_progress_attestation.py --claim claim.json --status status.json --path src/feature.py --kind commit --commit 0123456789abcdef0123456789abcdef01234567 --envelope-id producer-run-43 --output progress.json
+uv run --project bin python make_progress_attestation.py --claim ../claim.json --status ../status.json --path src/feature.py --kind commit --commit 0123456789abcdef0123456789abcdef01234567 --envelope-id producer-run-43 --output progress.json
 ```
 
 Use the full commit object ID from `git rev-parse HEAD`; the synthetic value

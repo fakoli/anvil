@@ -85,8 +85,10 @@ commands, [`mcp.md`](mcp.md) for the equivalent MCP read-only tools.
 **Trigger:** `/anvil:start-prd`
 
 **Purpose:** Turn a rough idea into a structured PRD draft via one-question-
-at-a-time Q&A, then write the result to `.anvil/prd.md` so
-`anvil prd parse` can consume it. When the user opts into challenge mode, the
+at-a-time Q&A (including an optional release/milestone question), then write
+the result to the PRD source file resolved by `anvil prd source-name`
+(`.anvil/prd.md`, or a file under `.anvil/prds/` for a release-scoped PRD) and,
+once the user confirms, run `anvil prd parse` on it. When the user opts into challenge mode, the
 skill runs the advisory readiness assessment and asks only the highest-value
 missing question at a time. An explicitly autonomous run instead records
 bounded, reversible defaults as typed assumptions and continues.
@@ -95,8 +97,8 @@ bounded, reversible defaults as typed assumptions and continues.
 
 - The user has an idea ("I want to build a CLI that converts CSV to Parquet")
   but no PRD yet.
-- `anvil status` reports `prd-status: none` and the user is not ready
-  to write the template by hand.
+- `anvil status` reports `PRD: none` (or `anvil status --hook-format` shows
+  `prd-status:none`) and the user is not ready to write the template by hand.
 - A rough scope was discussed in chat and now needs to be captured as a
   structured document.
 - The user wants to be challenged on intended behavior, observable outcomes,
@@ -174,8 +176,9 @@ fully-resolved PRD.
 **Trigger:** `/anvil:plan`
 
 **Purpose:** Convert an approved PRD into a queue of agent-ready tasks.
-Drives four sequential state transitions: PRD requirements → features and
-tasks → scored tasks → reviewed-and-ready tasks.
+Drives these sequential state transitions: PRD requirements → features and
+tasks → scored tasks → auto-expanded oversized tasks → reviewed-and-ready
+tasks. Dispatches the `planner` agent only to work the expansion queue.
 
 **When to use:**
 
@@ -183,8 +186,8 @@ tasks → scored tasks → reviewed-and-ready tasks.
   approved and the task graph does not yet exist.
 - After a significant PRD revision that adds new `## Features` or `## Tasks`
   sections — re-plan to generate the updated task graph.
-- When `anvil status` shows `prd-status: approved` but
-  `ready-tasks: 0` and no tasks exist yet.
+- When `anvil status` shows `PRD: approved` but `Tasks: 0 total` and no
+  tasks exist yet.
 
 **Source:** `skills/plan/SKILL.md`
 
@@ -205,9 +208,9 @@ git branch `agent/<task_id_lower>-<slug>` to commit into.
 **When to use:**
 
 - Starting work on a task after `/anvil:plan` has produced a ready queue.
-- When resuming after an interrupted session — check `anvil status`
-  first, then re-claim if the previous lease has expired and the task
-  returned to `ready`.
+- When resuming after an interrupted session — follow
+  [Native resume and frozen handoff](https://github.com/fakoli/anvil/blob/main/AGENTS.md#native-resume-and-frozen-handoff)
+  before taking new ownership.
 - When coordinating parallel agents — each agent claims a separate task;
   `claim` enforces the conflict gate.
 
@@ -234,7 +237,7 @@ verification, and submit evidence.
 **Source:** `skills/execute/SKILL.md`
 
 **See also:** [`cli-reference.md`](cli-reference.md) for the underlying
-`packet`, `progress`, and `submit` commands.
+`packet`, `submit`, `renew`, and `release` commands.
 
 ---
 
@@ -245,7 +248,8 @@ verification, and submit evidence.
 **Purpose:** Drive the final leg of the task lifecycle — read the
 evidence, pick a disposition (accept and ship, reject and reopen, hold for
 investigation, or discard), call `anvil apply`, and hand off to the
-project's git workflow for merging.
+project's git workflow for merging. May dispatch the `sentinel` agent before
+`apply`, and dispatches the `critic` agent for the `max` review tier.
 
 **When to use:**
 

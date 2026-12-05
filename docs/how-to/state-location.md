@@ -43,8 +43,8 @@ and both surfaces agree.
 ## Finding / inspecting it
 
 ```bash
-anvil status            # prints the resolved state dir + whether it's initialized
-ls ~/.anvil/workspaces/ # all your project workspaces
+anvil status --path-only  # prints the resolved state dir, initialized or not
+ls ~/.anvil/workspaces/   # all your project workspaces
 ```
 
 ## Migrating existing in-repo state

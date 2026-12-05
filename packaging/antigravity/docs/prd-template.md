@@ -101,8 +101,7 @@ without installing a full-featured transformation pipeline.
 
 ### A001: Converted files remain local to the machine that invokes the CLI.
 
-**Rationale:** A local-only first release keeps the privacy model and failure modes
-bounded; remote storage can be introduced as a separately reviewed capability.
+**Rationale:** A local-only first release keeps the privacy model and failure modes bounded; remote storage can be introduced as a separately reviewed capability.
 
 **Requirements:** R001, R002, R003
 
@@ -252,14 +251,14 @@ this verbatim in `PRD.summary`.
 
 **Format**: one or more sentences of prose. No subsections, no bullet lists.
 
-**Parser behavior**: if the section is absent or the body is empty after stripping
-whitespace, parse fails with `ParseError("missing required section: Summary")`.
+**Parser behavior**: if the heading is absent, parse fails with
+`Missing required '## Summary' section.` An empty body is accepted.
 
 ---
 
 ### `## Goals`
 
-A bulleted list of at least one item. Stored in `PRD.goals` as a list of strings with
+A bulleted list. Stored in `PRD.goals` as a list of strings with
 the leading `- ` stripped.
 
 **Format**:
@@ -271,8 +270,8 @@ the leading `- ` stripped.
 - Second goal statement.
 ```
 
-**Parser behavior**: if the section is absent, parse fails. If the section is present but
-the list is empty, parse fails with `ParseError("missing required section: Goals (must have at least one item)")`.
+**Parser behavior**: if the heading is absent, parse fails with
+`Missing required '## Goals' section.` An empty list is accepted.
 
 ---
 
@@ -299,8 +298,9 @@ omit it — the parser assigns IDs in document order when they are absent.
 - The system does Y when Z.
 ```
 
-IDs must be zero-padded to three digits with no suffixes: `R001`, `R002`, ..., `R099`,
-`R100`. `R003a` is not a valid ID — the parser refuses it with a `ParseError` before any
+By convention IDs are zero-padded to three digits: `R001`, `R002`, ..., `R099`,
+`R100` (the parser accepts any `R<digits>`). Suffixes are not allowed: `R003a` is not a
+valid ID — the parser refuses it with a `ParseError` before any
 state is written (see the hard rule at the top of this document).
 
 **Parser behavior**: if the section is absent, parse fails. Each item becomes a
@@ -385,14 +385,14 @@ one of those requirements. Assumptions are context, not acceptance evidence.
 
 ### A001: First-release report visibility is private by default.
 
-**Rationale:** Private-by-default is reversible and avoids a public-data rollout
-decision before the product team explicitly makes one.
+**Rationale:** Private-by-default is reversible and avoids a public-data rollout decision before the product team explicitly makes one.
 
 **Requirements:** R001, R003
 ```
 
-The parser rejects malformed assumption blocks, duplicate IDs, a missing
-rationale, and references to unknown requirements. It does not infer
+Each typed field must fit on one line: a wrapped continuation line is unlabelled
+content and fails the parse. The parser rejects malformed assumption blocks,
+duplicate IDs, a missing rationale, and references to unknown requirements. It does not infer
 assumptions: autonomous workflow discipline records any bounded inference here
 before planning continues. Assumption IDs are limited to 32 ASCII characters.
 A PRD may contain at most 100 assumptions; each
@@ -479,9 +479,8 @@ Converts one JSON file to YAML. Covers the basic happy path.
 ```
 
 **Parser behavior if absent**: no `Feature` entities are created. Tasks in the `## Tasks`
-section still require a `**Feature:**` field if any features exist; if the Features
-section is absent, the `**Feature:**` field in tasks is optional (but still recorded if
-present).
+section still require a `**Feature:**` field naming a feature defined here; a task
+without one, or naming an unknown feature, fails the parse.
 
 **Parser behavior on ID conflicts**: duplicate `FNNN` in the same file produces a
 `ParseError` naming the conflicting ID.
@@ -499,20 +498,22 @@ structured fields and an optional free-form description paragraph.
 ### T001: <Task Title>
 ```
 
-IDs must be zero-padded to three digits: `T001`, `T002`, etc. Subtask IDs (`T001.1`,
-`T001.2`) are created by `anvil expand`, not by the user directly in `prd.md`.
+IDs must be zero-padded to three digits: `T001`, `T002`, etc. Subtasks are authored
+the same way under their parent's ID (`### T001.1:`, `### T001.2:`); `anvil expand
+T001 --use-llm` proposes them but does not write them.
 
-**Task fields** (all optional; order within the block does not matter):
+**Task fields** (all optional except `**Feature:**`; order within the block does not matter):
 
 | Field | Format | Default |
 |---|---|---|
-| `**Feature:**` | `F001` (bare ID) | empty |
+| `**Feature:**` | `F001` (bare ID) | required — omitting it fails the parse |
 | `**Priority:**` | `low`, `medium`, `high`, or `critical` | `medium` |
 | `**Type:**` | `feature`, `bugfix`, `refactor`, or `modify` | `feature` |
 | `**Likely files:**` | comma-separated relative paths | empty list |
 | `**Dependencies:**` | comma-separated TaskIDs (e.g. `T001, T002`) | empty list |
 | `**Acceptance criteria:**` | bulleted list on subsequent lines | empty list |
 | `**Verification:**` | bulleted list of shell commands, each wrapped in backticks | empty list |
+| `**Verification profile:**` | `NAME PLATFORM MANIFEST_SHA256`, at most once; must resolve to a committed manifest (see [verification profiles](how-to/verification-profiles.md)) | none |
 
 A free-form description paragraph may appear after the fields. It is stored in
 `Task.description`.
@@ -548,9 +549,10 @@ Parse positional arguments. Derive the output path by swapping `.json` for `.yam
 - `python -m tool --help`
 ```
 
-**Parser behavior if absent**: no `Task` entities are created. `anvil plan` can
-generate tasks from requirements after parsing, but `## Tasks` is the direct way to
-provide hand-authored tasks.
+**Parser behavior if absent**: no `Task` entities are created. With no `## Tasks`,
+`anvil plan` asks the configured LLM to draft tasks and appends them to the PRD file
+(`--no-llm` makes it fail instead); `## Tasks` is the direct way to provide
+hand-authored tasks.
 
 **Parser behavior on ID conflicts**: duplicate `TNNN` in the same file produces a
 `ParseError` naming the conflicting ID.
@@ -585,10 +587,10 @@ for you — or already prefixed (`### v0.2:F001:`); both resolve to the same id
 within that PRD. Keeping the default PRD's ids bare limits the blast radius of
 prefixed ids to newly-named PRDs.
 
-**Subtask IDs are generated, not authored.** The `## Tasks` section should only contain
-root task IDs (`T001`, `T002`, ...). Run `anvil expand T001` to break a task
-into subtasks; the planner writes `T001.1`, `T001.2`, etc. into state. These do not
-appear in `prd.md`.
+**Subtask IDs are authored in the PRD.** Add `### T001.1:`, `### T001.2:` blocks to
+the `## Tasks` section, then re-run `prd parse` and `plan` to create them. `anvil
+expand T001 --use-llm` proposes subtasks (`--format prd` prints paste-ready blocks) and
+does not write state; without `--use-llm` it refuses.
 
 ---
 
@@ -647,7 +649,8 @@ matching. Trailing whitespace and extra blank lines are ignored.
 parse` writes the `Requirement` rows **owned by the PRD being parsed**. The first
 parse of a PRD is a destructive create; a re-parse of an existing PRD emits a
 non-destructive `prd.revised` that supersedes changed requirements (lineage
-retained), not a merge. `Feature` and `Task` rows are (re)generated by the
+retained), not a merge. A requirement ID dropped in an earlier revision is retired:
+re-adding it fails the parse, so use a new ID. `Feature` and `Task` rows are (re)generated by the
 subsequent `anvil plan`, not by `prd parse`. The scope is one PRD: re-parsing the
 `default` PRD (`anvil prd parse`) leaves a named PRD's rows untouched, and `anvil
 prd parse --prd v0.2` touches only `v0.2`'s requirements. To refresh a PRD: edit
@@ -690,12 +693,13 @@ Once `anvil prd parse` succeeds, the PRD status is `draft`. From there:
    The claims manager enforces this gate — no task can be claimed while the PRD
    is in `draft` or `reviewed` status.
 
-2. **Generate and promote tasks**: `anvil plan` turns requirements and features
-   into `drafted` tasks. `anvil score` populates the six-dimension scores
+2. **Generate and promote tasks**: `anvil plan` turns the PRD's `## Features` and
+   `## Tasks` into `drafted` tasks (with no `## Tasks` it drafts them with the LLM
+   unless `--no-llm` is passed). `anvil score` populates the six-dimension scores
    (complexity, parallelizability, context load, blast radius, review risk, agent
-   suitability). `anvil expand T001` breaks tasks with `complexity ≥ 4` into
-   subtasks. `anvil review tasks` promotes drafted tasks to `reviewed` and then
-   `ready`.
+   suitability). `anvil expand T001 --use-llm` proposes subtasks for tasks at or
+   above `auto_expand_threshold` (default 4). `anvil review tasks` promotes drafted
+   tasks to `reviewed` and then `ready`.
 
 3. **Claim and work**: only tasks in `ready` status can be claimed. Run
    `anvil next` to find the highest-priority claimable task, then

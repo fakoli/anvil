@@ -65,10 +65,12 @@
 
 - Every command supports `--help`. Run `anvil <command> --help` to see
   the live Typer-generated output.
-- Every command that needs a project directory accepts a hidden `--cwd PATH`
-  override — it points at your **project** directory, from which anvil derives
-  the state location. Without it, the command resolves the project from the
-  current working directory.
+- Most commands that need a project directory accept a `--cwd PATH` override
+  (hidden from `--help` except on `status` and `notify-digest`) — it points at
+  your **project** directory, from which anvil derives the state location.
+  Without it, the command resolves the project from the current working
+  directory. `init`, `migrate state`, and `migrate-events` have no `--cwd`: run
+  them inside the project (or set `ANVIL_ROOT`).
 - **There is no `--workspace` flag.** In the default HOME-workspace layout,
   state lives at `~/.anvil/workspaces/<key>/.anvil/` keyed by the project — you
   select it *by project* (run inside the project, or pass `--cwd <project-dir>`),
@@ -87,9 +89,12 @@
   of truth; `state.db` is a derived projection that can be rebuilt by replaying
   `events.jsonl`. See [`architecture.md`](architecture.md) for the replay
   contract.
-- Actor identity for claims, submissions, and reviews defaults to `$USER`,
-  then `agent` (or `human` for `apply`). Override with `--actor`,
-  `--reviewer`, etc.
+- Actor identity for claims, submissions, heartbeats, and gates resolves as
+  `--actor` > `ANVIL_ACTOR` > legacy `ANVIL_GATE_ACTOR` > a derived local
+  identity: `$USER`, else the runner's signing-key fingerprint, else `agent`,
+  with a session suffix appended when `ANVIL_SESSION_ID` or
+  `CLAUDE_CODE_SESSION_ID` is set. `apply --reviewer` defaults to `$USER`, then
+  `human`.
 - **`--json`** is near-universal: almost every command accepts it and, when
   passed, emits exactly one line of JSON to stdout —
   `{"ok": true, "command": "<name>", "data": {...}}` on success or
@@ -97,13 +102,19 @@
   "..."}}` on failure (printed to stdout even on failure, so a consumer
   piping stdout always gets parseable JSON) — with no Rich tables, color, or
   warnings mixed in, so output is safe to pipe into `jq` / `json.load`.
+  The commands without `--json` are `init`, `prd review`, `expand`, `packet`,
+  bare `sync`, `sync github`, `sync provider`, `replay`, `run-workflow`,
+  `backup`, `restore`, `migrate-events`, `repair projection`,
+  `repair project`, bare `web`, and the six `hook` subcommands.
 - **`--prd` / `ANVIL_PRD`** scope a command to one PRD partition on a
   multi-PRD project (most mutating PRD/planning/claim commands accept it —
-  e.g. `prd review`, `plan`, `score`, `claim`, `next`). Precedence: the
+  e.g. `prd review`, `score`, `review tasks`, `claim`, `next`). Precedence: the
   `--prd` flag > the `ANVIL_PRD` environment variable > the project's single
   PRD or marked default PRD. With several non-default PRDs and neither
   selecting one, the command errors rather than guessing. Single-PRD
-  projects can omit it entirely for unchanged behaviour.
+  projects can omit it entirely for unchanged behaviour. `plan`, `prd parse`,
+  `prd assess`, `prd source-name`, `bundle create`, and `bundle list` take
+  `--prd` only; they do not read `ANVIL_PRD`.
 - Exit codes (consistent across the CLI):
   - `0` — success (including informational no-op states like "no tasks to
     score" or `status --hook-format` on an uninitialised project).
@@ -115,7 +126,9 @@
     `sync provider` it means one or more tasks parked awaiting
     `manual_merge` resolution; a handful of other commands (`mcp-config`,
     `install`, `deps`, the native-harness gates) reuse `2` for their own
-    bad-request / block outcomes — see each command's own Exit codes.
+    bad-request / block outcomes — see each command's own Exit codes. `deps`
+    exits `2` for a bad request only in human mode; with `--json` the same
+    `bad_request` refusal exits `1`.
 
 ### Global-config layer { #global-config-layer }
 
@@ -154,6 +167,9 @@ These appear on the root `anvil` invocation, before any subcommand.
 - `--help` — show root help and exit. Listing the registered commands and
   sub-apps; equivalent to `anvil` with no arguments
   (`no_args_is_help=True`).
+- `--install-completion` — install shell completion for the current shell.
+- `--show-completion` — print the completion script for the current shell, to
+  copy or customise.
 
 ---
 
@@ -230,6 +246,8 @@ does not create state.
 - `--path-only` *(flag)* — resolve and print the absolute state-directory path
   without opening or creating the database. Cannot be combined with
   `--hook-format`.
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
+  multi-PRD project.
 - `--json` *(flag)* — emit the standard machine-readable command envelope.
 - `--cwd PATH` — project directory to inspect. Defaults to cwd.
 
@@ -283,7 +301,7 @@ anvil project snapshot --json
 anvil project snapshot --json --limit max_tasks=1000 --limit max_dependency_edges=5000
 ```
 
-Consumers must first pin describe API 14, operation version 1, and the exact
+Consumers must first pin describe API 26, operation version 1, and the exact
 packaged schema resource. See [Provider read contracts](contracts/provider-reads-v1.md)
 for limits, digest framing, fixtures, and the Workbench mapping.
 
@@ -364,8 +382,9 @@ acceptance criteria, risks, open questions, and typed assumptions).
 - `--prd ID` *(optional)* — named PRD identity; reads its portable managed
   source and scopes the parsed partition.
 - `--json` *(optional)* — emit one standard Anvil JSON envelope. Failure codes
-  include `not_found`, `read_error`, `invalid_encoding`, `parse_error`,
-  `invalid_revision`, and `event_rejected`.
+  include `source_not_found` and other `source_*` ingest refusals (e.g.
+  `source_not_regular`, `source_unavailable`), `invalid_prd_id`,
+  `invalid_encoding`, `parse_error`, `invalid_revision`, and `event_rejected`.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -498,6 +517,8 @@ material change returns the PRD to `draft`.
   in the event payload.
 - `--notes TEXT` *(optional)* — optional review notes (recorded on the
   `prd.reviewed` event).
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition whose lifecycle to
+  advance (multi-PRD); omit for the single or default PRD.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -565,6 +586,12 @@ regress tasks that have already advanced past `drafted`.
   fail loudly so the user can release/complete them first; events/evidence/
   reviews are preserved as audit history either way — only the task row is
   deleted.
+- `--bundles` *(flag)* — also report deterministic coordinator bundle
+  proposals, review cost, checkpoints, and throughput-limit breaches.
+- `--acknowledge-bundle-limits` *(flag)* — audit explicit acceptance of an
+  oversized bundle wave. Has no effect unless `--bundles` reports a configured
+  limit breach.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -619,6 +646,7 @@ task and prints the effective scope plus a summary table.
   `ANVIL_PRD`, then default/single-PRD resolution.
 - `--all-prds` — explicitly score every partition. Mutually exclusive with a
   command-line `--prd`; it overrides an environment-only `ANVIL_PRD`.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -647,7 +675,8 @@ anvil score T003 --use-llm
 **Synopsis:** Expand a high-complexity task into 2-5 sub-task proposals via
 the LLM. **Requires `--use-llm`** — the deterministic engine never invents
 sub-tasks; the deterministic path is manual authoring of `T001.1`, `T001.2`
-entries in `prd.md`. Only tasks with `complexity >= 4` are decomposed;
+entries in `prd.md`. Only tasks at or above the configured
+`auto_expand_threshold` (default `4`) are decomposed;
 lower-complexity tasks return no proposals. This command does **not** mutate
 state — proposals are printed for the human to paste into `prd.md`.
 
@@ -708,6 +737,7 @@ risk-score confirmation remain inside the reported scope.
 - `--all-prds` — explicitly review every PRD partition. This overrides an
   environment-only `ANVIL_PRD` but cannot be combined with a command-line
   `--prd`.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -749,6 +779,9 @@ Prints a table with columns: TaskID, Title, Status, Priority, Type, Score
 - `--feature TEXT` *(optional)* — filter by feature id (e.g. `F001`).
 - `--type TEXT` *(optional)* — filter by task type: `feature` (default),
   `bugfix`, `refactor`, or `modify`.
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — list only tasks in this PRD
+  partition.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -783,12 +816,15 @@ the 10 most recent events targeting this task.
 
 **Flags:**
 
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — assert the task belongs to this
+  PRD partition; a mismatch is an error.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
 
 - `0` — task printed.
-- `1` — `TASK_ID` not found.
+- `1` — `TASK_ID` not found, or it belongs to a different PRD than `--prd`.
 
 **Example:**
 
@@ -813,9 +849,13 @@ recommendation. Reaps any stale claims (expired leases) before recommending.
 
 **Flags:**
 
-- `--actor TEXT` *(optional)* — actor identity; defaults to `$USER` or
-  `agent`. Selects the finalized-review history used by the accept-rate
+- `--actor TEXT` *(optional)* — actor identity under claim's precedence
+  (explicit flag > `ANVIL_ACTOR` > legacy `ANVIL_GATE_ACTOR` > derived local
+  identity). Selects the finalized-review history used by the accept-rate
   governor.
+- `--bundle` *(flag)* — recommend a claimable execution bundle instead of a
+  task, and explain bundle refusals. Cannot be combined with `--type`,
+  `--max-blast`, or `--max-review-risk`.
 - `--type TEXT` *(optional)* — only recommend tasks of this type: `feature`,
   `bugfix`, `refactor`, or `modify`.
 - `--max-blast INTEGER` *(optional, `$ANVIL_MAX_BLAST`)* — **[EXPERIMENTAL]**
@@ -828,6 +868,7 @@ recommendation. Reaps any stale claims (expired leases) before recommending.
   `review_risk` dimension.
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — scope the candidate pool to one
   PRD partition; coordination (conflict-group checks) still spans all PRDs.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `-q`, `--quiet` *(flag)* — print nothing; use the exit code as the signal
   only (see Exit codes below). Loop seam for `jq`-less shells, e.g.
   `while anvil next -q; do ...; done`.
@@ -838,6 +879,9 @@ recommendation. Reaps any stale claims (expired leases) before recommending.
 - `0` — recommendation printed, or "No claimable tasks available." printed
   (human mode); or, with `--json` and no `--prd` scoping, the
   `{"task": null}` envelope is emitted — an empty queue is not an error here.
+- `2` — `--bundle` was combined with a task-only filter (`--type`,
+  `--max-blast`, `--max-review-risk`). With `--json` the same refusal exits 1
+  with code `invalid_bundle_filter`.
 - `3` — with `-q`/`--quiet`: prints nothing and exits 3 whenever the queue is
   empty (the loop-seam signal). Also returned when `--prd` scopes the
   candidate pool and that PRD has no claimable task (both human and `--json`
@@ -876,7 +920,8 @@ while anvil next -q; do anvil claim "$(anvil next --json | jq -r .data.task.id)"
 `agent/<task>-<slug>` git branch. Reaps stale claims, runs the pre-claim
 conflict check (file overlap with active claims and conflict-group
 membership), and records a `claim.created` event. Optionally creates a git
-worktree at `../wt-<task_id>/`.
+worktree at `../wt-<task_id>/`, with the task id lowercased (e.g. `../wt-t001/`
+for `T001`).
 
 New task and bundle claims require the owning PRD to be `approved` for its
 exact current persisted revision, source digest, canonical material digest,
@@ -896,7 +941,8 @@ tasks were never written by a planning batch is not checked.
 
 **Flags:**
 
-- `--worktree` *(flag)* — also create a git worktree at `../wt-<task_id>/`.
+- `--worktree` *(flag)* — also create a git worktree at `../wt-<task_id>/`
+  (task id lowercased).
   For a repository created with `--separate-git-dir`, invoke this flag from
   the main checkout so Anvil can preserve project-adjacent placement. A linked
   caller cannot reconstruct that unrecorded main-checkout path and refuses
@@ -924,6 +970,11 @@ tasks were never written by a planning batch is not checked.
   `agent/<task>-<slug>` name. An existing branch is checked out; a new one
   is created. The resolved branch name is recorded on the claim. Omit for
   the default auto-generated branch (unchanged behaviour).
+- `--bundle` *(flag)* — claim `TASK_ID` as an execution bundle using one
+  coordinator lease.
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — session PRD. Claiming a task in a
+  different PRD warns, or is refused under `crossPrdGuard: refuse`.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -967,6 +1018,7 @@ Emits a `claim.released` event with the optional reason.
   (recorded on the event).
 - `--actor TEXT` *(optional)* — actor identity under claim's precedence. Without
   `--force`, it must exactly match the persisted owner.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -989,6 +1041,10 @@ anvil release C002 --force --reason "actor abandoned"
 **Synopsis:** Extend the lease heartbeat on `CLAIM_ID`. Prints the new lease
 expiry and last-heartbeat timestamp. Use this from a long-running agent loop
 to prevent the stale-claim reaper from reclaiming the task mid-flight.
+Renewal is progress-gated: the lease is extended only when the claim shows
+progress since the last heartbeat (a changed expected file or an accepted
+progress attestation). Otherwise the command prints "Renew declined" and
+leaves the lease unchanged.
 
 **Positional arguments:**
 
@@ -1001,11 +1057,13 @@ to prevent the stale-claim reaper from reclaiming the task mid-flight.
 - `--lease FLOAT` *(optional)* — lease extension in minutes. Overrides
   `default_lease_minutes` from config (same precedence as
   [`claim --lease`](#claim)).
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
 
-- `0` — lease renewed.
+- `0` — lease renewed, or renewal declined for lack of progress
+  (`renewed: false` under `--json`).
 - `1` — `CLAIM_ID` not found, already released, expired beyond recovery, or
   owned by another actor.
 
@@ -1036,6 +1094,11 @@ execute against.
 - `--format {md,json}`, `-f` *(default: `md`)* — output format. `md` writes
   `packets/<TASK_ID>.md`; `json` writes `packets/<TASK_ID>.json`. Stdout
   echoes the rendered content matching the selected format.
+- `--bundle` *(flag)* — render an aggregate execution-bundle packet. `TASK_ID`
+  is then a bundle ID, and the output goes to `packets/<BUNDLE_ID>.md` or
+  `.json`.
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — assert the task belongs to this PRD
+  partition.
 - `--attempt` — read bounded recorded attempt facts without writing a packet,
   reaping leases or appending an event. With `--bundle`, pass a bundle ID;
   all members share one frontier and cumulative limits.
@@ -1154,6 +1217,14 @@ the existing `anvil renew` and `anvil release` commands. Release records a
 write authority remains. MCP intentionally does not create, renew, or release
 coordinated root-set claims.
 
+`roots claim` also accepts `--lease MINUTES` (same meaning as
+[`claim --lease`](#claim)). `roots reconcile` has two release flags:
+`--confirm-runner-stopped` is required to release the owner reservation once
+its claim is terminal (without it the command refuses with
+`root_set_reconciliation_required`), and `--cancel-if-no-claim` releases a
+`pending` reservation only when the owner journal proves no State append was
+attempted; prepared Git targets are retained.
+
 Per-root evidence remains root-qualified through the owner surface. Submit a
 retained `anvil.root-set-evidence/v1` manifest, then use its read-only status
 command after an interrupted response:
@@ -1176,8 +1247,9 @@ to the existing independent review flow.
 Bundle commands coordinate an ordered milestone through one coordinator claim, member
 evidence, a bounded multi-angle review, and delivery reconciliation. All accept `--json`
 and hidden `--cwd PATH`. Mutating commands accept `--actor`; when omitted, Anvil uses its
-normal actor resolution. Errors use the stable `bundle_error` code except an unready
-completion, which uses `bundle_not_ready`.
+normal actor resolution. Errors default to the stable `bundle_error` code. An unready
+completion uses `bundle_not_ready`, and `bundle claim` can also return `actor_mismatch`,
+`prd_source_unapproved`, or a claim-plan or root-set code.
 
 ### `anvil bundle create` { #bundle-create }
 
@@ -1325,9 +1397,11 @@ limitations. Prints separate gate diagnostics for descriptive
 
 **Flags:**
 
-- `--commands TEXT` *(required)* — comma-separated verification commands
-  that were run.
-- `--files-changed TEXT` *(required)* — comma-separated file paths modified.
+- `--commands TEXT` *(required, repeatable)* — verification commands that
+  were run, one per occurrence (embedded commas preserved). A single
+  occurrence is still split on commas for backward compatibility.
+- `--files-changed TEXT` *(required, repeatable)* — file paths modified, one
+  per occurrence. A single occurrence is still split on commas.
 - `--category TEXT` *(optional, default `completion`)* — the evidence role
   (evidence contracts, issue #153): `completion`, `diagnostic`, `blocked`,
   `advisory`, or `promotion_quality`. `diagnostic`/`advisory` evidence can
@@ -1359,6 +1433,7 @@ limitations. Prints separate gate diagnostics for descriptive
 - `--actor TEXT` *(optional)* — actor submitting evidence under claim's
   precedence. An active claim requires its exact owner; mismatch refuses before
   evidence is appended.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Exit codes:**
@@ -1431,6 +1506,17 @@ engine-derived rejection provenance.
   finding forces the rejection to count as quality.
 - `--reviewer TEXT` *(optional)* — reviewer identity; defaults to `$USER`
   or `human`.
+- `--strict` / `--no-strict` *(optional)* — enforce or waive the
+  completion-evidence gate for this invocation. Precedence: this flag >
+  `$ANVIL_STRICT_EVIDENCE` > `strict_evidence` in config > advisory. When
+  strict, `--approve` refuses with code `evidence_incomplete` if required
+  evidence is missing. `--reject` is never affected.
+- `--invalidation-preview` *(flag)* — read the exact accepted-attempt binding
+  without mutation (see
+  [Accepted-attempt invalidation](#accepted-attempt-invalidation)).
+- `--invalidate-accepted FILE` *(optional)* — apply a reviewed
+  accepted-attempt invalidation JSON; requires `--reviewer`.
+- `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
 
 **Merge check.** Review-only mode and `--approve` also run a cheap
@@ -1456,7 +1542,7 @@ worktree_isolation: advisory   # DEFAULT — warn when a new claim would share
 #                              # default (as if --worktree); --shared-tree is
 #                              # the explicit opt-out. Fail-closed: if the
 #                              # worktree cannot be created the claim is
-#                              # released and refused (--force keeps it).
+#                              # released and refused.
 # worktree_isolation: "off"    # flag-only (--worktree) behavior
 ```
 
@@ -1514,8 +1600,10 @@ assertion covers — never blocking.
 - `1` — `TASK_ID` not found; task is not in `needs_review` status; both
   `--approve` and `--reject` were passed; `--reject` was passed without
   `--reason`; `merge_check: strict` refused a stale/conflicted branch
-  (code `base_stale`); or the **claim gate** refused a task whose evidence
-  contract has an unproven claim (code `claim_unproven`, see below).
+  (code `base_stale`); strict evidence mode refused an approval with missing
+  required evidence (code `evidence_incomplete`); or the **claim gate** refused
+  a task whose evidence contract has an unproven claim (code `claim_unproven`,
+  see below).
 
 **Example:**
 
@@ -1583,6 +1671,8 @@ SyncMapping's `conflict_resolution_strategy`
 - `--fix` *(flag)* — reconcile remote state into local on conflicts (forces a
   pull for tasks whose `SyncMapping` is in `conflict` state).
 - `--task TEXT` *(optional)* — scope sync to a single task id (e.g. `T001`).
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
+  multi-PRD project.
 - `--yes` *(flag)* — auto-confirm conflict prompts; defaults to `local_wins`
   in non-interactive mode.
 - `--health` *(flag)* — probe provider reachability and auth; print status;
@@ -1633,6 +1723,8 @@ trackers, etc.) can be invoked without a dedicated alias.
 - `--fix` *(flag)* — reconcile remote → local on conflicts (forces a pull on
   conflict).
 - `--task TEXT` *(optional)* — scope sync to a single task id.
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
+  multi-PRD project.
 - `--yes` *(flag)* — auto-confirm conflict prompts.
 - `--health` *(flag)* — probe provider; print status; exit.
 - `--interval INTEGER` *(default: `60`)* — poll interval seconds with
@@ -1675,10 +1767,10 @@ stdout (paste-clean) and a one-line `# paste into <file>` hint goes to stderr.
 
 **Argument:**
 
-- `CLIENT` *(required)* — one of `claude-code`, `cursor`, `windsurf`, `cline`,
-  `vscode`, `zed`, `codex`, `opencode`, `roo`, `amp`, `continue`, `goose`
-  (12 clients). The envelope differs per client: top key `mcpServers` /
-  `servers` / `context_servers` / `mcp` / `amp.mcpServers` / `extensions`,
+- `CLIENT` *(required)* — one of `claude-code`, `antigravity`, `cursor`,
+  `windsurf`, `cline`, `vscode`, `zed`, `codex`, `opencode`, `roo`, `amp`,
+  `continue`, `goose` (13 clients). The envelope differs per client: top key
+  `mcpServers` / `servers` / `context_servers` / `mcp` / `amp.mcpServers` / `extensions`,
   and the format is JSON for most clients, TOML for `codex`, and YAML for
   `continue` and `goose`. The inner server spec is usually
   `{command, args[, env]}`; `opencode`, `continue`, and `goose` have their
@@ -1687,9 +1779,10 @@ stdout (paste-clean) and a one-line `# paste into <file>` hint goes to stderr.
 
 **Flags:**
 
-- `--uv-run` *(flag)* — emit the explicit `uv run --quiet --project <bin> python -m
+- `--uv-run` *(flag)* — emit the explicit `uv run --quiet --project <bin> python -P -m
   anvil.mcp_server` invocation instead of the `bash <bin>/anvil-mcp` wrapper
-  (use on hosts without bash, e.g. Windows).
+  (use on hosts without bash). Automatic on Windows, and always used for
+  `codex` and `antigravity`.
 - `--root PATH` *(option)* — inject `"env": {"ANVIL_ROOT": "<dir>"}` to pin the
   project root. Omitted by default (the client's cwd decides).
 - `--json` *(flag)* — emit the standard single-line envelope; `data` carries
@@ -1722,8 +1815,10 @@ These commands are called by the shell-free Python dispatcher wired in
 `hooks/hooks.json`; retained bash wrappers in `hooks/` call the same
 subcommands for compatibility. They are not end-user commands. They are
 documented here because contributors writing custom hooks need the flag list.
-Every hook subcommand **always exits 0**: hook
-failures must never block the calling tool or session.
+Every bundled hook subcommand **always exits 0**: hook
+failures must never block the calling tool or session. The one exception is
+the opt-in `hook stop-gate`, which exits 2 to block a turn that ends with a
+claimed task and no submitted evidence.
 
 ### `anvil hook check-claim` { #hook-check-claim }
 
@@ -1856,8 +1951,8 @@ flag list; full prose treatment may follow in a later pass.
 - `anvil install <harness>` — Deliver anvil's MCP config and instructions to
   a target harness (codex/openclaw drive their own CLI; pi installs the
   anvil-pi package via `pi install -l`; others get a merged MCP block)
-  (`--write`, `--rollback`, `--root`, `--automations`,
-  `--cron-recipes`, `--finish-gate`); dry-run by default. For pi, set
+  (`--write`, `--rollback`, `--uv-run`, `--root`, `--automations`,
+  `--cron-recipes`, `--finish-gate`, `--json`); dry-run by default. For pi, set
   `ANVIL_PI_PACKAGE` to a pinned `npm:`/`git:` spec when no anvil checkout is
   present.
 - `anvil repair projection` — Rebuild a diverged local projection from the
@@ -1910,7 +2005,8 @@ flag list; full prose treatment may follow in a later pass.
   `prd parse` explicitly to persist a canonical title.
 - `anvil prd find-decisions` — Scan a PRD for `[NEEDS DECISION]` markers,
   open questions, and missing acceptance-criteria/verification fields
-  (`--prd`/`ANVIL_PRD`, `--file`, `--json`); read-only, always exits 0.
+  (`--prd`/`ANVIL_PRD`, `--file`, `--json`); read-only, exits 0 whatever it
+  finds (1 only when the project or PRD source cannot be read).
   `--file` selects markdown content while `--prd` remains the task/state
   partition used for missing-field detection and reported scope.
 - `anvil prd resolve-decision DECISION_ID` — Back-propagate a resolved
@@ -1933,7 +2029,8 @@ flag list; full prose treatment may follow in a later pass.
   `SOURCE:TARGET` shorthand remains supported only where both IDs are unscoped
   and the separator is unambiguous. Select the source-task owner with
   `--prd <id>` (or `ANVIL_PRD`; a single/default PRD resolves when omitted).
-  Sources must belong to that PRD; targets may belong to another PRD. After
+  Sources must belong to that PRD; targets may belong to another PRD.
+  `--actor` (default `anvil-cli`) sets the actor recorded on the event. After
   prevalidation, one `task.dependencies_batch_edited` event carries every
   changed task plus its exact prior ordered dependencies. State revalidates
   ownership, endpoints, stale preconditions, and the final graph under the
@@ -1964,9 +2061,11 @@ flag list; full prose treatment may follow in a later pass.
   JSON only with `--allow-export`; `--no-jev` overrides enablement. Results
   include typed answers, model/rubric/input provenance, and attempted-egress status.
 - `anvil jev assess --file FILE` — Keep local PRD findings separate from
-  optionally enabled, explicitly exported semantic acceptance-criterion advice.
+  optionally enabled, explicitly exported (`--allow-export`) semantic
+  acceptance-criterion advice.
 - `anvil jev audit --input FILE` — Evaluate up to 16 selected advisory items,
-  preserving independent results, source/policy checks, and a request count.
+  preserving independent results, source/policy checks, and a request count
+  (`--allow-export`, `--no-jev`).
 - `anvil jev bridge` — Stateless bounded stdin/JSON contract for a trusted local
   consumer that owns authorization and export policy; not a network authorization
   service. No project initialization or state mutation.
@@ -1993,6 +2092,7 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
 - `anvil progress <task> <phase>` — Record a structured progress phase
   (`build`, `tests`, …) as a `progress.noted` audit event; task status
   never changes and no claim is required (`--detail`, `--actor`, `--json`).
+  `--bundle` records coordinator progress for an execution bundle instead.
   For a context-bearing active claim, `--attestation-file <path>` instead
   verifies and records one canonical claim-bound progress artifact. An accepted
   artifact reports its digest, generation, and trust mode and is consumed once
@@ -2007,12 +2107,13 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   lease-expiry countdown.
 - `anvil drift` — Report intent/state/filesystem-git divergence (orphan
   branches, orphan worktrees, orphan packets, stale claims, vanished
-  expected files) (`--json`); always exits 0 — a report, not a gate.
+  expected files) (`--json`); exits 0 whatever it finds — a report, not a
+  gate (1 only when the project cannot be opened).
 - `anvil graph` — Emit the task dependency/state graph as Mermaid, JSON, or
   a text summary (`--format text|mermaid|json`, `--scope all|feature|task`
   with `--target`, `--json`).
 - `anvil conflicts` — List persisted conflict groups — tasks whose
-  `likely_files` overlap (`--format text|json`).
+  `likely_files` overlap (`--format text|json`, `--json`).
 - `anvil notify-digest` — Print a one-line needs-review/blocked/
   leases-expiring-soon summary, staying silent when the queue is clean;
   built for cron `--announce` jobs (`--json`, incl. `expiring_soon`);
@@ -2038,16 +2139,19 @@ covers the full flow.
   `--interpreter`, `--profile`, `--write`), or explicitly preview and confirm a
   pinned adapter upgrade (`--upgrade`, `--preview`, `--confirm`).
 - `anvil run TASK_ID` — Preview a ready task, then confirm that exact request
-  to dispatch it (`--preview`, `--confirm`). `--provider`, `--model`,
+  to dispatch it (`--preview`, `--confirm`, `--actor`). `--provider`, `--model`,
   `--thinking` and `--wall-seconds` choose how the run executes.
 - `anvil continue RUN_ID` — Preview and confirm fresh work in an exact saved
-  conversation (`--preview`, `--confirm`, optional `--task`).
+  conversation (`--preview`, `--confirm`, `--actor`, optional `--task`); takes
+  the same `--provider`, `--model`, `--thinking` and `--wall-seconds` as `run`.
 - `anvil run-status RUN_ID | --preview PREVIEW` — Inspect retained execution
   status without changing task state. Requires either `RUN_ID` or
   `--preview PREVIEW` (mutually exclusive; optional `--actor` applies only to
   `--preview`).
 - `anvil run-capabilities` — Read the verified model choices, or dispatch a
-  no-prompt refresh with `--refresh`.
+  no-prompt refresh with `--refresh` (`--provider`, `--model`).
+
+All five accept `--json`.
 
 **Data lifecycle and maintenance**
 
@@ -2163,8 +2267,10 @@ failed commands; it never chooses a successful prefix or trims the buffer.
 
 `anvil web` starts the native Kanban interface in read-only mode using owner-private persisted
 enrollment, independent of the launch directory. `anvil web enroll PATH` adds
-an existing project; `anvil web list --json` lists enrollment;
-`anvil web remove ID` removes presentation enrollment only.
+an existing project (`--label TEXT`, `--reader-argv JSON`, `--reader-label TEXT`);
+`anvil web list --json` lists enrollment;
+`anvil web remove ID` removes presentation enrollment only. All three
+subcommands accept `--json`.
 
 Use `anvil web --allow-writes --actor human` to enable confirmed human workflow
 actions for repositories using the installation’s native reader. `--config PATH`
@@ -2184,7 +2290,8 @@ anvil task-action T001 ready --actor human
 anvil task-action T002 close --actor human --resolution duplicate --duplicate-of T001 --reason "Covered by T001"
 ```
 
-Actions: `ready`, `backlog`, `start`, `block`, `resume`, `close`. Starting,
+Actions: `ready`, `backlog`, `start`, `block`, `resume`, `close`. `--actor` is
+required (no environment or derived fallback). Starting,
 blocking and resuming require the actor’s current claim. Closure requires
 `--reason` and `--resolution`; `duplicate` also requires `--duplicate-of`.
 Resolutions are `duplicate`, `cancelled`, `wont_do`, `obsolete` and
