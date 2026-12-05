@@ -924,6 +924,8 @@ def _record_writes(
         )
         if key not in rec["refs"]:
             rec["refs"].append(key)
+        if t.get("entry") is not None:  # the server written, for rollback to recognise
+            rec["entry"] = t["entry"]
     manifest["installs"][key] = {
         "ts": datetime.now(UTC).isoformat(),
         "paths": [t["path"] for t in touched],
@@ -981,7 +983,9 @@ def _same(a: Any, b: Any) -> bool:
     return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
-def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
+def _undo_config(
+    path: Path, bak: Path | None, client: str, installed: Any = None
+) -> dict[str, Any]:
     """Undo a JSON merge without discarding what the user did afterwards.
 
     The backup is put back byte for byte only when the live file, apart from
@@ -996,8 +1000,8 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
     if bak is not None and _blank(path):
         # Nothing of the user's is in the file (an interrupted write leaves it
         # like this), so putting the copy from before the install back loses
-        # nothing. There is no installed server to compare with here, so a
-        # server of anvil's name in that copy is reported, not judged.
+        # nothing. The copy goes back whole: a server of anvil's name in it
+        # is reported, not judged.
         was = _split_anvil(bak, client)
         _restore(path, bak)
         _remove(bak)
@@ -1041,10 +1045,16 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
             # The same older install replaced a server table that was not an
             # object; the rest of the file was kept.
             unchanged = _same(doc, {k: v for k, v in was[0].items() if k != top_key})
+        # ``installed`` is the server install recorded before it wrote. The
+        # file may hold another one: a write that failed leaves the user's own
+        # in place. A record made before the server was recorded has none, and
+        # the server now in the file stands in for it.
+        if installed is None:
+            installed = now[1]
         # A backup whose server of anvil's name equals the installed one was
         # taken while anvil was already installed (an earlier install whose
         # record is gone). Putting it back whole would leave anvil in place.
-        anvils_own = was is not None and was[1] is not None and _same(was[1], now[1])
+        anvils_own = was is not None and was[1] is not None and _same(was[1], installed)
         if unchanged and not anvils_own:
             _restore(path, bak)
             _remove(bak)
@@ -1052,7 +1062,7 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
         # A server of that name from before the install goes back in, unless
         # it is anvil's own as above.
         own = was[1] if was is not None and was[2] else None
-        put_back = own is not None and not _same(own, now[1])
+        put_back = own is not None and not _same(own, installed)
         # A server table that is no longer an object cannot be compared or
         # merged into either: the copy stays, whatever it holds.
         if was is None or not was[2] or not now[2]:
@@ -1108,7 +1118,9 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             and path.is_file()
             and (rec.get("created") or (bak is not None and bak.exists()))
         ):
-            results.append({"path": path_str, **_undo_config(path, bak, client)})
+            results.append(
+                {"path": path_str, **_undo_config(path, bak, client, rec.get("entry"))}
+            )
         elif rec.get("kind") == "instruction" and path.is_file():
             # Surgically remove ONLY our block — preserves the user's content,
             # whether they wrote it before OR after our install. Never blanket-
@@ -1505,7 +1517,8 @@ def install(
                     "created": created, "kind": kind}
 
         if mcp["action"] in ("wrote", "merged"):
-            touched.append(_track(Path(mcp["path"]), "config"))
+            written = json.loads(mcp["content"])[CLIENTS[str(h.mcp_client)][0]][_SERVER_ID]
+            touched.append({**_track(Path(mcp["path"]), "config"), "entry": written})
         if instr["action"] in ("wrote", "merged"):
             touched.append(_track(Path(instr["path"]), "instruction"))
         # Automations: track ours (so rollback stays exact), but only WRITE dirs we

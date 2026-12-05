@@ -1176,6 +1176,80 @@ def test_rollback_keeps_the_backup_when_the_rewrite_fails(
     assert not Path(f"{cfg}.anvil-bak").exists()
 
 
+@pytest.mark.parametrize("edited", [False, True])
+def test_rollback_after_a_failed_install_write_keeps_the_users_own_server(
+    sandbox: dict[str, Path], monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    """Install records the backup before it writes. When that write fails, the
+    file still holds the user's own server of anvil's name, and so does the
+    backup. Rollback took the pair for anvil's own: it removed the server and
+    deleted the backup."""
+    own = {"command": "my-own"}
+    cfg = _cursor_config(sandbox, {"anvil": own, "other": {"command": "x"}})
+    original = cfg.read_text()
+    real = Path.write_text
+
+    def read_only(self: Path, *args: object, **kwargs: object) -> int:
+        if self == cfg:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "write_text", read_only)
+    result = runner.invoke(app, ["install", "cursor", "--write"])
+    assert isinstance(result.exception, PermissionError)
+    monkeypatch.setattr(Path, "write_text", real)
+    assert cfg.read_text() == original
+
+    if edited:
+        _edit_servers(cfg, later={"command": "y"})
+        assert "# stripped:" in _rollback_cursor()
+        assert json.loads(cfg.read_text())["mcpServers"] == {
+            "anvil": own, "other": {"command": "x"}, "later": {"command": "y"},
+        }
+    else:
+        assert "# restored:" in _rollback_cursor()
+        assert cfg.read_text() == original
+    assert not Path(f"{cfg}.anvil-bak").exists()
+
+
+def test_rollback_takes_out_the_server_install_wrote_wherever_it_is_found(
+    sandbox: dict[str, Path],
+) -> None:
+    """The backup already held the very server install writes, and the user
+    then removed it from the file by hand. With only the file to compare with,
+    the backup went back whole and the server with it."""
+    cfg = _cursor_config(sandbox, {"other": {"command": "x"}})
+    _install_cursor()
+    pasted = cfg.read_text()  # the config with anvil's server in it
+    _rollback_cursor()
+
+    cfg.write_text(pasted)
+    _install_cursor()
+    cfg.write_text(json.dumps({"mcpServers": {"other": {"command": "x"}}}))
+    assert "# stripped:" in _rollback_cursor()
+    assert json.loads(cfg.read_text()) == {"mcpServers": {"other": {"command": "x"}}}
+    assert not Path(f"{cfg}.anvil-bak").exists()
+
+
+def test_rollback_of_a_record_without_the_written_server_compares_with_the_file(
+    sandbox: dict[str, Path],
+) -> None:
+    """A record made before the written server was kept has nothing to compare
+    the backup with; the server now in the file stands in for it."""
+    cfg = _cursor_config(sandbox, {"mine": {"command": "now"}})
+    bak = Path(f"{cfg}.anvil-bak")
+    _install_cursor()
+    log = sandbox["home"] / ".anvil" / "install-log.json"
+    manifest = json.loads(log.read_text())
+    assert [rec.pop("entry") for rec in manifest["paths"].values()]
+    log.write_text(json.dumps(manifest))
+    bak.write_text(cfg.read_text())  # a leftover that holds anvil's server
+
+    assert "# stripped:" in _rollback_cursor()
+    assert json.loads(cfg.read_text()) == {"mcpServers": {"mine": {"command": "now"}}}
+    assert not bak.exists()
+
+
 @pytest.mark.parametrize("emptied", ["", "\n", "\u00a0\u2028\n"])
 def test_rollback_puts_the_backup_back_over_an_emptied_config(
     sandbox: dict[str, Path], emptied: str
