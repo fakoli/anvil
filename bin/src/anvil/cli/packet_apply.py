@@ -750,8 +750,10 @@ def packet(
                 out_path = packets_dir / f"{safe_path_component(task_id)}.md"
                 content = work_packet.markdown
             out_path.write_text(content, encoding="utf-8")
-            typer.echo(f"Wrote packet to {out_path}")
-            typer.echo("")
+            # JSON stdout is the packet alone, so it can be piped to a parser.
+            typer.echo(f"Wrote packet to {out_path}", err=fmt == "json")
+            if fmt != "json":
+                typer.echo("")
             typer.echo(content)
             return
 
@@ -890,8 +892,10 @@ def packet(
     finally:
         if use_backend is not None:
             use_backend.close()
-    typer.echo(f"Wrote packet to {out_path}")
-    typer.echo("")
+    # JSON stdout is the packet alone, so it can be piped to a parser.
+    typer.echo(f"Wrote packet to {out_path}", err=fmt == "json")
+    if fmt != "json":
+        typer.echo("")
     # Echo the rendered content matching the selected format. Greptile PR #41
     # flagged that we always echoed markdown regardless of --format, so
     # `packet --format json` printed markdown to stdout while writing JSON to
