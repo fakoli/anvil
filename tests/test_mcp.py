@@ -1619,6 +1619,44 @@ class TestBundleTools:
         with pytest.raises(ToolError, match="bundle_error"):
             _run(run())
 
+    @pytest.mark.parametrize("tool_name", ["checkpoint_bundle", "reconcile_bundle"])
+    @pytest.mark.parametrize("empty", [{}, {"commit_sha": "", "pr_url": ""}])
+    def test_delivery_without_a_reference_names_the_mcp_parameters(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_name: str,
+        empty: dict[str, str],
+    ) -> None:
+        """An MCP caller has no --commit flag; the refusal must name its parameters."""
+        self._seed(tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> str:
+            async with Client(mcp) as client:
+                await client.call_tool(
+                    "create_bundle",
+                    {
+                        "bundle_id": "B001",
+                        "prd_id": "default",
+                        "task_ids": ["T001"],
+                        "coordinator": "coordinator",
+                        "actor": "planner",
+                    },
+                )
+                refused = await client.call_tool(
+                    tool_name,
+                    {"bundle_id": "B001", "actor": "coordinator", **empty},
+                    raise_on_error=False,
+                )
+                assert refused.is_error
+                return str(refused.content[0].text)
+
+        message = _run(run())
+        assert message.startswith("bundle_error: A delivery reference is required")
+        assert "commit_sha over MCP" in message and "pr_url over MCP" in message
+        assert "\n" not in message
+
 
 # ===========================================================================
 # Tool 1: get_project_summary
@@ -6725,6 +6763,31 @@ class TestReviewPrd:
         with pytest.raises(ToolError, match="reviewed|draft"):
             _run(run())
 
+    @pytest.mark.parametrize("args", [{}, {"approve": True}])
+    def test_approved_prd_says_it_is_already_approved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
+    ) -> None:
+        """Neither form of the call may send the caller to the other."""
+        state_dir = _init_state_dir(tmp_path)
+        _add_prd(state_dir, status="approved")
+        _add_prd(state_dir, status="approved", prd_id="v0.2", is_default=0)
+        monkeypatch.chdir(tmp_path)
+
+        async def run(prd: dict[str, Any]) -> str:
+            async with Client(mcp) as c:
+                refused = await c.call_tool(
+                    "review_prd", {**args, **prd}, raise_on_error=False
+                )
+                assert refused.is_error
+                return str(refused.content[0].text)
+
+        default, named = _run(run({})), _run(run({"prd_id": "v0.2"}))
+        for message in (default, named):
+            assert "already approved" in message
+            assert "approve=True" not in message
+        assert "call parse_prd;" in default
+        assert "call parse_prd(prd_id='v0.2');" in named
+
     def test_prd_id_reviews_only_named_partition(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -9204,6 +9267,46 @@ class TestPlanTasksOrphanPrune:
         resp = _run(re_plan())
         assert "T002" in resp["pruned_task_ids"]
         assert self._list_task_ids(tmp_path) == {"T001"}
+
+    def test_claimed_orphan_is_not_offered_prune_force(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A task with a claim row is never deleted, so neither refusal may
+        offer prune_force or a release as the way out."""
+        state_dir = self._setup_two_tasks(tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> list[str]:
+            async with Client(mcp) as c:
+                for tool, args in (
+                    ("parse_prd", {}),
+                    ("review_prd", {}),
+                    ("review_prd", {"approve": True}),
+                    ("plan_tasks", {}),
+                    ("review_tasks", {}),
+                    ("claim_task", {"task_id": "T002", "claimed_by": "agent-x"}),
+                ):
+                    await c.call_tool(tool, args)
+                (state_dir / "prd.md").write_text(
+                    _MCP_TWO_TASK_PRD_WITHOUT_T002, encoding="utf-8"
+                )
+                await c.call_tool("parse_prd", {})
+                refusals = []
+                for args in ({}, {"prune_force": True}):
+                    refused = await c.call_tool(
+                        "plan_tasks", args, raise_on_error=False
+                    )
+                    assert refused.is_error
+                    refusals.append(str(refused.content[0].text))
+                return refusals
+
+        unforced, forced = _run(run())
+        assert "T002 cannot be deleted, not even with prune_force=True" in unforced
+        assert "Put each one back in the PRD source" in unforced
+        assert "Release the claims" not in unforced
+        assert "cannot delete task 'T002'" in forced
+        assert "Put the task back in the PRD source" in forced
+        assert "T002" in self._list_task_ids(tmp_path)
 
 
 # ===========================================================================

@@ -2252,6 +2252,68 @@ class TestTombstoneFlipsSyncStateAndIsReconciled:
             f"{[d.payload for d in report.discrepancies]}"
         )
 
+    def test_external_deleted_suggestion_is_a_command_that_exists(
+        self,
+        initialized_project: Path,
+        patched_registry: dict[str, Any],
+    ) -> None:
+        """No command unlinks a mapping, so the suggestion must not offer it;
+        what it does offer runs and clears the flag once the remote is back."""
+        import shlex
+
+        from anvil.cli._helpers import _open_backend
+        from anvil.clock import SystemClock
+        from anvil.sync.reconciliation import ReconciliationEngine
+
+        _seed_task(initialized_project)
+        _seed_sync_mapping(initialized_project)
+        patched_registry[_TEST_PROVIDER_ID] = _make_scripted_provider_cls(
+            fetch_returns=None
+        )
+        tombstoned = runner.invoke(
+            app,
+            ["sync", "github", "--pull", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert tombstoned.exit_code == 0, tombstoned.output
+
+        state_dir = initialized_project / ".anvil"
+        b = _open_backend(state_dir)
+        try:
+            report = ReconciliationEngine(
+                b,
+                state_dir=state_dir,
+                clock=SystemClock(),
+                configured_providers=[_TEST_PROVIDER_ID],
+            ).scan()
+        finally:
+            b.close()
+        (drift,) = [
+            d for d in report.discrepancies
+            if d.payload.get("reason") == "external_deleted"
+        ]
+        assert "unlink" not in drift.suggested_fix
+
+        # The remote item is back: the suggested command clears the flag.
+        patched_registry[_TEST_PROVIDER_ID] = _make_scripted_provider_cls()
+        argv = shlex.split(drift.suggested_fix, comments=True)
+        assert argv == [
+            "anvil", "sync", "provider", _TEST_PROVIDER_ID, "--pull", "--task", "T001",
+        ]
+        restored = runner.invoke(
+            app,
+            [*argv[1:], "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert restored.exit_code == 0, restored.output
+        b = _open_backend(state_dir)
+        try:
+            mapping = b.get_sync_mapping("T001")
+            assert mapping is not None
+            assert str(mapping.sync_state) != "external_deleted"
+        finally:
+            b.close()
+
 
 class TestCleanPullBumpsLastSyncedAt:
     """SF-15 — every clean pull must refresh `last_synced_at` so the 7-day
