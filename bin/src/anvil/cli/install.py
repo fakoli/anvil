@@ -305,6 +305,44 @@ class _UnmergeableConfig(ValueError):
     """The existing config file cannot be merged into without replacing it."""
 
 
+class _RepeatedKey(ValueError):
+    """A JSON object names the same key more than once."""
+
+
+def _read(path: Path) -> str:
+    """The file's text, or a ValueError that names the file: the caller reports
+    it in one line, where the bare error would be a traceback or name no file."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path} is not UTF-8 text; anvil will not rewrite it.") from exc
+    except OSError as exc:
+        raise ValueError(f"{path} cannot be read ({exc.strerror}).") from exc
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """``object_pairs_hook`` that refuses an object with a repeated key. The
+    parser keeps the last value and drops the others, so writing the document
+    back would delete them from the file."""
+    doc = dict(pairs)
+    if len(doc) != len(pairs):
+        keys = [key for key, _ in pairs]
+        twice = next(key for key in keys if keys.count(key) > 1)
+        raise _RepeatedKey(f"the key `{twice}` more than once")
+    return doc
+
+
+def _dump(doc: Any) -> str:
+    """The document as indented JSON. Text is written as it is, not escaped: a
+    name or path with letters outside ASCII stays readable in the user's file."""
+    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # half of a surrogate pair: only the escaped form can be written
+        text = json.dumps(doc, indent=2) + "\n"
+    return text
+
+
 def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) -> str:
     """Return the merged JSON text: load existing (if any), splice the anvil
     server under its top key, serialize with ``indent=2``.
@@ -313,9 +351,10 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
     ``_SERVER_ID``) → idempotent. A pre-existing unrelated server is preserved.
 
     Raises _UnmergeableConfig for a file this cannot merge into: one that is not plain
-    JSON (editor settings often carry comments or trailing commas), or whose
-    top level or server table is not an object. Starting over from an empty
-    document, or an empty server table, would replace what the user has there.
+    JSON (editor settings often carry comments or trailing commas), one that
+    repeats a key, or one whose top level or server table is not an object.
+    Starting over from an empty document, or an empty server table, would
+    replace what the user has there.
     A server table that is absent or ``null`` holds nothing and is filled in.
     """
     top_key, _, _ = CLIENTS[client]
@@ -340,7 +379,9 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
     )
 
     existing: dict[str, Any]
-    text = path.read_text(encoding="utf-8") if path.is_file() else None
+    if path.is_dir():
+        raise _UnmergeableConfig(f"{path} is a directory; the config file belongs there.")
+    text = _read(path) if path.is_file() else None
     if text is None:
         # Fresh file: seed from the generated block so non-server top-level keys
         # (e.g. opencode's $schema) are written too — matching `mcp-config`
@@ -351,11 +392,20 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
         existing = {}  # an empty file holds nothing to lose
     else:
         try:
-            existing = json.loads(text)
+            existing = json.loads(text, object_pairs_hook=_unique_keys)
+        except _RepeatedKey as exc:
+            raise _UnmergeableConfig(
+                f"{path} holds {exc}, and writing it back would keep only the "
+                f"last one. {by_hand}"
+            ) from exc
         except json.JSONDecodeError as exc:
             raise _UnmergeableConfig(
                 f"{path} is not plain JSON ({exc.msg}, line {exc.lineno}); it may "
                 f"use comments or trailing commas. {whole_file}"
+            ) from exc
+        except ValueError as exc:  # e.g. a number longer than the parser reads
+            raise _UnmergeableConfig(
+                f"{path} cannot be read as JSON ({exc}). {whole_file}"
             ) from exc
         if not isinstance(existing, dict):
             raise _UnmergeableConfig(f"{path} does not hold a JSON object. {whole_file}")
@@ -370,7 +420,7 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
         )
     servers[_SERVER_ID] = server_spec
     existing[top_key] = servers
-    return json.dumps(existing, indent=2) + "\n"
+    return _dump(existing)
 
 
 # Codex marketplace source: the public GitHub slug, not the local checkout. It
@@ -751,7 +801,7 @@ def _merge_instruction(path: Path, content: str) -> str:
     block = f"{_BLOCK_BEGIN}\n{content.strip()}\n{_BLOCK_END}\n"
     if not path.is_file():
         return block
-    existing = path.read_text(encoding="utf-8")
+    existing = _read(path)
     matches = list(_BLOCK_RE.finditer(existing))
     stray = (_BLOCK_BEGIN in existing or _BLOCK_END in existing) and not matches
     if len(matches) > 1 or stray:
@@ -1076,11 +1126,7 @@ def _undo_config(
         elif put_back:
             doc.setdefault(top_key, {})[_SERVER_ID] = own
             note = f"The `{_SERVER_ID}` server the file held before the install was put back."
-    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
-    try:
-        text.encode("utf-8")
-    except UnicodeEncodeError:  # half of a surrogate pair: only the escaped form can be written
-        text = json.dumps(doc, indent=2) + "\n"
+    text = _dump(doc)
     # ponytail: written in place, as install writes it. A write that fails part
     # way leaves a cut-off file and the backup; write to a temporary file and
     # rename it if that ever needs to keep the live copy too.
@@ -1228,10 +1274,10 @@ def install(
         False,
         "--write",
         help=(
-            "Perform the writes (idempotent merge for configs; the instruction "
-            "file gets a marked, removable anvil block spliced in — your own "
-            "content is never overwritten). Every modified file is backed up to "
-            "`<file>.anvil-bak` first. Omit for a safe dry-run."
+            "Perform the writes (idempotent merge for configs; for codex, "
+            "`AGENTS.md` also gets a marked, removable anvil block spliced in — "
+            "your own content is never overwritten). Every modified file is "
+            "backed up to `<file>.anvil-bak` first. Omit for a safe dry-run."
         ),
     ),
     rollback: bool = typer.Option(  # noqa: B008
@@ -1290,7 +1336,8 @@ def install(
     ),
     json_output: bool = JSON_OPTION,
 ) -> None:
-    """Write Anvil's MCP config + instruction file for a target harness.
+    """Write Anvil's MCP config for a target harness and, for codex, its
+    instruction file.
 
     Default is a dry-run (prints paths + bytes, mutates nothing); ``--write``
     performs idempotent writes. The MCP envelope is reused from ``mcp-config``'s
@@ -1319,7 +1366,18 @@ def install(
         # this harness would rip out the global registration another depends on).
         had_install = _install_key(harness) in _load_manifest()["installs"]
         is_pi = h.native_installer == "pi"
-        result = _rollback(harness, keep_install_record=is_pi)  # undo file-side footprint
+        try:
+            result = _rollback(harness, keep_install_record=is_pi)  # undo file-side footprint
+        except OSError as exc:
+            # The record is saved after the last path is undone, so it still stands.
+            msg = (
+                f"could not undo {exc.filename or 'a file'} ({exc.strerror or exc}). "
+                "Fix that and run the rollback again."
+            )
+            if json_output:
+                fail(_COMMAND, msg, code="write_failed")
+            typer.echo(f"Error: {msg}", err=True)
+            raise typer.Exit(code=1) from exc
         # A native harness's MCP + plugin are GLOBAL. Only remove them when no
         # OTHER project still has an install recorded (refcount across projects).
         others = any(
@@ -1409,8 +1467,10 @@ def install(
 
     try:
         mcp, instr = _plan_actions(h, use_uv_run=use_uv_run, root=root)
-    except ValueError as e:  # ambiguous markers, self-collision, unmergeable config
+    except (OSError, ValueError) as e:  # ambiguous markers, self-collision, unmergeable config
         msg = str(e)
+        if isinstance(e, OSError):  # e.g. the file's directory cannot be searched
+            msg = f"{e.filename or 'a file'} cannot be read ({e.strerror or e})."
         if write and isinstance(e, _UnmergeableConfig) and h.mcp_path is not None:
             # The config was read through a link --write refuses anyway (see
             # below); that is the thing to report, not the file's contents.
@@ -1518,48 +1578,72 @@ def install(
             return {"path": str(path), "backup": None if created else _backup(path),
                     "created": created, "kind": kind}
 
-        if mcp["action"] in ("wrote", "merged"):
-            written = json.loads(mcp["content"])[CLIENTS[str(h.mcp_client)][0]][_SERVER_ID]
-            touched.append({**_track(Path(mcp["path"]), "config"), "entry": written})
-        if instr["action"] in ("wrote", "merged"):
-            touched.append(_track(Path(instr["path"]), "instruction"))
-        # Automations: track ours (so rollback stays exact), but only WRITE dirs we
-        # create fresh — never clobber an existing automation's accrued memory.md or
-        # the user's edits to its schedule. A same-named dir we don't own is left
-        # entirely alone.
-        auto_writes = []
-        for a in autos:
-            exists = a["dir"].exists()
-            if exists and str(a["dir"]) not in manifest["paths"]:
-                continue  # not ours — do not touch
-            touched.append(_track(a["dir"], "automation"))
-            if not exists:
-                auto_writes.append(a)
-        # pi: record ONLY when there is a real native delivery. Guidance-only
-        # runs (no commands) must not create — or worse, overwrite — the
-        # recorded rollback target with an empty/partial entry.
-        native_cwd: str | None = None
-        if h.native_installer == "pi" and native_package:
-            native_cwd = str(_project_root())
-        if touched or native_cmds or native_package:
-            _record_writes(
-                harness, touched, native_package=native_package, native_cwd=native_cwd
-            )  # crash-safe — includes command-only native installs (openclaw: no
-            # config paths touched, but the plugin/mcp commands are still
-            # rollback-able). pi guidance (no commands, no spec) records nothing.
+        recorded = False
+        try:
+            if mcp["action"] in ("wrote", "merged"):
+                written = json.loads(mcp["content"])[CLIENTS[str(h.mcp_client)][0]][_SERVER_ID]
+                touched.append({**_track(Path(mcp["path"]), "config"), "entry": written})
+            if instr["action"] in ("wrote", "merged"):
+                touched.append(_track(Path(instr["path"]), "instruction"))
+            # Automations: track ours (so rollback stays exact), but only WRITE dirs we
+            # create fresh — never clobber an existing automation's accrued memory.md or
+            # the user's edits to its schedule. A same-named dir we don't own is left
+            # entirely alone.
+            auto_writes = []
+            for a in autos:
+                exists = a["dir"].exists()
+                if exists and str(a["dir"]) not in manifest["paths"]:
+                    continue  # not ours — do not touch
+                touched.append(_track(a["dir"], "automation"))
+                if not exists:
+                    auto_writes.append(a)
+            # pi: record ONLY when there is a real native delivery. Guidance-only
+            # runs (no commands) must not create — or worse, overwrite — the
+            # recorded rollback target with an empty/partial entry.
+            native_cwd: str | None = None
+            if h.native_installer == "pi" and native_package:
+                native_cwd = str(_project_root())
+            if touched or native_cmds or native_package:
+                _record_writes(
+                    harness, touched, native_package=native_package, native_cwd=native_cwd
+                )  # crash-safe — includes command-only native installs (openclaw: no
+                # config paths touched, but the plugin/mcp commands are still
+                # rollback-able). pi guidance (no commands, no spec) records nothing.
+            recorded = True
 
-        if mcp["action"] in ("wrote", "merged"):
-            dest = Path(mcp["path"])
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text(mcp["content"], encoding="utf-8")
-        if instr["action"] in ("wrote", "merged"):
-            instr_dest = Path(instr["path"])
-            instr_dest.parent.mkdir(parents=True, exist_ok=True)
-            instr_dest.write_text(instr["content"], encoding="utf-8")
-        for a in auto_writes:
-            a["dir"].mkdir(parents=True, exist_ok=True)
-            (a["dir"] / "automation.toml").write_text(a["toml"], encoding="utf-8")
-            (a["dir"] / "memory.md").write_text("", encoding="utf-8")
+            if mcp["action"] in ("wrote", "merged"):
+                dest = Path(mcp["path"])
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(mcp["content"], encoding="utf-8")
+            if instr["action"] in ("wrote", "merged"):
+                instr_dest = Path(instr["path"])
+                instr_dest.parent.mkdir(parents=True, exist_ok=True)
+                instr_dest.write_text(instr["content"], encoding="utf-8")
+            for a in auto_writes:
+                a["dir"].mkdir(parents=True, exist_ok=True)
+                (a["dir"] / "automation.toml").write_text(a["toml"], encoding="utf-8")
+                (a["dir"] / "memory.md").write_text("", encoding="utf-8")
+        except OSError as exc:
+            msg = f"could not write {exc.filename or 'a file'} ({exc.strerror or exc}). "
+            if recorded:
+                # The record is saved before any config or instruction file is
+                # written, so a rollback finds whatever did get written.
+                msg += (
+                    f"Fix that and run the command again, or run `anvil install "
+                    f"{harness} --rollback` to remove what is installed."
+                )
+            else:
+                # Backup copies are made before the record is saved; a rollback
+                # does not know about one made in this run.
+                msg += (
+                    "This run changed no config or instruction file and recorded "
+                    f"no install; a `{_BAK_SUFFIX}` copy made on the way may be left "
+                    "beside the file it copies. Fix that and run the command again."
+                )
+            if json_output:
+                fail(_COMMAND, msg, code="write_failed")
+            typer.echo(f"Error: {msg}", err=True)
+            raise typer.Exit(code=1) from exc
         native_results = _run_or_print(native_cmds, run=True, cwd=native_cwd)
     else:
         native_results = _run_or_print(native_cmds, run=False)

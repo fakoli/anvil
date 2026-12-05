@@ -126,6 +126,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   a traceback. It ends in one `Error:` line that names the path.
 - The lists of commands that reap expired claims in `docs/mcp.md` and
   `docs/architecture.md` now name `create_bundle` and `bundle create`.
+- `anvil install <harness> --write` no longer rewrites a JSON config in which
+  a key appears twice. The reader keeps the last value only, so the merge
+  wrote the file back without the others (a second `mcpServers` table, for
+  example). Such a file is refused with exit 2, like one with comments, and
+  the error names the key. Failures that ended in a traceback, or in an
+  error that named no file, now end in one `Error:` line with the path: a
+  config or instruction file that is not UTF-8 text, a config that cannot be
+  read or whose directory cannot be searched, a directory where the config
+  file belongs, and a write that fails during the install or during
+  `--rollback` (exit 1; `--json`: code `write_failed`). After a failed
+  install write the line names `--rollback` only when the install was
+  recorded. Text outside ASCII in a merged config is written as that text,
+  not as `\uXXXX` escapes. The `--write` help no longer says that every
+  harness gets an instruction file; only codex does.
 - `anvil bundle create` (and the MCP `create_bundle` tool) refused a member
   task as taken when the task claim holding it, or the claim of the `active`
   bundle holding it, had a lease that had run out but had not been reaped
