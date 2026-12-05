@@ -313,15 +313,23 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
     Raises _UnmergeableConfig for a file this cannot merge into: one that is not plain
     JSON (editor settings often carry comments or trailing commas), or whose
     top level or server table is not an object. Starting over from an empty
-    document there would replace everything the user has in the file.
+    document, or an empty server table, would replace what the user has there.
+    A server table that is absent or ``null`` holds nothing and is filled in.
     """
     top_key, _, _ = CLIENTS[client]
     block = json.loads(build_config(client, use_uv_run=use_uv_run, root=root))
     server_spec = block[top_key][_SERVER_ID]
+    # The command that prints the same block this install would have merged.
+    by_hand_cmd = f"anvil mcp-config {client}" + (" --uv-run" if use_uv_run else "")
+    if root:
+        by_hand_cmd += f' --root "{root}"' if " " in root else f" --root {root}"
     by_hand = (
-        f"anvil will not rewrite it, because that would replace the whole file. "
-        f"Add the server by hand: `anvil mcp-config {client}` prints the "
+        f"Add the server by hand: `{by_hand_cmd}` prints the "
         f"`{_SERVER_ID}` entry to put under `{top_key}`."
+    )
+    whole_file = (
+        "anvil will not rewrite it, because that would replace the whole file. "
+        + by_hand
     )
 
     existing: dict[str, Any]
@@ -340,16 +348,19 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
         except json.JSONDecodeError as exc:
             raise _UnmergeableConfig(
                 f"{path} is not plain JSON ({exc.msg}, line {exc.lineno}); it may "
-                f"use comments or trailing commas. {by_hand}"
+                f"use comments or trailing commas. {whole_file}"
             ) from exc
         if not isinstance(existing, dict):
-            raise _UnmergeableConfig(f"{path} does not hold a JSON object. {by_hand}")
+            raise _UnmergeableConfig(f"{path} does not hold a JSON object. {whole_file}")
 
     servers = existing.get(top_key)
-    if servers is None:
+    if servers is None:  # absent, or an explicit null: no servers to lose
         servers = {}
     elif not isinstance(servers, dict):
-        raise _UnmergeableConfig(f"`{top_key}` in {path} is not a JSON object. {by_hand}")
+        raise _UnmergeableConfig(
+            f"`{top_key}` in {path} is not a JSON object. anvil will not replace "
+            f"what is there. {by_hand}"
+        )
     servers[_SERVER_ID] = server_spec
     existing[top_key] = servers
     return json.dumps(existing, indent=2) + "\n"
@@ -1226,7 +1237,7 @@ def install(
 
     try:
         mcp, instr = _plan_actions(h, use_uv_run=use_uv_run, root=root)
-    except ValueError as e:  # ambiguous markers / self-collision — refuse cleanly
+    except ValueError as e:  # ambiguous markers, self-collision, unmergeable config
         msg = str(e)
         if write and isinstance(e, _UnmergeableConfig) and h.mcp_path is not None:
             # The config was read through a link --write refuses anyway (see

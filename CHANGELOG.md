@@ -100,9 +100,10 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   Every other setting was gone from the live file (the original was kept
   beside it as `.anvil-bak`). Install now stops with exit 2 (`--json`: code
   `bad_request`), in a dry run as well, writes nothing, and names the command
-  that prints the block to add by hand: `anvil mcp-config <harness>`. The same
-  applies when the file's top level, or its server table, is not a JSON
-  object. An empty file is still filled in.
+  that prints the block to add by hand: `anvil mcp-config <client>`, with the
+  `--root` and `--uv-run` given to install. The same applies when the file's
+  top level, or its server table, is not a JSON object. An empty file, and a
+  server table that is absent or `null`, are still filled in.
 - `anvil init --force` no longer refuses with "unsafe recovery artifact" or
   "required recovery artifact is unavailable" when another anvil process
   closes its database connection at the same moment. SQLite removes its
