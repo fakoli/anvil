@@ -481,6 +481,24 @@ def test_restore_refuses_pending_recovery_before_download(tmp_path, monkeypatch,
     assert not (state / ".state-operation.lock").exists()
 
 
+def test_restore_refusing_a_linked_state_file_ends_in_one_error_line(tmp_path, monkeypatch):
+    """A refused path check is a normal refusal: one line that names the file,
+    exit 1, nothing downloaded and nothing changed. It used to end in a
+    traceback."""
+    from tests.test_cli import _recursive_file_manifest
+
+    state, _, store = _restore_fixture(tmp_path, monkeypatch)
+    os.link(state / "events.jsonl", tmp_path / "second-name-for-the-log")
+    before = _recursive_file_manifest(state)
+    monkeypatch.setattr(store, "pull", lambda *_: pytest.fail("download entered refused State"))
+    restored = runner.invoke(app, ["restore", "--yes", "--cwd", str(tmp_path)])
+    assert restored.exit_code == 1, restored.output
+    assert isinstance(restored.exception, SystemExit), repr(restored.exception)
+    assert "Error: restore refused: unsafe recovery artifact" in restored.output
+    assert str(state / "events.jsonl") in restored.output.replace("\n", "")
+    assert _recursive_file_manifest(state) == before
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX conversion; Windows apply refuses")
 @pytest.mark.parametrize("phase", ["after_marker", "after_database", "complete"])
 def test_restore_refuses_conversion_during_download_and_preserves_recovery(

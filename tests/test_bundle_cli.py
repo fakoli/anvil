@@ -238,6 +238,79 @@ def test_bundle_create_show_and_list_human_json_contracts(tmp_path) -> None:
     assert json.loads(progress.output)["data"]["recorded"] is True
 
 
+def test_releasing_a_bundle_member_claim_names_the_coordinator_command(tmp_path) -> None:
+    """`anvil release <member claim>` is refused with the command that does
+    release it. It used to end in an uncaught EventRejected traceback."""
+    _seed_cli_project(tmp_path)
+    created = _invoke(
+        tmp_path,
+        ["bundle", "create", "B001", "release:T001", "release:T002", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+    )
+    assert created.exit_code == 0, created.output
+    claimed = _invoke(tmp_path, ["bundle", "claim", "B001", "--actor", "coordinator", "--json"])
+    assert claimed.exit_code == 0, claimed.output
+    member = json.loads(claimed.output)["data"]["claim"]["member_claim_ids"]["release:T001"]
+
+    for extra in ([], ["--force"]):
+        refused = _invoke(tmp_path, ["release", member, "--actor", "coordinator", *extra])
+        assert refused.exit_code == 1, refused.output
+        assert isinstance(refused.exception, SystemExit), repr(refused.exception)
+        assert "`anvil bundle release B001`" in refused.output
+    as_json = _invoke(tmp_path, ["release", member, "--actor", "coordinator", "--json"])
+    assert as_json.exit_code == 1, as_json.output
+    error = json.loads(as_json.output)["error"]
+    assert error["code"] == "claim_error"
+    assert "`anvil bundle release B001`" in error["message"]
+
+    shown = json.loads(_invoke(tmp_path, ["bundle", "show", "B001", "--json"]).output)
+    assert shown["data"]["claim"]["status"] == "active"
+    released = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
+    assert released.exit_code == 0, released.output
+
+
+def test_releasing_a_member_claim_of_an_expired_bundle_says_nothing_is_left(tmp_path) -> None:
+    """Once the coordinator's lease has expired, `anvil bundle release` changes
+    nothing, so the refusal must not send the user there."""
+    from datetime import UTC, datetime, timedelta
+
+    from anvil.claims.stale import detect_and_release_stale
+    from anvil.clock import FrozenClock
+    from anvil.state.sqlite import SqliteBackend
+
+    _seed_cli_project(tmp_path)
+    for args in (
+        ["bundle", "create", "B001", "release:T001", "release:T002", "--prd", "release",
+         "--coordinator", "coordinator", "--actor", "planner", "--json"],
+        ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+    ):
+        done = _invoke(tmp_path, args)
+        assert done.exit_code == 0, done.output
+    member = json.loads(done.output)["data"]["claim"]["member_claim_ids"]["release:T001"]
+
+    state_dir = tmp_path / ".anvil"
+    later = FrozenClock(datetime.now(UTC) + timedelta(days=2))
+    backend = SqliteBackend(
+        db_path=str(state_dir / "state.db"),
+        events_path=str(state_dir / "events.jsonl"),
+        clock=later,
+    )
+    backend.initialize()
+    try:
+        detect_and_release_stale(backend, later)
+        claim = backend.get_claim(member)
+        assert claim is not None and claim.status.value == "stale"
+    finally:
+        backend.close()
+
+    for extra in ([], ["--force"]):
+        refused = _invoke(tmp_path, ["release", member, "--actor", "coordinator", *extra])
+        assert refused.exit_code == 1, refused.output
+        assert isinstance(refused.exception, SystemExit), repr(refused.exception)
+        assert "nothing to release" in refused.output
+        assert "anvil bundle release" not in refused.output
+
+
 def test_bundle_create_preserves_spaces_and_rejects_explicit_empty_coordinator(
     tmp_path: Path,
 ) -> None:

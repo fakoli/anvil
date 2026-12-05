@@ -93,6 +93,25 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil release <claim>` on the claim of a bundle member no longer ends in a
+  traceback. It is refused with one line, exit 1 (`--json`: code
+  `claim_error`), that names the command that does release it:
+  `anvil bundle release <bundle>`. `--force` does not change this. The MCP
+  `release_task` tool reports the same message for a member task. For a
+  member claim whose bundle lease has already expired, `anvil release` says
+  instead that it ended with the bundle's coordinator claim and that there is
+  nothing to release.
+- `anvil restore` no longer ends in a traceback when a state file is a
+  symlink, has a second hard link, is not a regular file, or `config.yaml` is
+  missing. It prints one line that names the entry and exits 1, before
+  anything is downloaded. The database's `-wal`, `-shm` and `-journal` files
+  are named together.
+- `anvil merge-check` and the merge check in `anvil apply` no longer wait on
+  git's own username or password prompt. Their `git fetch origin` now fails
+  at once when an HTTP(S) remote needs credentials git cannot find, and the
+  check falls back to the local default branch as before, instead of holding
+  the command for the ten-second timeout. A prompt that ssh itself shows for
+  an SSH remote is not covered.
 - `anvil release <claim> --force` no longer takes a task away from the claim
   that holds it. After a lease expired and the task was claimed again,
   force-releasing the first, stale claim returned the task to `ready` under
