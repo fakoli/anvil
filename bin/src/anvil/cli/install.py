@@ -17,8 +17,9 @@ the anvil MCP server and nothing else. Tiers:
   place → idempotent). No instruction splice, no skills drop.
 
 Default (no flag) is a **dry-run** that prints what it would do. ``--write``
-performs it; every modified file is backed up and logged so ``--rollback`` is
-exact. The engine is untouched; hook wiring remains harness-owned.
+performs it; every modified file is backed up and logged so ``--rollback`` can
+undo it without discarding what the user changed since. The engine is untouched;
+hook wiring remains harness-owned.
 """
 
 from __future__ import annotations
@@ -938,6 +939,68 @@ def _drop_install_record(harness: str) -> None:
     _save_manifest(manifest)
 
 
+def _split_anvil(path: Path, client: str) -> tuple[dict[str, Any], Any] | None:
+    """``(the JSON object in path without anvil's server, that server's entry)``;
+    the entry is None when there is none, and an emptied server table is
+    dropped. None when the file does not hold a JSON object."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    top_key = CLIENTS[client][0]
+    servers = doc.get(top_key)
+    entry = None
+    if isinstance(servers, dict):
+        entry = servers.pop(_SERVER_ID, None)
+        if not servers:
+            del doc[top_key]
+    return doc, entry
+
+
+_NOT_JSON_NOTE = (
+    "left as it is: the file is no longer plain JSON. Remove the "
+    f"`{_SERVER_ID}` server from it by hand."
+)
+
+
+def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
+    """Undo a JSON merge without discarding what the user did afterwards.
+
+    When the file, less anvil's server, still equals the backup, the backup is
+    put back byte for byte (or a file anvil created is deleted). When it does
+    not — the user edited the file after the install, or the backup is a
+    leftover from an earlier run — only anvil's server is taken out and the
+    rest of the file is kept. A file that no longer parses is left alone.
+    """
+    top_key = CLIENTS[client][0]
+    now = _split_anvil(path, client)
+    if now is None:
+        kept = f" The copy from before the install is kept at {bak}." if bak else ""
+        return {"action": "skipped", "note": _NOT_JSON_NOTE + kept}
+    doc = now[0]
+    if bak is None:  # anvil created the file
+        seed = json.loads(build_config(client, use_uv_run=False, root=None))
+        seed.pop(top_key, None)
+        if doc in ({}, seed):
+            _remove(path)
+            return {"action": "deleted"}
+    else:
+        # ponytail: a backup that is not a JSON object (possible only from an
+        # install made before such files were refused) is restored whole.
+        was = _split_anvil(bak, client)
+        if was is None or doc == was[0]:
+            _restore(path, bak)
+            _remove(bak)
+            return {"action": "restored"}
+        if was[1] is not None:  # the user's own server of that name, from before
+            doc.setdefault(top_key, {})[_SERVER_ID] = was[1]
+        _remove(bak)
+    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    return {"action": "stripped"}
+
+
 def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, Any]:
     """Undo a prior ``install <harness> --write`` for THIS project: for each path,
     drop this install's reference; only when the last reference is gone do we
@@ -961,7 +1024,15 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             results.append({"path": path_str, "action": "kept (shared)"})
             continue
         bak = Path(rec["backup"]) if rec.get("backup") else None
-        if rec.get("kind") == "instruction" and path.is_file():
+        client = HARNESSES[harness].mcp_client
+        if (
+            rec.get("kind") == "config"
+            and client is not None
+            and path.is_file()
+            and (rec.get("created") or (bak is not None and bak.exists()))
+        ):
+            results.append({"path": path_str, **_undo_config(path, bak, client)})
+        elif rec.get("kind") == "instruction" and path.is_file():
             # Surgically remove ONLY our block — preserves the user's content,
             # whether they wrote it before OR after our install. Never blanket-
             # delete a file the user may have adopted.
@@ -1076,8 +1147,9 @@ def install(
         False,
         "--rollback",
         help=(
-            "Undo a previous `--write` for this harness: restore each modified "
-            "file from its backup and delete any file anvil created."
+            "Undo a previous `--write` for this harness: take anvil's entries "
+            "back out of each file it changed, keeping edits made since, and "
+            "delete any file anvil created that holds nothing else."
         ),
     ),
     use_uv_run: bool = typer.Option(  # noqa: B008
@@ -1239,6 +1311,8 @@ def install(
             typer.echo(f"# Nothing to roll back for {harness}.", err=True)
         for r in restored:
             typer.echo(f"# {r['action']}: {r['path']}", err=True)
+            if r.get("note"):
+                typer.echo(f"#   {r['note']}", err=True)
         return
 
     try:

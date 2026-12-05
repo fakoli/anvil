@@ -62,9 +62,14 @@ trailer so it can't be mistaken for a write:
 Flags: `--root <dir>` pins `ANVIL_ROOT` in the written config; `--uv-run` emits
 the explicit `uv run` invocation instead of the bash wrapper (automatic for
 source checkouts on Windows; useful anywhere without bash). `antigravity` accepts
-neither. `--rollback` undoes a previous `--write` for any harness: a config file anvil
-merged into is restored from the `<file>.anvil-bak` backup taken at write time, a file
-anvil created is deleted, and native installs run the harness's own uninstall command.
+neither. `--rollback` undoes a previous `--write` for any harness, and native installs
+run the harness's own uninstall command. A config file anvil merged into is put back
+from the `<file>.anvil-bak` backup taken at write time when nothing but anvil's server
+differs from that backup. If you edited the file after the install, rollback keeps your
+edits and takes out only the `anvil` server (a server of that name you had before the
+install is put back); the file is then rewritten as indented JSON. A file anvil created
+is deleted unless you added to it. A file that is no longer plain JSON is left as it is,
+and rollback says so.
 What was written is tracked in `~/.anvil/install-log.json`. The harness-specific
 `--automations` (Codex) and `--cron-recipes` / `--finish-gate` (OpenClaw) are covered
 in their sections below.

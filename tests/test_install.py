@@ -901,6 +901,105 @@ def test_rollback_restores_config_and_removes_created(
     assert cfg.read_text() == original
 
 
+def _cursor_config(sandbox: dict[str, Path], servers: dict[str, object] | None) -> Path:
+    cfg = sandbox["home"] / ".cursor" / "mcp.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    if servers is not None:
+        cfg.write_text(json.dumps({"mcpServers": servers}))
+    return cfg
+
+
+def _edit_servers(cfg: Path, **added: object) -> None:
+    data = json.loads(cfg.read_text())
+    data["mcpServers"].update(added)
+    cfg.write_text(json.dumps(data))
+
+
+def _rollback_cursor() -> str:
+    result = runner.invoke(app, ["install", "cursor", "--rollback"], catch_exceptions=False)
+    assert result.exit_code == 0, result.stdout + result.stderr
+    return result.stderr
+
+
+def test_rollback_keeps_what_the_user_added_to_the_config_after_the_install(
+    sandbox: dict[str, Path],
+) -> None:
+    """Rollback used to put the whole backup back, so a server the user added
+    after the install was lost. Only anvil's server is taken out."""
+    cfg = _cursor_config(sandbox, {"other": {"command": "x"}})
+    runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    _edit_servers(cfg, later={"command": "y"})
+
+    assert "# stripped:" in _rollback_cursor()
+
+    assert json.loads(cfg.read_text()) == {
+        "mcpServers": {"other": {"command": "x"}, "later": {"command": "y"}}
+    }
+    assert sorted(p.name for p in cfg.parent.iterdir()) == ["mcp.json"]
+
+
+def test_rollback_does_not_put_a_leftover_backup_over_the_config(
+    sandbox: dict[str, Path],
+) -> None:
+    """A `.anvil-bak` left by an earlier run is taken for this install's
+    backup. Rollback used to restore it over the user's current config."""
+    cfg = _cursor_config(sandbox, {"mine": {"command": "now"}})
+    Path(f"{cfg}.anvil-bak").write_text(json.dumps({"mcpServers": {"old": {"command": "then"}}}))
+    runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+
+    _rollback_cursor()
+
+    assert json.loads(cfg.read_text()) == {"mcpServers": {"mine": {"command": "now"}}}
+
+
+def test_rollback_keeps_a_created_config_the_user_added_to(sandbox: dict[str, Path]) -> None:
+    """A config anvil created is deleted on rollback, unless the user has put
+    something of their own into it since."""
+    cfg = _cursor_config(sandbox, None)
+    runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    assert "# deleted:" in _rollback_cursor()
+    assert not cfg.exists()
+
+    runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    _edit_servers(cfg, later={"command": "y"})
+    assert "# stripped:" in _rollback_cursor()
+    assert json.loads(cfg.read_text()) == {"mcpServers": {"later": {"command": "y"}}}
+
+
+def test_rollback_puts_back_the_users_own_server_of_the_same_name(
+    sandbox: dict[str, Path],
+) -> None:
+    """Install replaces a server already named `anvil`. When the file was
+    edited afterwards, rollback keeps the edit and returns that server."""
+    own = {"command": "my-own-anvil"}
+    cfg = _cursor_config(sandbox, {"anvil": own})
+    runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    assert json.loads(cfg.read_text())["mcpServers"]["anvil"] != own
+    _edit_servers(cfg, later={"command": "y"})
+
+    _rollback_cursor()
+
+    assert json.loads(cfg.read_text()) == {
+        "mcpServers": {"anvil": own, "later": {"command": "y"}}
+    }
+
+
+def test_rollback_leaves_a_config_that_no_longer_parses(sandbox: dict[str, Path]) -> None:
+    """The user turned the file into JSON with comments after the install.
+    Nothing can be taken out of it safely, so it is left alone and said so;
+    the copy from before the install stays beside it."""
+    cfg = _cursor_config(sandbox, {"other": {"command": "x"}})
+    runner.invoke(app, ["install", "cursor", "--write"], catch_exceptions=False)
+    edited = "// mine now\n" + cfg.read_text()
+    cfg.write_text(edited)
+
+    output = " ".join(_rollback_cursor().split())
+
+    assert "# skipped:" in output and "no longer plain JSON" in output
+    assert cfg.read_text() == edited
+    assert Path(f"{cfg}.anvil-bak").is_file()
+
+
 def test_instruction_refuses_ambiguous_markers(sandbox: dict[str, Path]) -> None:
     """A stray END marker (no BEGIN) in user prose must NOT be treated as our block
     — install refuses rather than risk corrupting/duplicating the file (#7/#13)."""
