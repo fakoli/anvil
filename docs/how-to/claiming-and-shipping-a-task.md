@@ -147,7 +147,7 @@ anvil packet T012 --format json  # JSON → .anvil/packets/T012.json
 anvil packet T012 -f json        # short form
 ```
 
-The JSON form mirrors the markdown sections one-for-one and is what the MCP `generate_work_packet` tool returns to agents. The CLI also echoes the content to stdout, after a `Wrote packet to <path>` line and a blank line, so a JSON parser should read the written file rather than the piped output.
+The JSON form mirrors the markdown sections one-for-one and is what the MCP `generate_work_packet` tool returns to agents. The CLI also echoes the content to stdout. The markdown form comes after a `Wrote packet to <path>` line and a blank line. In the JSON form stdout is the packet alone and that line goes to stderr, so `anvil packet T012 -f json` can be piped straight into a JSON parser.
 
 ## Step 4 — Do the work
 
