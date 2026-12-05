@@ -401,9 +401,10 @@ class ReconciliationEngine:
         """Run every check and return a :class:`ReconciliationReport`."""
         scanned_at = self._clock.now()
         discrepancies: list[Discrepancy] = []
-        discrepancies.extend(self._scan_orphan_branches())
+        checkouts = self._checkouts()  # read once: it lists every claim
+        discrepancies.extend(self._scan_orphan_branches(checkouts))
         discrepancies.extend(self._scan_orphan_packets())
-        discrepancies.extend(self._scan_orphan_worktrees())
+        discrepancies.extend(self._scan_orphan_worktrees(checkouts))
         discrepancies.extend(self._scan_stale_claims())
         discrepancies.extend(self._scan_missing_expected_files())
         discrepancies.extend(self._scan_missing_sync_mappings())
@@ -476,14 +477,15 @@ class ReconciliationEngine:
     # Check 1 — orphan_branch
     # ------------------------------------------------------------------
 
-    def _scan_orphan_branches(self) -> list[Discrepancy]:
+    def _scan_orphan_branches(
+        self, checkouts: tuple[list[dict[str, str]], set[str]] | None = None,
+    ) -> list[Discrepancy]:
         """``agent/t*-*`` branches whose task id is not in the SQLite store."""
         if not _is_git_repo(self._checkout_root):
             return []
         branches = _git_list_branches(self._checkout_root)
         known_task_ids = {t.id.lower() for t in self._backend.list_tasks()}
-        worktrees = _git_list_worktrees(self._checkout_root)
-        own = self._own_checkouts(worktrees)
+        worktrees, own = self._checkouts() if checkouts is None else checkouts
         # A branch checked out in the user's own checkout cannot be deleted
         # (git refuses), and the checkout is not anvil's to change.
         in_own_checkout = {
@@ -566,32 +568,37 @@ class ReconciliationEngine:
     # Check 3 — orphan_worktree
     # ------------------------------------------------------------------
 
-    def _own_checkouts(self, worktrees: list[dict[str, str]]) -> set[str]:
-        """Working trees anvil did not create and must never report as leftover.
+    def _checkouts(self) -> tuple[list[dict[str, str]], set[str]]:
+        """Git's worktree list, and the path keys of those in it that are the
+        user's own checkouts and so are not reported as leftover.
 
-        A shared-tree claim puts the caller's own checkout on the task's
-        branch, and it stays there after release. That checkout is the main
-        working tree (git lists it first) or a linked worktree the user made;
-        every claim made in one records its path, whatever the claim's status.
+        A shared-tree claim puts the caller's checkout on the task's branch,
+        and it stays there after release. That checkout is the main working
+        tree (git lists it first) or a linked worktree; a claim made in one
+        records its path, whatever the claim's status is now.
         """
+        if not _is_git_repo(self._checkout_root):
+            return [], set()
+        worktrees = _git_list_worktrees(self._checkout_root)
         own = {worktrees[0]["path"]} if worktrees else set()
         for claim in self._backend.list_claims():
             meta = claim.git_metadata
             if meta is not None and meta.mode == "shared":
                 own.add(meta.target_path)
-        return {_path_key(path) for path in own}
+        return worktrees, {_path_key(path) for path in own}
 
-    def _scan_orphan_worktrees(self) -> list[Discrepancy]:
+    def _scan_orphan_worktrees(
+        self, checkouts: tuple[list[dict[str, str]], set[str]] | None = None,
+    ) -> list[Discrepancy]:
         """Worktrees pointing at ``agent/t*-*`` branches whose task is gone."""
         if not _is_git_repo(self._checkout_root):
             return []
-        worktrees = _git_list_worktrees(self._checkout_root)
+        worktrees, own = self._checkouts() if checkouts is None else checkouts
         known_task_ids = {t.id.lower() for t in self._backend.list_tasks()}
         active_claims_by_task = {
             c.task_id.lower() for c in self._backend.list_active_claims()
         }
         out: list[Discrepancy] = []
-        own = self._own_checkouts(worktrees)
         for wt in worktrees:
             branch = wt.get("branch")
             if branch is None or _path_key(wt["path"]) in own:
