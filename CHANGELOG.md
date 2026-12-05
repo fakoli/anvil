@@ -23,6 +23,25 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   exit code, `anvil apply` does not read it, and nothing that goes wrong
   inside it can fail the check. A probe that cannot run is listed as skipped
   with a reason. At most 20 branches are probed, within a 60-second budget.
+- `anvil merge-check <task>` also reports the sibling claim branches that
+  changed the same shared surface as the task's branch since the base. A
+  surface is a directory named `migrations`, `migrate` or `generated`, or a
+  single file named `package.json`, `pyproject.toml`, `setup.py`,
+  `setup.cfg`, `requirements*.txt`, `Pipfile`, `Cargo.toml`, `go.mod`,
+  `Gemfile`, `pom.xml`, `build.gradle*`, `*.csproj`, `composer.json`,
+  `*.lock`, `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`,
+  `go.sum`, `bun.lockb`, `*.generated.*`, `.env.example`, `.env.sample` or
+  `.env.template` (names are compared ignoring case). Such changes can merge
+  cleanly and still clash: two migrations with the same number, two
+  dependency edits to one manifest. A file surface is one file, so a
+  lockfile changed on one branch and its manifest on another is not
+  reported. Nor is a file that is identical on both branch tips: it came
+  from history the branches share, not from two changes. Text mode prints a
+  `SURFACE` line per sibling; `--json` adds `siblings.shared_surfaces` and
+  `siblings.surface_skipped`, both always present. This is a heuristic with
+  a fixed surface list: a prompt to check by hand, not proof of breakage. It
+  never changes the exit code, and a file already reported as a textual
+  conflict is not listed again.
 
 ### Changed
 

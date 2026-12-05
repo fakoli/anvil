@@ -2119,6 +2119,50 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   probed, ordered by the lowest task id on each (`truncated` is `true` when
   more were left out), within a 60-second budget; branches not reached in
   time are listed as skipped.
+  Each sibling that got a textual verdict also gets a second, weaker one:
+  a shared surface. The files each branch changed since the base
+  (`git diff <base>...<branch>`) are matched by name, ignoring case,
+  against a fixed list. A file anywhere under a directory named
+  `migrations`, `migrate` or `generated` belongs to that directory's
+  surface, so two differently named files in one such directory share it.
+  A file named `package.json`, `pyproject.toml`, `setup.py`, `setup.cfg`,
+  `requirements*.txt`, `Pipfile`, `Cargo.toml`, `go.mod`, `Gemfile`,
+  `pom.xml`, `build.gradle*`, `*.csproj`, `composer.json`, `*.lock`,
+  `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `go.sum`,
+  `bun.lockb`, `*.generated.*`, `.env.example`, `.env.sample` or
+  `.env.template` is a surface of its own: it is shared only when both
+  branches changed that same file. Two different files never share a file
+  surface, so `poetry.lock` changed on one branch and `pyproject.toml` on
+  another is not reported. A sibling that changed the same surface is
+  listed even when the two branches merge cleanly, because the result can
+  still be broken (two migrations with the same number, two dependency
+  edits to one manifest that do not work together). A file that is
+  identical on both branch tips is not reported: it reached both through
+  history they share (commits the base does not have yet, one branch
+  stacked on the other), not through two separate changes. JSON:
+  `siblings.shared_surfaces` has one entry per such sibling, with
+  `branch`, `tasks` and `surfaces`, a list of
+  `{surface, files, sibling_files}` sorted by `surface` (`surface` is a
+  case-folded key, not a path to open; `files` are the checked branch's
+  paths, `sibling_files` the sibling's).
+  `siblings.surface_skipped` lists `{branch, reason}` for a branch whose
+  changed files could not be read, or that the 60-second budget did not
+  reach; when it is the checked branch (for example, no base to compare
+  against) it is listed once and no sibling gets this verdict. Both keys
+  are always present. A path already listed under `conflicts` for a
+  sibling is not repeated as a shared surface for it. Text mode prints one
+  `SURFACE` line per sibling, with at most 10 surfaces and 10 paths per
+  side. The check runs one `git diff` for the checked branch and at most
+  two per sibling: none when the checked branch changed no surface, and a
+  second one, comparing the two tips, only when both changed the same
+  surface. This is a heuristic: a shared surface is a prompt to look by
+  hand, not proof that anything is broken. It compares the files on the two
+  branch tips, not their commits, so a file both branches inherited from
+  history the base lacks is left out only when it is identical on both
+  tips. A branch stacked on a sibling that changes such a file again, and
+  two branches cut from a local default branch at different unpushed
+  commits that both changed it, are still listed. The surface list is
+  fixed, not configurable. Like the conflict list, it never changes the exit code.
 - `anvil progress <task> <phase>` — Record a structured progress phase
   (`build`, `tests`, …) as a `progress.noted` audit event; task status
   never changes and no claim is required (`--detail`, `--actor`, `--json`).
