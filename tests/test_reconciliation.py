@@ -578,6 +578,10 @@ class TestOrphanWorktree:
         from anvil.cli import app
 
         repo = git_repo_factory(tmp_path / "repo")
+        # The state is committed and checked out again below. Git for Windows
+        # would rewrite the PRD's line endings on the way, and the claim gate
+        # would then see a source that changed after approval.
+        _git(repo, "config", "core.autocrlf", "false")
 
         monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
 
