@@ -12213,7 +12213,12 @@ class SqliteBackend:
             "SELECT 1 FROM tasks WHERE json_extract(closure, '$.duplicate_of') = ? LIMIT 1",
             (task_id,),
         ).fetchone() is not None:
-            raise EventRejected("task.deleted: task is referenced by an audited duplicate closure")
+            raise EventRejected(
+                f"task.deleted: cannot delete task '{task_id}' — it is referenced "
+                "by an audited duplicate closure (another task was closed as its "
+                "duplicate), and force does not override that. Put the task back "
+                "in the PRD source, then re-parse and plan again."
+            )
 
         row = conn.execute(
             "SELECT status FROM tasks WHERE id = ?", (task_id,)

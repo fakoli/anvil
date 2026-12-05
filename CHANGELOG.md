@@ -118,6 +118,18 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil plan` (and the MCP `plan_tasks` tool) offered `--prune-force` for an
+  orphan task that another task still in state had been closed as a duplicate
+  of; that delete is refused, forced or not. The refusal now says that such a
+  task cannot be deleted while the task closed as its duplicate is in state,
+  and to put it back in the PRD source. The refusal of the delete itself,
+  which is what an orphan still in `proposed`, `drafted` or `ready` status
+  meets, now names the task and gives the same advice. With `--json` the
+  refusal for orphans past `ready` now carries the claim id beside each task
+  that has an active claim, and the hint on releasing it, as the text output
+  did; the MCP tool's refusal carries the claim id. For a bundle member the
+  hint now says that the claim shown is the bundle's coordinator claim and
+  that releasing it releases the whole bundle.
 - A checkout whose directory name ends in a space is read under its real
   path. Claim planning and the orphan-worktree scan cut white space off the
   paths git prints, so such a checkout was taken for the directory of the

@@ -739,16 +739,39 @@ def plan(
             advice = orphan_prune_advice(
                 backend, classification, force_option="--prune-force"
             )
-            if json_output:
-                orphan_detail = "; ".join(
-                    f"{t.id} ({t.status.value}): {t.title}"
-                    for t in classification.unsafe_task_orphans
+            # `anvil release` takes a claim id (a bundle member's coordinator claim).
+            active = {c.task_id: c for c in backend.list_active_claims()}
+            claimed = [
+                active[t.id] for t in classification.unsafe_task_orphans if t.id in active
+            ]
+            orphan_lines = [
+                f"{t.id} ({t.status.value}): {t.title}"
+                + (
+                    f" [claim {active[t.id].bundle_claim_id or active[t.id].id}]"
+                    if t.id in active
+                    else ""
                 )
+                for t in classification.unsafe_task_orphans
+            ]
+            hints = []
+            if claimed:
+                hints.append(
+                    "To stop work that is under way, release its claim: "
+                    "`anvil release <claim-id>` (or `anvil release <claim-id> "
+                    "--force`)."
+                )
+            if any(c.bundle_claim_id for c in claimed):
+                hints.append(
+                    "For a bundle member the claim shown is the bundle's "
+                    "coordinator claim: releasing it releases the whole bundle."
+                )
+            if json_output:
                 fail(
                     "plan",
                     f"{len(classification.unsafe_task_orphans)} orphan task(s) "
                     "were removed from prd.md but have advanced past `ready` "
-                    f"status: {orphan_detail}. {advice}",
+                    f"status: {'; '.join(orphan_lines)}. "
+                    + " ".join([advice, *hints]),
                     code="unsafe_orphans",
                 )
             typer.echo(
@@ -757,25 +780,11 @@ def plan(
                 "`ready` status:",
                 err=True,
             )
-            # `anvil release` takes a claim id (a bundle member's coordinator claim).
-            claim_ids = {
-                c.task_id: c.bundle_claim_id or c.id
-                for c in backend.list_active_claims()
-            }
-            for t in classification.unsafe_task_orphans:
-                claim_note = f" [claim {claim_ids[t.id]}]" if t.id in claim_ids else ""
-                typer.echo(
-                    f"  - {t.id} ({t.status.value}): {t.title}{claim_note}",
-                    err=True,
-                )
+            for line in orphan_lines:
+                typer.echo(f"  - {line}", err=True)
             typer.echo(f"\n{advice}", err=True)
-            if claim_ids.keys() & {t.id for t in classification.unsafe_task_orphans}:
-                typer.echo(
-                    "To stop work that is under way, release its claim: "
-                    "`anvil release <claim-id>` (or `anvil release <claim-id> "
-                    "--force`).",
-                    err=True,
-                )
+            for hint in hints:
+                typer.echo(hint, err=True)
             raise typer.Exit(code=1)
 
         # Freeze verification before inference copies tasks or any event lands.

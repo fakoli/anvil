@@ -9455,6 +9455,9 @@ class TestPlanOrphanPrune:
         refused_json = json.loads(_invoke_cmd(tmp_path, ["plan", "--json"]).stdout)
         assert refused_json["error"]["code"] == "unsafe_orphans"
         assert cannot in refused_json["error"]["message"]
+        assert f"Delete me [claim {claim_id}]" in refused_json["error"]["message"]
+        assert "`anvil release <claim-id>`" in refused_json["error"]["message"]
+        assert "bundle" not in refused.stderr.split("Put each one back")[1]
 
         # Releasing stops the work; the next refusal says why and what to do.
         assert _invoke_cmd(tmp_path, ["release", claim_id]).exit_code == 0
@@ -9507,6 +9510,103 @@ class TestPlanOrphanPrune:
         assert f"T002 (claimed): Delete me [claim {bundle_claim_id}]" in refused.stderr
         assert member_id not in refused.stderr
         assert "T002 cannot be deleted, not even with --prune-force" in refused.stderr
+        whole_bundle = "coordinator claim: releasing it releases the whole bundle"
+        assert whole_bundle in refused.stderr
+        refused_json = json.loads(_invoke_cmd(tmp_path, ["plan", "--json"]).stdout)
+        assert f"[claim {bundle_claim_id}]" in refused_json["error"]["message"]
+        assert whole_bundle in refused_json["error"]["message"]
+
+    @pytest.mark.parametrize("status", ["ready", "claimed"])
+    def test_orphan_that_a_closed_duplicate_points_at_is_told_what_works(
+        self, tmp_path: Path, status: str
+    ) -> None:
+        """A task that another task was closed as a duplicate of is kept while
+        that task is in state, forced or not: no refusal may offer the flag."""
+        self._ready_two_tasks(tmp_path)
+        closed = _invoke_cmd(tmp_path, [
+            "task-action", "T001", "close", "--resolution", "duplicate",
+            "--duplicate-of", "T002", "--reason", "same work", "--actor", "human",
+        ])
+        assert closed.exit_code == 0, closed.output
+        if status != "ready":
+            self._set_task_status(tmp_path, "T002", status)
+
+        _write_prd(tmp_path, _TWO_TASK_PRD_WITHOUT_T002)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        for args in (["plan"], ["plan", "--prune-force"]):
+            refused = _invoke_cmd(tmp_path, args)
+            assert refused.exit_code == 1, refused.output
+            assert "re-run with --prune-force" not in refused.stderr
+            if status == "claimed" and args == ["plan"]:
+                # Past `ready`: the planner's own refusal, before any delete.
+                assert (
+                    "T002 cannot be deleted, with or without --prune-force, while "
+                    "a task closed as its duplicate (T001) is in state. Put each "
+                    "one back in the PRD source"
+                ) in refused.stderr
+                assert "deletes the other orphan" not in refused.stderr
+            else:
+                assert "cannot delete task 'T002'" in refused.stderr
+                assert "Put the task back in the PRD source" in refused.stderr
+        assert self._list_task_ids(tmp_path) == {"T001", "T002"}
+
+        # The advice as printed: T002 goes back, then parse and plan succeed.
+        _write_prd(
+            tmp_path,
+            _TWO_TASK_PRD_WITHOUT_T002
+            + "\n### T002:"
+            + _TWO_TASK_PRD.split("### T002:")[1],
+        )
+        assert _invoke_cmd(tmp_path, ["prd", "parse"]).exit_code == 0
+        planned = _invoke_cmd(tmp_path, ["plan"])
+        assert planned.exit_code == 0, planned.output
+        assert self._list_task_ids(tmp_path) == {"T001", "T002"}
+
+    @pytest.mark.parametrize("record", ["claim", "evidence", "bundle", "duplicate"])
+    @pytest.mark.parametrize("other_orphan", [False, True])
+    def test_advice_counts_each_record_that_keeps_a_task(
+        self, record: str, other_orphan: bool
+    ) -> None:
+        """One refused delete refuses the whole run, so the advice has to name
+        every orphan the state layer keeps, whichever record keeps it."""
+        from types import SimpleNamespace as Row
+
+        from anvil.planning._plan_helpers import (
+            OrphanClassification,
+            orphan_prune_advice,
+        )
+
+        backend = Row(
+            list_claims=lambda: [Row(task_id="T2")] if record == "claim" else [],
+            list_evidence=lambda: [Row(task_id="T2")] if record == "evidence" else [],
+            list_bundles=lambda: [Row(task_ids=["T2"])] if record == "bundle" else [],
+            list_tasks=lambda: [
+                Row(id="T1", closure=None),
+                Row(
+                    id="T9",
+                    closure=Row(duplicate_of="T2" if record == "duplicate" else None),
+                ),
+            ],
+        )
+        unsafe = [Row(id="T2")] + ([Row(id="T3")] if other_orphan else [])
+        advice = orphan_prune_advice(
+            backend,  # type: ignore[arg-type]
+            OrphanClassification(unsafe_task_orphans=unsafe),  # type: ignore[arg-type]
+            force_option="--prune-force",
+        )
+
+        if record == "duplicate":
+            assert (
+                "T2 cannot be deleted, with or without --prune-force, while a "
+                "task closed as its duplicate (T9) is in state."
+            ) in advice
+            assert "Releasing a claim" not in advice
+        else:
+            assert "T2 cannot be deleted, not even with --prune-force" in advice
+        assert "T3 cannot" not in advice and "re-run with" not in advice
+        assert "Put each one back in the PRD source" in advice
+        after = "After that, --prune-force deletes the other orphan(s)."
+        assert (after in advice) == other_orphan
 
     def test_prune_force_overrides_unsafe_status(self, tmp_path: Path) -> None:
         """--prune-force deletes orphans regardless of status. The events

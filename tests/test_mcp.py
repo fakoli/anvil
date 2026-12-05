@@ -9303,6 +9303,7 @@ class TestPlanTasksOrphanPrune:
         unforced, forced = _run(run())
         assert "T002 cannot be deleted, not even with prune_force=True" in unforced
         assert "Put each one back in the PRD source" in unforced
+        assert "T002(claimed) [claim " in unforced
         assert "Release the claims" not in unforced
         assert "cannot delete task 'T002'" in forced
         assert "Put the task back in the PRD source" in forced
