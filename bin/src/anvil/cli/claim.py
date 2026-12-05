@@ -828,11 +828,13 @@ def release(
 
     With ``--json`` emits ``{"ok": true, "command": "release", "data":
     {"claim_id": "...", "released": true, "reason": "..." | null}}``.
-    A ClaimError yields a ``{"ok": false, ...}`` envelope with exit 1.
+    A ClaimError yields a ``{"ok": false, ...}`` envelope with exit 1, and so
+    does a release the state checks refuse (code ``event_rejected``).
     """
 
     from anvil.claims.manager import ClaimError, ClaimManager
     from anvil.clock import SystemClock
+    from anvil.state.backend import EventRejected
 
     resolved_actor = resolve_actor(actor)
     state_dir = _resolve_state_dir(cwd)
@@ -940,6 +942,12 @@ def release(
         except ClaimError as exc:
             if json_output:
                 fail("release", str(exc), code="claim_error")
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        except EventRejected as exc:
+            # A release the state checks refuse is a normal refusal, not a crash.
+            if json_output:
+                fail("release", str(exc), code="event_rejected")
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1) from exc
     finally:

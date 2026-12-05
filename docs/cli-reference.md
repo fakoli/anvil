@@ -1044,7 +1044,9 @@ Emits a `claim.released` event with the optional reason.
   `--force`. A member's claim is released with its bundle, by the coordinator:
   `anvil bundle release <bundle>`. Once the bundle's lease has expired the
   member claim has ended with it, and the refusal says there is nothing to
-  release.
+  release. Also `1` when the state checks refuse the release (`--json`: code
+  `event_rejected`). One such case is a stale claim whose task another claim
+  now holds: releasing it would take the task away from that holder.
 
 **Example:**
 

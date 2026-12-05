@@ -112,6 +112,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   check falls back to the local default branch as before, instead of holding
   the command for the ten-second timeout. A prompt that ssh itself shows for
   an SSH remote is not covered.
+- `anvil release <claim> --force` no longer takes a task away from the claim
+  that holds it. After a lease expired and the task was claimed again,
+  force-releasing the first, stale claim returned the task to `ready` under
+  the new active claim: its holder could no longer submit evidence
+  (`task … has status 'ready'`), and nobody else could claim the task. The
+  release is now refused with one line that names the holder, exit 1
+  (`--json`: code `event_rejected`). No event is recorded; the refusal is
+  noted in the audit log (`audit.jsonl`). The stale claim no longer holds the
+  task, so there is nothing to release; with no other claim on the task it
+  can still be force-released as before. Any other release that the state
+  checks refuse now also ends in one `Error:` line and exit 1 instead of a
+  traceback. Event logs written before this change replay unchanged. A
+  project already in that state is put right by the holder releasing and
+  claiming the task again.
 - `anvil init --force` no longer refuses with "unsafe recovery artifact" or
   "required recovery artifact is unavailable" when another anvil process
   closes its database connection at the same moment. SQLite removes its
