@@ -1119,7 +1119,9 @@ execute against.
 
 - `--format {md,json}`, `-f` *(default: `md`)* — output format. `md` writes
   `packets/<TASK_ID>.md`; `json` writes `packets/<TASK_ID>.json`. Stdout
-  echoes the rendered content matching the selected format.
+  echoes the rendered content matching the selected format: `md` after a
+  `Wrote packet to <path>` line and a blank line, `json` alone (that line
+  goes to stderr), so the JSON form can be piped to a parser.
 - `--bundle` *(flag)* — render an aggregate execution-bundle packet. `TASK_ID`
   is then a bundle ID, and the output goes to `packets/<BUNDLE_ID>.md` or
   `.json`.

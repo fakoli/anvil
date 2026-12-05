@@ -571,6 +571,35 @@ def test_bundle_delivery_without_a_reference_names_the_missing_options(tmp_path)
         assert envelope["error"]["message"] == line.removeprefix("Error: ")
 
 
+def test_packet_bundle_json_format_stdout_is_only_the_json_packet(tmp_path) -> None:
+    state_dir = _seed_cli_project(tmp_path)
+    created = _invoke(
+        tmp_path,
+        [
+            "bundle",
+            "create",
+            "B001",
+            "release:T001",
+            "--prd",
+            "release",
+            "--coordinator",
+            "coordinator",
+            "--actor",
+            "planner",
+            "--json",
+        ],
+    )
+    assert created.exit_code == 0, created.output
+
+    result = _invoke(tmp_path, ["packet", "B001", "--bundle", "-f", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == json.loads(
+        (state_dir / "packets" / "B001.json").read_text(encoding="utf-8")
+    )
+    assert "Wrote packet to" in result.stderr
+
+
 def test_bundle_supersede_uses_required_replacement_option(tmp_path) -> None:
     _seed_cli_project(tmp_path)
     for bundle_id, task_id in (
