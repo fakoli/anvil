@@ -271,15 +271,16 @@ Here is the safe sequence for a revision:
 
 Safety is built into the deletion path:
 
-- Tasks in `proposed`, `drafted`, or `ready` status delete cleanly — these statuses carry no claim or evidence history worth preserving.
-- Tasks in `claimed`, `in_progress`, `needs_review`, or beyond cause `plan` to **fail loudly** (exit 1) with a clear list of which tasks block the prune and how to resolve. The agent must NOT silently bypass this; surface the list to the user and ask whether to release the affected claims, complete the work, or re-run `plan --prune-force` (which deletes the task row but leaves audit history in `events.jsonl`, `claims`, and `evidence`).
-- Tasks that have any `claims` or `evidence` rows can NEVER be deleted at the SQL layer (schema FK RESTRICT — `--prune-force` does not override). The audit history outlives the task; if you really want the orphan gone, accept that the row remains and the data is reachable via `events.jsonl`.
+- Tasks in `proposed`, `drafted`, or `ready` status that have no claim, evidence or bundle membership on record delete cleanly.
+- Tasks past `ready` that have no such record (a task closed before it was ever claimed, for example) cause `plan` to **fail loudly** (exit 1) with a clear list of which tasks block the prune and how to resolve. The agent must NOT silently bypass this; surface the list to the user and ask whether to put the tasks back in the PRD source or re-run `plan --prune-force` (which deletes the task row and leaves the event history in `events.jsonl`).
+- Tasks that have any `claims`, `evidence` or bundle membership rows can NEVER be deleted at the SQL layer (schema FK RESTRICT — `--prune-force` does not override), whatever their status. Every `claimed`, `in_progress` or `needs_review` task is one of them, and so is a `ready` task whose claim was released. The audit history outlives the task, and `plan` is refused (exit 1) for as long as such a task is missing from the PRD source: put it back in the source, re-parse, and plan again. Releasing a claim or completing the work does not make a task deletable.
+- A task that another task was closed as a duplicate of is refused as well, in any status and with or without `--prune-force`, for as long as that other task is still in state.
 
 Before re-parsing while active claims exist:
 
 1. Run `anvil status` to confirm no active claims.
 2. If claims exist, coordinate with the agents holding them. Release the claims first, or wait for them to complete.
-3. Tasks whose IDs survive the re-parse (same `T00N` ID in the file) have their claim and evidence history preserved via the event log. Tasks removed from `prd.md` are pruned per the safety rules above.
+3. Tasks whose IDs survive the re-parse (same `T00N` ID in the file) have their claim and evidence history preserved via the event log. Tasks removed from `prd.md` are pruned per the safety rules above, so a removed task that was ever claimed stays and blocks `plan` until it is back in the file.
 
 Avoid editing a task's acceptance criteria or scope while that task is `claimed` or `in_progress`. The agent working the task has already been given a work packet derived from the old spec. Release the claim first, update the PRD, re-parse, then let the agent re-claim.
 

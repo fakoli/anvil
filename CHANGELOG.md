@@ -96,6 +96,23 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   small module per pytest process and asserts set membership, so its totals no
   longer need updating when tests are added; one duplicate deadline case that
   waited out the same ten-second minimum twice is gone.
+- Documentation and help text follow three recent fixes. The `--prune-force`
+  help (CLI and the MCP `plan_tasks` tool), the CLI and MCP references and the
+  `prd` and `plan` skills say that a task with any claim, evidence or bundle
+  membership on record is never deleted, with or without the flag, and that
+  putting it back in the PRD source is the way forward. They also say which
+  tasks the flag does apply to: ones past `ready` with no such record, since
+  every claimed, in-progress or in-review task has a claim on record, and that
+  an orphan another task was closed as a duplicate of is refused as well for as
+  long as that other task is still in state. The FAQ,
+  the claiming how-to and the `claim` skill say that a forced release takes a
+  task from an active claim, that a stale claim has already returned its task
+  (an expired one is marked stale by the next `anvil claim` or `anvil next`),
+  and that force-releasing a stale claim is refused when another claim holds
+  the task. The README says `anvil install` leaves a settings file with
+  comments alone and names `anvil mcp-config <client>`, which prints the entry
+  to add by hand, and the OpenCode packaging README no longer says an
+  `AGENTS.md` is written.
 
 ### Fixed
 
