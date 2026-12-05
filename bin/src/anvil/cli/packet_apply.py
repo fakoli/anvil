@@ -821,8 +821,9 @@ def submit(
         None,
         "--cwd",
         help=(
-            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
-            "working directory."
+            "Project directory. Without it, state resolves from ANVIL_ROOT when set, "
+            "else the current working directory, and the claim gate reads artifacts "
+            "from the current working directory either way."
         ),
         hidden=True,
     ),
@@ -1334,8 +1335,9 @@ def apply(
         None,
         "--cwd",
         help=(
-            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
-            "working directory."
+            "Project directory. Without it, state resolves from ANVIL_ROOT when set, "
+            "else the current working directory, and the merge check and claim gate "
+            "run in the current working directory either way."
         ),
         hidden=True,
     ),

@@ -150,7 +150,7 @@ anvil renew CLAIM_ID
 Example:
 
 ```bash
-anvil renew C004
+anvil renew C4F2A7B91
 ```
 
 Renewing extends `lease_expires_at` by the resolved lease duration from now and
@@ -160,7 +160,7 @@ coordination operation. Once the lease has expired, the task returns to `ready`
 and another agent can claim it mid-work.
 
 ```
-Renewed claim 'C004'.
+Renewed claim 'C4F2A7B91'.
   New lease until: 2026-05-25T17:35:00.000000+00:00
   Last heartbeat:  2026-05-25T13:35:00.000000+00:00
 ```
@@ -244,7 +244,7 @@ The CLI prints the evidence summary immediately:
 ```
 Evidence submitted for task 'T012'.
   Evidence ID:  EV066F22C4
-  Claim ID:     C004 (auto-released)
+  Claim ID:     C4F2A7B91 (auto-released)
   Submitted by: agent
   Commands:     ['pytest -x', 'ruff check src/']
   Files:        ['src/anvil/claims/manager.py', 'src/anvil/cli.py']

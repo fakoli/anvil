@@ -107,13 +107,13 @@ If either condition is true and `--force` is not passed, `claim` refuses (exit 1
 
 ```
 Warning: task 'T012' has file conflicts with active claims:
-  Claim C003 by 'agent-scout': overlapping files: ['src/anvil/state/backend.py']
+  Claim C4F2A7B91 by 'agent-scout': overlapping files: ['src/anvil/state/backend.py']
 Pass --force to override and claim anyway.
 ```
 
-Surface the conflict in chat. If it is acceptable — for example, the other actor owns C003 on a read-only research task and T012 writes to a different function in the same file — ask the user explicitly before forcing:
+Surface the conflict in chat. If it is acceptable — for example, the other actor owns C4F2A7B91 on a read-only research task and T012 writes to a different function in the same file — ask the user explicitly before forcing:
 
-> T012 conflicts with C003 (agent-scout) on `src/anvil/state/backend.py`. Force the claim? `--force` is audit-logged. (yes / no / inspect C003 first)
+> T012 conflicts with C4F2A7B91 (agent-scout) on `src/anvil/state/backend.py`. Force the claim? `--force` is audit-logged. (yes / no / inspect C4F2A7B91 first)
 
 On `yes`, re-run with `--force` yourself:
 

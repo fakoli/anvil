@@ -3544,8 +3544,8 @@ class SqliteBackend:
         """
         conn = self._require_conn()
         rows = conn.execute(
-            # ORDER BY id ASC: lexical order matches numeric only while the
-            # zero-padded claim/event id suffix stays within its digit width.
+            # ORDER BY id ASC: claim ids are 'C' plus eight random hex digits,
+            # so this order is stable but is not creation order.
             "SELECT * FROM claims ORDER BY id ASC"
         ).fetchall()
         return [self._row_to_claim(row) for row in rows]

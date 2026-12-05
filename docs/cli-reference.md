@@ -68,9 +68,18 @@
 - Most commands that need a project directory accept a `--cwd PATH` override
   (hidden from `--help` except on `status` and `notify-digest`) — it points at
   your **project** directory, from which anvil derives the state location.
-  Without it, the command resolves the project from the current working
-  directory. `init`, `migrate state`, and `migrate-events` have no `--cwd`: run
-  them inside the project (or set `ANVIL_ROOT`).
+  Without it, the command uses `ANVIL_ROOT` when that is set, else the current
+  working directory (the option lines below shorten this to "`ANVIL_ROOT`, then
+  cwd"). Without `--cwd`, four commands still do part of their work in the
+  current working directory whatever `ANVIL_ROOT` says: `submit` (the claim
+  gate reads artifacts there), `apply` (the merge check and the claim gate),
+  `merge-check` (its git checks) and `run-workflow` (step proof commands, which
+  run there even with `--cwd`). `migrate-workspace` takes the project from
+  `--cwd`, else the current working directory, and does not read `ANVIL_ROOT`.
+  A relative `--file` on `prd parse`, `prd assess`, `prd find-decisions` and
+  `prd resolve-decision` resolves against `--cwd` when given, else the current
+  working directory. `init`, `migrate state`, and `migrate-events` have no
+  `--cwd`: run them inside the project (or set `ANVIL_ROOT`).
 - **There is no `--workspace` flag.** In the default HOME-workspace layout,
   state lives at `~/.anvil/workspaces/<key>/.anvil/` keyed by the project — you
   select it *by project* (run inside the project, or pass `--cwd <project-dir>`),
@@ -250,7 +259,7 @@ does not create state.
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
   multi-PRD project.
 - `--json` *(flag)* — emit the standard machine-readable command envelope.
-- `--cwd PATH` — project directory to inspect. Defaults to cwd.
+- `--cwd PATH` — project directory to inspect. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -287,7 +296,7 @@ raw commands/manual steps, proof/evidence bodies, claims, and secrets.
 - `--json` *(required)* — emit the one-line success/error envelope.
 - `--limit NAME=VALUE` *(repeatable)* — lower a published version-1 ceiling.
   Unknown names, malformed values, and attempts to raise a ceiling refuse.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -327,7 +336,7 @@ overwriting the seeded graph.
   (feature/task/ready counts on the run that seeded, else `null`).
 - `--force` *(flag)* — re-seed the draft PRD and task graph even when a PRD
   already exists. Without it, a re-scan never clobbers an authored PRD.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -386,7 +395,7 @@ acceptance criteria, risks, open questions, and typed assumptions).
   include `source_not_found` and other `source_*` ingest refusals (e.g.
   `source_not_regular`, `source_unavailable`), `invalid_prd_id`,
   `invalid_encoding`, `parse_error`, `invalid_revision`, and `event_rejected`.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -433,7 +442,7 @@ limit refuses without returning a prefix and reports `truncated: false`.
   digest; mismatch returns `stale_digest` and no content.
 - `--limit BYTES`, `--max-bytes BYTES` — lower the immutable 2 MiB content
   ceiling.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -485,7 +494,7 @@ or autonomous execution.
 - `--prd ID` *(optional)* — named PRD source to assess; omit for the default.
 - `--json` *(optional)* — emit the standard Anvil JSON envelope with ordered
   finding records and challenge questions.
-- `--cwd PATH` *(hidden)* — project directory.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Example:**
 
@@ -520,7 +529,7 @@ material change returns the PRD to `draft`.
   `prd.reviewed` event).
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition whose lifecycle to
   advance (multi-PRD); omit for the single or default PRD.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -593,7 +602,7 @@ regress tasks that have already advanced past `drafted`.
   oversized bundle wave. Has no effect unless `--bundles` reports a configured
   limit breach.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -649,7 +658,7 @@ task and prints the effective scope plus a summary table.
 - `--all-prds` — explicitly score every partition. Mutually exclusive with a
   command-line `--prd`; it overrides an environment-only `ANVIL_PRD`.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -701,7 +710,7 @@ state — proposals are printed for the human to paste into `prd.md`.
   [`docs/prd-template.md`](prd-template.md) — paste-ready into the `## Tasks`
   section of `.anvil/prd.md`, inheriting the parent's `feature_id`
   and priority.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -740,7 +749,7 @@ risk-score confirmation remain inside the reported scope.
   environment-only `ANVIL_PRD` but cannot be combined with a command-line
   `--prd`.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -784,7 +793,7 @@ Prints a table with columns: TaskID, Title, Status, Priority, Type, Score
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — list only tasks in this PRD
   partition.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -821,7 +830,7 @@ the 10 most recent events targeting this task.
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — assert the task belongs to this
   PRD partition; a mismatch is an error.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -874,7 +883,7 @@ recommendation. Reaps any stale claims (expired leases) before recommending.
 - `-q`, `--quiet` *(flag)* — print nothing; use the exit code as the signal
   only (see Exit codes below). Loop seam for `jq`-less shells, e.g.
   `while anvil next -q; do ...; done`.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -977,7 +986,7 @@ tasks were never written by a planning batch is not checked.
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — session PRD. Claiming a task in a
   different PRD warns, or is refused under `crossPrdGuard: refuse`.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1021,7 +1030,7 @@ Emits a `claim.released` event with the optional reason.
 - `--actor TEXT` *(optional)* — actor identity under claim's precedence. Without
   `--force`, it must exactly match the persisted owner.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1061,7 +1070,7 @@ leaves the lease unchanged.
   `default_lease_minutes` from config (same precedence as
   [`claim --lease`](#claim)).
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1107,7 +1116,7 @@ execute against.
   all members share one frontier and cumulative limits.
 - `--observation-at UTC` — explicit observation for advisory lease/timing facts;
   requires `--attempt`. Without it, current lease age remains unobserved.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 Attempt output is JSON (`--format md` pretty-prints it). The shared reader caps
 input at 32 MiB / 20,000 events, individual events at 1 MiB, row cells at 256 KiB,
@@ -1438,7 +1447,9 @@ limitations. Prints separate gate diagnostics for descriptive
   precedence. An active claim requires its exact owner; mismatch refuses before
   evidence is appended.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Without it, state resolves from
+  `ANVIL_ROOT`, then cwd, and the claim gate reads artifacts from cwd either
+  way.
 
 **Exit codes:**
 
@@ -1521,7 +1532,9 @@ engine-derived rejection provenance.
 - `--invalidate-accepted FILE` *(optional)* — apply a reviewed
   accepted-attempt invalidation JSON; requires `--reviewer`.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Without it, state resolves from
+  `ANVIL_ROOT`, then cwd, and the merge check and claim gate run in cwd either
+  way.
 
 **Merge check.** Review-only mode and `--approve` also run a cheap
 base-freshness probe against the task's claim branch (behind-count vs
@@ -1638,7 +1651,7 @@ over when invoked — this bare form only runs when no subcommand is supplied.
 - `--fix` *(flag)* — after scanning, apply each suggested fix. Requires
   `--yes` in non-interactive mode (stdin/stdout not a tty).
 - `--yes` *(flag)* — skip the confirmation prompt before applying fixes.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1690,7 +1703,7 @@ content to the local task (see
   connectivity sanity checks).
 - `--interval INTEGER` *(default: `60`)* — poll interval seconds with
   `--watch`. Use `0` for a single iteration (test seam).
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1739,7 +1752,7 @@ trackers, etc.) can be invoked without a dedicated alias.
 - `--health` *(flag)* — probe provider; print status; exit.
 - `--interval INTEGER` *(default: `60`)* — poll interval seconds with
   `--watch`.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1843,7 +1856,7 @@ warns to stderr. Silent in every other case.
 
 - `--file TEXT` *(required)* — path of the file about to be modified.
 - `--actor TEXT` *(required)* — session actor / `session_id`.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1874,7 +1887,7 @@ mutation made during a session.
 - `--tool TEXT` *(required)* — tool name (e.g. `Edit`, `Write`,
   `NotebookEdit`).
 - `--actor TEXT` *(required)* — session actor / `session_id`.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 
@@ -1912,7 +1925,7 @@ repository identity.
 - `--stderr-file PATH` *(optional)* — path to a temp file containing the
   command's stderr.
 - `--actor TEXT` *(required)* — session actor / `session_id`.
-- `--cwd PATH` *(hidden)* — project directory. Defaults to cwd.
+- `--cwd PATH` *(hidden)* — project directory. Defaults to `ANVIL_ROOT`, then cwd.
 
 **Exit codes:**
 

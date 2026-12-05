@@ -309,7 +309,9 @@ def prd_parse(
         help=(
             "Path to the PRD markdown file. "
             "Defaults to the managed PRD source in the resolved state directory: "
-            "prd.md for the default PRD, a file under prds/ for a named PRD."
+            "prd.md for the default PRD, a file under prds/ for a named PRD. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
         ),
     ),
     prd: str | None = typer.Option(  # noqa: B008
@@ -563,7 +565,11 @@ def prd_assess(
     file: Path | None = typer.Option(  # noqa: B008
         None,
         "--file",
-        help="Path to PRD markdown. Defaults to the selected PRD source.",
+        help=(
+            "Path to PRD markdown. Defaults to the selected PRD source. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
+        ),
     ),
     prd: str | None = typer.Option(  # noqa: B008
         None,
@@ -925,7 +931,9 @@ def prd_find_decisions(
         help=(
             "Path to the PRD markdown file. "
             "Defaults to the managed PRD source in the resolved state directory: "
-            "prd.md for the default PRD, a file under prds/ for a named PRD."
+            "prd.md for the default PRD, a file under prds/ for a named PRD. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
         ),
     ),
     prd: str | None = PRD_OPTION,
@@ -1145,7 +1153,9 @@ def prd_resolve_decision(
         help=(
             "Path to the PRD markdown file. "
             "Defaults to the managed PRD source in the resolved state directory: "
-            "prd.md for the default PRD, a file under prds/ for a named PRD."
+            "prd.md for the default PRD, a file under prds/ for a named PRD. "
+            "A relative path resolves against --cwd when given, else the current "
+            "working directory, never ANVIL_ROOT."
         ),
     ),
     prd: str | None = PRD_OPTION,
