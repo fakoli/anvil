@@ -160,8 +160,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   case: `plan` prints a note saying to author tasks under the heading or remove
   it, `plan --no-llm` gives the same advice in its refusal, and `plan_tasks`
   returns `llm_generated: false` rather than `true` beside `task_count: 0`.
-  With `llm_provider: harness`, where the backstop refuses to start a model,
-  such a PRD now plans zero tasks instead of failing.
+  Because the planner is not started, such a PRD also no longer fails where
+  starting it would have failed: with `llm_provider: harness`, with an API
+  provider that lacks `llm_allow_api: true`, with no `claude` CLI installed,
+  or on a response that cannot be parsed. `plan` ends with zero tasks and exit
+  0 there and `plan_tasks` returns instead of raising; `plan --json` reports
+  `llm_tier: null`, since no provider ran.
 
 ## [0.6.27] - 2026-11-16
 

@@ -592,7 +592,8 @@ regress tasks that have already advanced past `drafted`.
   behaviour calls the LLM to generate tasks and appends them to `prd.md`.
   With a heading already there and no task under it (empty, or holding only
   a comment) the LLM is not called: nothing is written, the plan ends with 0
-  tasks and a note says to author tasks under the heading or remove it. With
+  tasks and, in text mode, a note on stderr says to author tasks under the
+  heading or remove it (`--json` prints no note). With
   `--no-llm` the command fails loudly instead so tasks can be authored
   manually.
 - `--prune-force` *(flag)* — force-delete orphan tasks (removed from

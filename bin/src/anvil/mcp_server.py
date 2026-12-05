@@ -3350,7 +3350,7 @@ def plan_tasks(
     Args:
         cwd: Project root. Defaults to Path.cwd().
         use_llm: When True (default), draft tasks via LLM if the PRD has
-            features but 0 tasks.
+            features but no ``## Tasks`` section.
         prune_force: When True, delete orphan tasks that advanced past
             ``ready`` (default False raises ToolError so claim/evidence
             history is not lost silently).

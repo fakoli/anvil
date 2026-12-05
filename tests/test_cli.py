@@ -4843,6 +4843,10 @@ class TestPlan:
 
         result = _invoke_cmd(tmp_path, ["plan"])
         assert result.exit_code == 0
+        # The empty-heading note is for a PRD with no tasks, not this one.
+        assert "Note:" not in result.output
+        # The empty-heading note is for a PRD with no tasks, not this one.
+        assert "Note:" not in result.output
 
         list_result = _invoke_cmd(tmp_path, ["list"])
         assert list_result.exit_code == 0
@@ -5265,12 +5269,16 @@ class TestPlanLlmBackstop:
 
         result = _invoke_cmd(tmp_path, ["plan"])
         assert result.exit_code == 0, result.output
-        assert "Planned 1 features, 0 tasks." in result.output
-        assert "heading with no tasks under it" in result.output
+        assert "Planned 1 features, 0 tasks." in result.stdout
+        assert "heading with no tasks under it" in result.stderr
+        assert ".anvil/prd.md" in result.stderr
 
+        # `--json` keeps its one-line envelope: the note is text mode only.
         as_json = _invoke_cmd(tmp_path, ["plan", "--json"])
         assert as_json.exit_code == 0, as_json.output
-        data = json.loads(as_json.output.strip().splitlines()[-1])["data"]
+        assert as_json.stderr == ""
+        assert len(as_json.stdout.strip().splitlines()) == 1
+        data = json.loads(as_json.stdout)["data"]
         assert (data["tasks"], data["llm_generated"], data["llm_tier"]) == (0, 0, None)
 
         # Dropping `--no-llm` would not draft anything here, so the refusal
@@ -5280,6 +5288,7 @@ class TestPlanLlmBackstop:
         assert "remove the heading and pass without --no-llm" in " ".join(
             opted_out.output.split()
         )
+        assert "Note:" not in opted_out.output
         assert prd_path.read_text(encoding="utf-8") == before
 
     def test_named_prd_no_llm_opt_out_uses_forward_slash_path(

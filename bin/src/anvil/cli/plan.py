@@ -478,18 +478,11 @@ def plan(
     # helps when there is no heading in the way.
     no_tasks_advice = (
         f"author tasks under the `## Tasks` heading in {prd_display}, or remove "
-        "the heading and pass without --no-llm to auto-generate via LLM."
+        "the heading and pass without --no-llm to let task generation run."
         if tasks_heading_without_tasks
         else "pass without --no-llm to auto-generate via LLM, or author tasks "
         f"manually in {prd_display}."
     )
-    if tasks_heading_without_tasks and not no_llm and not json_output:
-        typer.echo(
-            f"Note: {prd_display} has a `## Tasks` heading with no tasks under it, "
-            "so no tasks were drafted. Author tasks under the heading, or remove "
-            "it to have them drafted by the LLM.",
-            err=True,
-        )
     if (
         not no_llm
         and len(parsed.tasks) == 0
@@ -1076,6 +1069,15 @@ def plan(
                 f"Planned {len(parsed.features)} features, "
                 f"{len(parsed.tasks)} tasks."
             )
+            if tasks_heading_without_tasks:
+                # Not provider-specific: with `llm_provider: harness` task
+                # generation starts no model and says what to do instead.
+                typer.echo(
+                    f"Note: {prd_display} has a `## Tasks` heading with no tasks "
+                    "under it, so no tasks were drafted. Author tasks under the "
+                    "heading, or remove the heading to let task generation run.",
+                    err=True,
+                )
         if inference_result.conflict_groups:
             typer.echo(
                 f"Detected {len(inference_result.conflict_groups)} conflict group(s)."
