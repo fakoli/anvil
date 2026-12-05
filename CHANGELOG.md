@@ -119,15 +119,17 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 ### Fixed
 
 - `anvil bundle create` (and the MCP `create_bundle` tool) refused a member
-  task as taken when the claim or bundle holding it had a lease that had run
-  out but had not been reaped yet; it went through after any command that
-  reaps, such as `anvil next`. It now reaps first, as `bundle claim`,
-  `bundle renew` and `bundle release` do.
-- `anvil task-action <task> close` with a missing or wrong closure flag
-  printed the closure model's own error: several lines, the field name
-  without its flag, and a link to a documentation page. It now prints one
-  line, which names the flag when the error belongs to one, for example
-  `--reason is required`.
+  task as taken when the task claim holding it, or the claim of the `active`
+  bundle holding it, had a lease that had run out but had not been reaped
+  yet; it went through after any command that reaps, such as `anvil next`.
+  It now reaps first, as `bundle claim`, `bundle renew` and `bundle release`
+  do. A bundle in any other status keeps its members, as before.
+- `anvil task-action` with a missing or wrong value for one of an action's
+  flags (a `close` without `--reason`, or a `--reason` over the length
+  limit) gave the validation model's own text as the error message: several
+  lines, the field name without its flag, and a link to a documentation
+  page. The message is now one line, which names the flag when the error
+  belongs to one, for example `--reason is required`.
 - A checkout whose directory name ends in a space is read under its real
   path. Claim planning and the orphan-worktree scan cut white space off the
   paths git prints, so such a checkout was taken for the directory of the
