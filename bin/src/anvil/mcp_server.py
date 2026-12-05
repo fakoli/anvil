@@ -3367,8 +3367,9 @@ def plan_tasks(
             and have no claim, evidence or bundle membership on record
             (default False raises ToolError). A task with any such record,
             which every claimed, in-progress or in-review task has, is never
-            deleted either way; the call is refused until the task is back
-            in the PRD source.
+            deleted either way, and neither is a task that another task was
+            closed as a duplicate of; the call is refused until the task is
+            back in the PRD source.
         prd_id: PRD partition to plan (multi-PRD, T019). Mirrors the CLI
             ``plan --prd``: a non-default id reads its portable collection source,
             scopes orphan-prune to that partition, and stamps the partition into

@@ -304,8 +304,9 @@ def plan(
             "row is deleted and the event history is kept. A task with any "
             "claim, evidence or bundle membership on record (every claimed "
             "/ in_progress / needs_review task has one) is never deleted, "
-            "with or without this flag: put it back in the PRD source "
-            "instead. Use with care."
+            "with or without this flag, and neither is a task that another "
+            "task was closed as a duplicate of: put it back in the PRD "
+            "source instead. Use with care."
         ),
     ),
     propose_bundles: bool = typer.Option(  # noqa: B008

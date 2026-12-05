@@ -606,8 +606,9 @@ regress tasks that have already advanced past `drafted`.
   the task, `plan` is refused with or without the flag, and releasing the
   claim or completing the work does not change that. Every `claimed`,
   `in_progress` or `needs_review` task has a claim on record, so the flag
-  never applies to one. Put such a task back in the PRD source, then re-parse
-  and plan again.
+  never applies to one. An orphan that another task was closed as a duplicate
+  of is not deleted either, in any status. Put such a task back in the PRD
+  source, then re-parse and plan again.
 - `--bundles` *(flag)* — also report deterministic coordinator bundle
   proposals, review cost, checkpoints, and throughput-limit breaches.
 - `--acknowledge-bundle-limits` *(flag)* — audit explicit acceptance of an
@@ -625,8 +626,9 @@ regress tasks that have already advanced past `drafted`.
   config); the LLM task-generation backstop failed; `--no-llm` was passed and
   the PRD has features but no tasks; an orphan task past
   `ready` status was found without `--prune-force`; or an orphan task with a
-  claim, evidence or bundle membership on record was found, with or without
-  the flag. The default agent-sdk
+  claim, evidence or bundle membership on record, or one that another task
+  was closed as a duplicate of, was found, with or without the flag. The
+  default agent-sdk
   provider needs no key, so a missing `ANTHROPIC_API_KEY` is *not* an error.
 
 **Example:**

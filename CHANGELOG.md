@@ -96,13 +96,14 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   membership on record is never deleted, with or without the flag, and that
   putting it back in the PRD source is the way forward. They also say which
   tasks the flag does apply to: ones past `ready` with no such record, since
-  every claimed, in-progress or in-review task has a claim on record. The FAQ,
+  every claimed, in-progress or in-review task has a claim on record, and that
+  a task another task was closed as a duplicate of is not deleted either. The FAQ,
   the claiming how-to and the `claim` skill say that a forced release takes a
   task from an active claim, that a stale claim has already returned its task
   (an expired one is marked stale by the next `anvil claim` or `anvil next`),
   and that force-releasing a stale claim is refused when another claim holds
   the task. The README says `anvil install` leaves a settings file with
-  comments alone and names `anvil mcp-config <name>`, which prints the entry
+  comments alone and names `anvil mcp-config <client>`, which prints the entry
   to add by hand, and the OpenCode packaging README no longer says an
   `AGENTS.md` is written.
 
