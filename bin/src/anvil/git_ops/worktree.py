@@ -250,7 +250,13 @@ def _git_value(args: list[str], cwd: Path, *, code: str) -> str:
         raise ClaimPlanError(code, "Git observation timed out or is unavailable")
     if result.returncode != 0:
         raise ClaimPlanError(code, "Git observation failed")
-    return result.stdout.strip()
+    return _git_line(result.stdout)
+
+
+def _git_line(stdout: str) -> str:
+    """Git's one-line answer without its line ending. Nothing else is cut: a
+    directory name may end in a space, and the path must stay the real one."""
+    return stdout.rstrip("\r\n")
 
 
 def _path_key(path: Path | str) -> str:
@@ -264,7 +270,7 @@ def _git_common_dir(cwd: Path) -> Path | None:
     )
     if result is None or result.returncode != 0 or not result.stdout.strip():
         return None
-    return Path(result.stdout.strip()).resolve(strict=False)
+    return Path(_git_line(result.stdout)).resolve(strict=False)
 
 
 def _git_dir(cwd: Path) -> Path | None:
@@ -274,7 +280,7 @@ def _git_dir(cwd: Path) -> Path | None:
     )
     if result is None or result.returncode != 0 or not result.stdout.strip():
         return None
-    return Path(result.stdout.strip()).resolve(strict=False)
+    return Path(_git_line(result.stdout)).resolve(strict=False)
 
 
 def canonical_git_root(cwd: Path) -> Path | None:
@@ -293,6 +299,10 @@ def canonical_git_root(cwd: Path) -> Path | None:
         or not root_result.stdout.strip()
     ):
         return None
+    # ponytail: white space is still cut here, and only here. This root names
+    # the workspace the state lives in; reading a main checkout whose name ends
+    # in a space exactly would move its state. Such a checkout keeps resolving
+    # to its common directory, as it always has.
     caller_root = Path(root_result.stdout.strip()).resolve(strict=False)
     core_worktree = _run_git(
         ["config", "--file", str(common_dir / "config"), "--get", "core.worktree"],

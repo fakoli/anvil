@@ -291,7 +291,8 @@ def repository_top(cwd: Path) -> Path | None:
     result = _run_git(["rev-parse", "--show-toplevel"], cwd)
     if result is None or result.returncode != 0 or not result.stdout.strip():
         return None
-    return Path(result.stdout.strip()).resolve()
+    # Only the line ending is cut: a directory name may end in a space.
+    return Path(result.stdout.rstrip("\r\n")).resolve()
 
 
 def nearest_base(

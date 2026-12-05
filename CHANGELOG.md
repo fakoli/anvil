@@ -99,6 +99,15 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- A checkout whose directory name ends in a space is read under its real
+  path. Claim planning and the orphan-worktree scan cut white space off the
+  paths git prints, so such a checkout was taken for the directory of the
+  shorter name. With a worktree of that shorter name beside it,
+  `anvil claim --shared-tree` checked the neighbour for uncommitted files and
+  recorded the neighbour's path, and `anvil sync --fix` removed the neighbour
+  in place of a leftover worktree, uncommitted files included. Both now use
+  the path as git prints it. A main checkout whose own name ends in a space
+  still cannot take a claim; the refusal is unchanged in kind.
 - `anvil release <claim>` on the claim of a bundle member no longer ends in a
   traceback. It is refused with one line, exit 1 (`--json`: code
   `claim_error`), that names the command that does release it:
