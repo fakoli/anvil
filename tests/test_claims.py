@@ -29,6 +29,7 @@ from anvil.claims.manager import (
 from anvil.claims.progress_attestation import load_progress_attestation
 from anvil.claims.stale import detect_and_release_stale
 from anvil.clock import FrozenClock
+from anvil.state.backend import EventRejected
 from anvil.state.hashing import canonical_json_bytes
 from anvil.state.models import (
     ClaimStatus,
@@ -1116,6 +1117,55 @@ class TestRelease:
             task = b.get_task("T001")
             assert task is not None
             assert task.status == TaskStatus.ready
+        finally:
+            b.close()
+
+    def test_force_release_of_a_stale_claim_is_refused_once_another_actor_holds_the_task(
+        self, tmp_path: Path
+    ) -> None:
+        """A lease expires, the task is claimed again, then the first claim is
+        force-released as cleanup. That release used to return the task to
+        'ready' under the second claim, whose holder could then no longer
+        submit evidence, while nobody else could claim. It is refused, and
+        no event is recorded."""
+        clock = _make_clock()
+        b, old_claim = self._setup_with_active_claim(tmp_path, clock, actor="agent-alpha")
+        try:
+            clock._current = _T0 + timedelta(days=2)  # type: ignore[attr-defined]
+            assert old_claim in detect_and_release_stale(b, clock)
+            holder = _make_manager(b, actor="agent-beta", clock=clock)
+            new_claim = holder.claim("T001").claim.id
+            logged = Path(b._events_path).read_bytes()  # noqa: SLF001
+
+            with pytest.raises(EventRejected, match=f"claimed by 'agent-beta'.*{new_claim}"):
+                _make_manager(b, actor="agent-alpha", clock=clock).release(old_claim, force=True)
+
+            stale, held, task = b.get_claim(old_claim), b.get_claim(new_claim), b.get_task("T001")
+            assert stale is not None and stale.status == ClaimStatus.stale
+            assert held is not None and held.status == ClaimStatus.active
+            assert task is not None and task.status == TaskStatus.claimed
+            assert Path(b._events_path).read_bytes() == logged  # noqa: SLF001
+
+            # The holder's own release still returns the task, and with nobody
+            # holding it the stale claim can be force-released as before.
+            holder.release(new_claim)
+            task = b.get_task("T001")
+            assert task is not None and task.status == TaskStatus.ready
+            _make_manager(b, actor="agent-alpha", clock=clock).release(old_claim, force=True)
+            stale = b.get_claim(old_claim)
+            assert stale is not None and stale.status == ClaimStatus.force_released
+            task = b.get_task("T001")
+            assert task is not None and task.status == TaskStatus.ready
+
+            # Releasing it once more stays a no-op, not a refusal, when the
+            # task is held again: reconciliation relies on that.
+            holder.claim("T001")
+            assert b.append(_make_event(
+                "claim.released",
+                {"claim_id": old_claim, "released_by": "reconciliation", "force": True},
+                target_kind="claim", target_id=old_claim, now=clock.now(),
+                actor="reconciliation",
+            )) is None
         finally:
             b.close()
 

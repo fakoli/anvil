@@ -93,6 +93,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil release <claim> --force` no longer takes a task away from the claim
+  that holds it. After a lease expired and the task was claimed again,
+  force-releasing the first, stale claim returned the task to `ready` under
+  the new active claim: its holder could no longer submit evidence
+  (`task … has status 'ready'`), and nobody else could claim the task. The
+  release is now refused with one line that names the holder, exit 1
+  (`--json`: code `event_rejected`). No event is recorded; the refusal is
+  noted in the audit log (`audit.jsonl`). The stale claim no longer holds the
+  task, so there is nothing to release; with no other claim on the task it
+  can still be force-released as before. Any other release that the state
+  checks refuse now also ends in one `Error:` line and exit 1 instead of a
+  traceback. Event logs written before this change replay unchanged. A
+  project already in that state is put right by the holder releasing and
+  claiming the task again.
 - `anvil install <harness> --write` no longer replaces a config file it cannot
   read as plain JSON. Editor settings files, such as Zed's `settings.json`,
   often carry comments or trailing commas; install treated such a file as
