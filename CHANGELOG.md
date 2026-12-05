@@ -93,6 +93,18 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil release <coordinator-claim-id>` printed `Released bundle claim`, and
+  `"released": true` with `--json`, when the bundle's claim had already been
+  released or had gone stale. It now says there was nothing left to release
+  and reports `"released": false`. `anvil bundle release --json` carries the
+  same new `released` key, so a script can tell a release from a repeat.
+- With `durable_store: s3` and an `s3_profile` that does not exist,
+  `anvil backup` and `anvil restore` ended in a traceback. They now print one
+  `Error:` line that names the profile problem.
+- The `state-ops` skill described the claims `anvil sync` reports as "never
+  force-released"; they are claims still `active` after their lease expired.
+  The state layer's refusal to delete a task past `ready` no longer advises
+  releasing its claim, which does not make a task deletable.
 - `anvil release <claim>` on the claim of a bundle member no longer ends in a
   traceback. It is refused with one line, exit 1 (`--json`: code
   `claim_error`), that names the command that does release it:

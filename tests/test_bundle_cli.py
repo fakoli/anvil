@@ -6,6 +6,7 @@ import itertools
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from anvil.cli import app
@@ -260,6 +261,36 @@ def test_releasing_a_bundle_twice_does_not_say_released_again(tmp_path) -> None:
     assert second.exit_code == 0, second.output
     assert "Released" not in second.output
     assert f"Bundle claim '{claim_id}' is released; there was nothing left" in second.output
+    # `--json` says so too, and so does `anvil release <coordinator claim>`.
+    third = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator", "--json"])
+    assert third.exit_code == 0, third.output
+    assert json.loads(third.output)["data"]["released"] is False
+    by_claim = _invoke(tmp_path, ["release", claim_id, "--actor", "coordinator"])
+    assert by_claim.exit_code == 0, by_claim.output
+    assert "Released" not in by_claim.output
+    assert f"Bundle claim '{claim_id}' is released; there was nothing left" in by_claim.output
+    by_claim = _invoke(tmp_path, ["release", claim_id, "--actor", "coordinator", "--json"])
+    assert json.loads(by_claim.output)["data"]["released"] is False
+
+
+def test_a_bundle_release_that_happens_reports_released_true(tmp_path) -> None:
+    for command in (["bundle", "release", "B001"], None):
+        project = tmp_path / ("by-bundle" if command else "by-claim")
+        project.mkdir()
+        _seed_cli_project(project)
+        for args in (
+            ["bundle", "create", "B001", "release:T001", "--prd", "release",
+             "--coordinator", "coordinator", "--actor", "planner", "--json"],
+            ["bundle", "claim", "B001", "--actor", "coordinator", "--json"],
+        ):
+            done = _invoke(project, args)
+            assert done.exit_code == 0, done.output
+        claim_id = json.loads(done.output)["data"]["claim"]["id"]
+        released = _invoke(
+            project, [*(command or ["release", claim_id]), "--actor", "coordinator", "--json"]
+        )
+        assert released.exit_code == 0, released.output
+        assert json.loads(released.output)["data"]["released"] is True
 
 
 def test_bundle_release_after_a_forced_release_says_nothing_was_left(tmp_path) -> None:
@@ -274,6 +305,10 @@ def test_bundle_release_after_a_forced_release_says_nothing_was_left(tmp_path) -
     claim_id = json.loads(done.output)["data"]["claim"]["id"]
     forced = _invoke(tmp_path, ["release", claim_id, "--actor", "someone-else", "--force"])
     assert forced.exit_code == 0, forced.output
+    assert f"Released bundle claim '{claim_id}'." in forced.output
+    again = _invoke(tmp_path, ["release", claim_id, "--actor", "someone-else", "--force"])
+    assert again.exit_code == 0, again.output
+    assert f"Bundle claim '{claim_id}' is force_released; there was nothing left" in again.output
 
     late = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
     assert late.exit_code == 0, late.output
@@ -281,11 +316,13 @@ def test_bundle_release_after_a_forced_release_says_nothing_was_left(tmp_path) -
     assert f"Bundle claim '{claim_id}' is force_released; there was nothing left" in late.output
 
 
+@pytest.mark.parametrize("by_claim_id", [False, True])
 def test_bundle_release_of_a_claim_it_finds_expired_does_not_say_released(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, by_claim_id: bool
 ) -> None:
     """`bundle release` reaps expired claims before it looks. When that reap
-    is what ended the claim, the line must still be true."""
+    is what ended the claim, the line must still be true. The same holds for
+    `anvil release <coordinator claim id>`."""
     from datetime import UTC, datetime, timedelta
 
     from anvil.clock import FrozenClock
@@ -302,7 +339,8 @@ def test_bundle_release_of_a_claim_it_finds_expired_does_not_say_released(
 
     later = FrozenClock(datetime.now(UTC) + timedelta(days=2))
     monkeypatch.setattr("anvil.clock.SystemClock", lambda: later)
-    late = _invoke(tmp_path, ["bundle", "release", "B001", "--actor", "coordinator"])
+    command = ["release", claim_id] if by_claim_id else ["bundle", "release", "B001"]
+    late = _invoke(tmp_path, [*command, "--actor", "coordinator"])
     assert late.exit_code == 0, late.output
     assert "Released" not in late.output
     assert f"Bundle claim '{claim_id}' is stale; there was nothing left to release" in late.output

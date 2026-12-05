@@ -861,7 +861,7 @@ def release(
             from anvil.bundles.manager import BundleError, BundleManager
 
             try:
-                BundleManager(
+                released = BundleManager(
                     backend,
                     clock,
                     actor=resolved_actor,
@@ -877,10 +877,16 @@ def release(
                     "release",
                     {
                         "claim_id": claim_id,
-                        "released": True,
+                        "released": released,
                         "reason": reason,
                         "actor_identity": actor_identity_data(resolved_actor),
                     },
+                )
+                return
+            if not released:
+                typer.echo(
+                    f"Bundle claim '{claim_id}' is {bundle_claim.status.value}; "
+                    "there was nothing left to release."
                 )
                 return
             typer.echo(f"Released bundle claim '{claim_id}'.")

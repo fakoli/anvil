@@ -235,7 +235,7 @@ def _make_store(config: Config) -> DurableStore:
                 region=config.s3_region,
                 profile=config.s3_profile,
             )
-        except RuntimeError as exc:  # boto3 is not installed
+        except RuntimeError as exc:  # boto3 is not installed, or the client cannot be set up
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1) from None
     typer.echo(

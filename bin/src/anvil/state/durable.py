@@ -53,10 +53,15 @@ class S3DurableStore:
             ) from exc
         # ponytail: no multipart upload — sufficient for events.jsonl (<100MB
         # typical); upgrade to upload_fileobj + multipart_chunksize if files grow
-        session = boto3.Session(
-            region_name=region, profile_name=profile
-        )
-        self._s3 = session.client("s3")
+        import botocore.exceptions
+
+        try:
+            session = boto3.Session(
+                region_name=region, profile_name=profile
+            )
+            self._s3 = session.client("s3")
+        except botocore.exceptions.BotoCoreError as exc:  # e.g. no profile of that name
+            raise S3Error(f"S3 client setup failed: {exc}") from exc
         self._bucket = bucket
         self._prefix = (prefix.rstrip("/") + "/") if prefix else ""
 
