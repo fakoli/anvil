@@ -117,11 +117,14 @@ worktree directory is gone, or the working directory pointed to by the claim
 no longer contains the expected branch checkout.
 
 How to detect:
-- Query active claims: `anvil list --status claimed --json` (repeat with
-  `--status in_progress`; the filter takes one status)
-- For each claim, check whether the expected worktree path exists
-  (`git worktree list --porcelain` output)
-- If a claim has no matching worktree, it is stale
+- Query active claims: `anvil list --json` returns task rows, not claims, so
+  list the tasks without a status filter and read `data.active_claims` from
+  `anvil show <task-id> --json` for each; a claim carries its `id`,
+  `claimed_by`, `branch` and `worktree_path`
+- For each claim that records a `worktree_path`, check whether that path
+  exists (`git worktree list --porcelain` output)
+- If the recorded worktree is gone, the claim is stale (a claim with no
+  `worktree_path` works in the shared checkout and is not checked here)
 
 Suggested fix: release the claim or recreate the worktree.
 

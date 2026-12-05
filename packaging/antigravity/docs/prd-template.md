@@ -554,9 +554,10 @@ Parse positional arguments. Derive the output path by swapping `.json` for `.yam
 - `python -m tool --help`
 ```
 
-**Parser behavior if absent**: no `Task` entities are created. With no `## Tasks`,
-`anvil plan` asks the configured LLM to draft tasks and appends them to the PRD file
-(`--no-llm` makes it fail instead); `## Tasks` is the direct way to provide
+**Parser behavior if absent**: no `Task` entities are created. With no `## Tasks` and
+at least one feature, `anvil plan` asks the configured LLM to draft tasks and appends
+them to the PRD file (`--no-llm` makes it fail instead). With no features either,
+`anvil plan` plans zero tasks and exits 0. `## Tasks` is the direct way to provide
 hand-authored tasks.
 
 **Parser behavior on ID conflicts**: duplicate `TNNN` in the same file produces a

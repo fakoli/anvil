@@ -248,9 +248,10 @@ parser walks the bullet list in document order.
 
 The deterministic template parser is always available and free. LLM augmentation is
 opt-in and adds nothing structural — it only enriches text fields the deterministic
-engine already produced. One exception: when the PRD has no `## Tasks` section,
-`anvil plan` drafts tasks with the LLM by default and appends them to the PRD file;
-pass `--no-llm` to make it fail instead.
+engine already produced. One exception: when the PRD has at least one feature and no
+`## Tasks` section, `anvil plan` drafts tasks with the LLM by default and appends them
+to the PRD file; pass `--no-llm` to make it fail instead. A PRD with no features
+plans zero tasks and exits 0 either way.
 
 ### What `--use-llm` adds
 
@@ -308,7 +309,7 @@ sub-task proposals on a complex task. Most PRDs ship without ever invoking the L
 |---|---|---|
 | `Parsed 0 requirements` | `## Requirements` is empty or items are prose paragraphs, not bulleted | Write each requirement as a `- ` bullet. The parser only walks `_BULLET_RE` matches inside the section. |
 | `Missing required '## Summary' section.` | Section heading misspelled or omitted | Use exact heading text shown in [`../prd-template.md`](../prd-template.md). Headings are case-insensitive after lowercasing but the word must match. |
-| `Task 'T001' references unknown feature 'F001'` | `**Feature:** F001` written but no matching `### F001:` heading exists | Add the feature block under `## Features`, or remove the cross-reference. The parse fails (exit 1) until it is fixed. |
+| `Task 'T001' references unknown feature 'F001'` | `**Feature:** F001` written but no matching `### F001:` heading exists | Add the feature block under `## Features`, or point `**Feature:**` at a feature that exists (deleting the line trips the next row instead). The parse fails (exit 1) until it is fixed. |
 | `Task 'T001' has no **Feature:** field` | Task block lacks a `**Feature:**` line | Add the field. A task without `**Feature:**` fails the parse (exit 1). |
 | Scope creep in inferred features | `## Non-Goals` absent or vague | Add explicit out-of-scope items. The planner agent reads this section to bound feature inference. |
 | `--use-llm` fails with a provider-resolution error | An explicitly-pinned `llm_provider` (e.g. `bedrock`) is missing its extra/config, or the `claude` CLI is absent | Fix the pinned provider's config, or unpin it to fall back to the default `agent-sdk` provider (no API key needed). See [Failure mode](#failure-mode). |
