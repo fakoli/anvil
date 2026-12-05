@@ -56,6 +56,11 @@ anvil for "myproject" (id: myproject)
 Path: /Users/you/.anvil/workspaces/myproject/.anvil
 Initialized: 2026-06-22T06:19:23.815479Z
 
+PRD default (approved)
+  Tasks:         2 total (2 ready, 0 claimed, 0 in_progress, 0 needs_review, 0 blocked, 0 done)
+  Active claims: 0
+
+PROJECT TOTAL
 PRD:           approved
 Tasks:         2 total (2 ready, 0 claimed, 0 in_progress, 0 needs_review, 0 blocked, 0 done)
 Active claims: 0
@@ -71,8 +76,8 @@ points at the *project* directory anvil derives the workspace from. **There is n
 path directly — that option does not exist (passing one prints `No such option
 '--workspace'`). Select state by project via `--cwd`, and read the resolved
 location off the `Path:` line.
-`PRD:` is one of `none`, `draft`, `reviewed`, or `approved`. The `Tasks:` line gives
-the total plus the ready / in_progress / blocked counts.
+`PRD:` is one of `none`, `draft`, `reviewed`, or `approved`. Each `Tasks:` line gives
+the total plus the ready / claimed / in_progress / needs_review / blocked / done counts.
 
 Run this first. The output orients every subsequent decision — it answers whether work is even possible before touching any other command.
 

@@ -462,7 +462,9 @@ description and a `**Requirements:**` field.
 ### F001: <Feature Title>
 ```
 
-IDs must be zero-padded to three digits: `F001`, `F002`, etc. Each feature produces a
+Write IDs as `F` plus at least three digits: `F001`, `F002`, etc. (a shorter id such
+as `### F1:` is read as part of the title and the feature gets the next automatic id).
+Each feature produces a
 `Feature` entity. The `**Requirements:**` field is a comma-separated list of requirement
 IDs with no extra formatting.
 

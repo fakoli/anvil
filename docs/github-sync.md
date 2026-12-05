@@ -200,7 +200,8 @@ CLI flag, config key, or MCP tool changes it afterwards (the
 `sync_github_conflict_strategy` config key is parsed but not read by the
 sync engine). Today every mapping therefore resolves through `prompt`;
 `--fix` forces `remote_wins` for one run. `local_wins` and `manual_merge`
-exist in the enum but cannot be selected.
+exist in the enum but cannot be set on a mapping (a `prompt` conflict still
+resolves to local under `--yes`, on a non-tty, or when you answer `local`).
 
 | Strategy        | Behaviour                                                                 | `resolution` string             |
 |-----------------|---------------------------------------------------------------------------|---------------------------------|

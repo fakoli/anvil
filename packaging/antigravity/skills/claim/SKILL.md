@@ -272,7 +272,7 @@ For **decision-presentation discipline** — how to surface multi-option choices
 - **Claiming while PRD is still `draft`.** `anvil claim` refuses with `Error: owning PRD is not bound to an exact approved canonical revision` (JSON code `prd_source_unapproved`) before touching anything else; only `approved` passes. Run `anvil prd review`, then `--approve`, first.
 - **Ignoring the `agent_suitability` score.** Claiming a task scored `1` or `2` with an unsuitable model can consume an entire lease and produce output that needs complete rework. Check `anvil show TASK_ID` before committing.
 - **Ignoring the echoed expiry on long sessions.** Bundled PostToolUse heartbeats attempt progress-gated renewal, but they do not extend a claim without qualifying progress. Inspect status and run `anvil renew CLAIM_ID` before expiry when work is genuinely continuing.
-- **Calling `renew` after the lease has already expired.** `renew` raises `ClaimError` on an expired lease — the lease cannot be extended retroactively. Re-claim the task after it returns to `ready`.
+- **Calling `renew` after the lease has already expired.** `renew` refuses an expired lease (`Error: Claim '<id>' has status 'stale'; only active claims can be renewed.`) — the lease cannot be extended retroactively. Re-claim the task after it returns to `ready`.
 
 ---
 

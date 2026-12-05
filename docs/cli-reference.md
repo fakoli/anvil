@@ -122,7 +122,7 @@
     `--use-llm` with an explicitly-pinned provider that can't be built, parse
     errors, mutually exclusive flag conflicts, missing required `--reason`,
     etc.).
-  - `2` — meaning is command-specific: for `sync` / `sync github` /
+  - `2` — meaning is command-specific: for `sync github` /
     `sync provider` it means one or more tasks parked awaiting
     `manual_merge` resolution (not reachable today: no mapping can be set to
     `manual_merge`); a handful of other commands (`mcp-config`,
@@ -1662,8 +1662,9 @@ anvil sync --fix --yes    # scan + auto-apply
 `anvil sync provider github_issues`. Default (neither `--push` nor
 `--pull`) runs both directions. Every mapping resolves conflicts through
 `prompt` today: the strategy is set to `prompt` on first push and nothing
-changes it afterwards, so `local_wins` and `manual_merge` cannot be
-selected. `--fix` forces the `remote_wins` decision on every conflict for
+changes it afterwards, so the `local_wins` and `manual_merge` strategies
+cannot be set on a mapping (a `prompt` conflict still resolves to local
+under `--yes`, on a non-tty, or when you answer `local`). `--fix` forces the `remote_wins` decision on every conflict for
 this run; it records the decision only and does not apply the remote
 content to the local task (see
 [Conflict resolution strategies](github-sync.md#conflict-resolution-strategies)).

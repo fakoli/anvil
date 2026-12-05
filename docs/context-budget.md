@@ -45,7 +45,7 @@ metrics were ~688, ~5097, and ~33200):
 |--------|----------------|--------------|----------|
 | Always-loaded frontmatter, all skills | ~633 | 1000 | ~58% |
 | Largest single `SKILL.md` body (`plan`) | ~5954 | 6000 | ~0.8% |
-| All `SKILL.md` bodies combined | ~35377 | 40000 | ~13% |
+| All `SKILL.md` bodies combined | ~35439 | 40000 | ~13% |
 
 Per-skill body baseline (full file, `ceil(chars / 4)`):
 
@@ -53,12 +53,12 @@ Per-skill body baseline (full file, `ceil(chars / 4)`):
 |-------|--------|
 | `plan` | ~5954 |
 | `prd` | ~5811 |
-| `claim` | ~4517 |
+| `claim` | ~4533 |
 | `finish` | ~4430 |
 | `execute` | ~4094 |
 | `resolve-decisions` | ~3688 |
 | `start-prd` | ~3642 |
-| `state-ops` | ~3241 |
+| `state-ops` | ~3287 |
 
 The gate reports per-skill token counts on failure, so a single CI run names
 every offending skill.
