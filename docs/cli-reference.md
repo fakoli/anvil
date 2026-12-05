@@ -2119,6 +2119,29 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   probed, ordered by the lowest task id on each (`truncated` is `true` when
   more were left out), within a 60-second budget; branches not reached in
   time are listed as skipped.
+  Each sibling that got a textual verdict also gets a second, weaker one:
+  a shared surface. The files each branch changed since the base
+  (`git diff <base>...<branch>`) are mapped to a surface: a `migrations`,
+  `migrate` or `generated` directory, or a package manifest, lockfile,
+  `*.generated.*` file or env template, each scoped to its directory. A
+  sibling that changed the same surface is listed even when the two
+  branches merge cleanly, because the result can still be broken (two
+  migrations with the same number, a lockfile out of step with its
+  manifest). JSON: `siblings.shared_surfaces` has one entry per such
+  sibling, with `branch`, `tasks` and `surfaces`, a list of
+  `{surface, files, sibling_files}` sorted by `surface` (`surface` is a
+  case-folded key, not a path to open; `files` are the checked branch's
+  paths, `sibling_files` the sibling's).
+  `siblings.surface_skipped` lists `{branch, reason}` for a branch whose
+  changed files could not be read; when that is the checked branch (for
+  example, no base to compare against) it is listed once and no sibling
+  gets this verdict. Both keys are always present. A path already listed
+  under `conflicts` for a sibling is not repeated as a shared surface for
+  it. Text mode prints one `SURFACE` line per sibling. This is a
+  heuristic: a shared surface is a prompt to look by hand, not proof that
+  anything is broken, and a branch stacked on a sibling shares every
+  surface the sibling touched. The surface list is fixed, not
+  configurable. Like the conflict list, it never changes the exit code.
 - `anvil progress <task> <phase>` — Record a structured progress phase
   (`build`, `tests`, …) as a `progress.noted` audit event; task status
   never changes and no claim is required (`--detail`, `--actor`, `--json`).

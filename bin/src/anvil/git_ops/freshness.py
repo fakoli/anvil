@@ -32,6 +32,7 @@ from anvil.git_ops.branch import (
 __all__ = [
     "BaseRef",
     "FreshnessReport",
+    "changed_files",
     "check_freshness",
     "missing_ref_reason",
     "probe_conflicts",
@@ -252,6 +253,41 @@ def probe_conflicts(
     if missing:
         return None, f"skipped: {missing}", []
     return _conflict_probe(other, branch, cwd, require_paths=True)
+
+
+def changed_files(
+    base_ref: str, branch: str, *, cwd: Path
+) -> tuple[list[str] | None, str | None]:
+    """Paths *branch* changed since its merge base with *base_ref*.
+
+    ``git diff <base_ref>...<branch>``: what the branch did, not what the base
+    did after the branch forked. Returns ``(sorted paths, None)``, or
+    ``(None, reason)`` when git cannot say. Paths are raw and relative to the
+    repository root, as the conflict probe names them. A rename is the old
+    path and the new one. Compares commits in the object db only: no index or
+    working-tree read or write. Never raises.
+    """
+    result = _run_git(
+        [
+            "diff", "--name-only", "-z", "--no-renames", "--no-relative",
+            # A ref is data: one that starts with "-" must not be read as an
+            # option (`--output=<file>` would write a file).
+            "--end-of-options", f"{base_ref}...{branch}", "--",
+        ],
+        cwd,
+    )
+    if result is None:
+        return None, "git timed out or is missing"
+    if result.returncode != 0:
+        for ref in (base_ref, branch):
+            missing = missing_ref_reason(ref, cwd)
+            if missing:
+                return None, missing
+        stderr = result.stderr.strip()
+        detail = stderr.splitlines()[0] if stderr else f"exit {result.returncode}"
+        return None, f"git diff failed: {detail}"
+    # -z: every path is NUL-terminated and printed as it is named.
+    return sorted({path for path in result.stdout.split("\0") if path}), None
 
 
 def check_freshness(

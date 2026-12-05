@@ -23,6 +23,17 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   exit code, `anvil apply` does not read it, and nothing that goes wrong
   inside it can fail the check. A probe that cannot run is listed as skipped
   with a reason. At most 20 branches are probed, within a 60-second budget.
+- `anvil merge-check <task>` also reports the sibling claim branches that
+  changed the same shared surface as the task's branch: a `migrations`,
+  `migrate` or `generated` directory, or a package manifest, lockfile,
+  `*.generated.*` file or env template. Such changes can merge cleanly and
+  still clash (two migrations with the same number, a lockfile out of step
+  with its manifest). Text mode prints a `SURFACE` line per sibling;
+  `--json` adds `siblings.shared_surfaces` and `siblings.surface_skipped`,
+  both always present. This is a heuristic with a fixed surface list: a
+  prompt to check by hand, not proof of breakage. It never changes the exit
+  code, and a file already reported as a textual conflict is not listed
+  again.
 
 ### Changed
 

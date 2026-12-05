@@ -28,6 +28,7 @@ from anvil.git_ops.branch import (
 )
 from anvil.git_ops.freshness import (
     BaseRef,
+    changed_files,
     check_freshness,
     probe_conflicts,
     resolve_base,
@@ -2501,3 +2502,128 @@ class TestProbeConflicts:
         assert _git(git_repo, "status", "--porcelain") == ""
         assert _git(git_repo, "for-each-ref") == refs_before
         assert _git(git_repo, "symbolic-ref", "HEAD") == head_before
+
+
+@pytest.mark.slow
+class TestChangedFiles:
+    def test_lists_what_the_branch_changed_since_it_forked(
+        self, git_repo: Path
+    ) -> None:
+        """Added, modified, deleted and renamed files. What the base did after
+        the fork point is not the branch's change."""
+        default = _default_branch(git_repo)
+        _commit_file(git_repo, "gone.txt", "base\n", "base file")
+        _commit_file(git_repo, "old.txt", "base\n" * 20, "base file")
+        _git(git_repo, "checkout", "-b", "one")
+        _commit_file(git_repo, "added.txt", "one\n", "one adds")
+        _commit_file(git_repo, "README.md", "one\n", "one modifies")
+        _git(git_repo, "rm", "gone.txt")
+        _git(git_repo, "mv", "old.txt", "new.txt")
+        _git(git_repo, "commit", "-m", "one deletes and renames")
+        _git(git_repo, "checkout", default)
+        _commit_file(git_repo, "base-only.txt", "base\n", "base moves on")
+
+        assert changed_files(default, "one", cwd=git_repo) == (
+            ["README.md", "added.txt", "gone.txt", "new.txt", "old.txt"], None,
+        )
+        assert changed_files("one", default, cwd=git_repo) == (
+            ["base-only.txt"], None,
+        )
+        assert changed_files(default, default, cwd=git_repo) == ([], None)
+
+    def test_paths_are_raw_not_git_quoted(self, git_repo: Path) -> None:
+        default = _default_branch(git_repo)
+        _git(git_repo, "checkout", "-b", "one")
+        for name in ("café.txt", "a b.txt"):
+            _commit_file(git_repo, name, "one\n", "odd name")
+        for quote_path in ("true", "false"):
+            _git(git_repo, "config", "core.quotePath", quote_path)
+            assert changed_files(default, "one", cwd=git_repo) == (
+                ["a b.txt", "café.txt"], None,
+            )
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a newline in a file name")
+    def test_path_with_a_newline_or_a_quote_is_one_path(self, git_repo: Path) -> None:
+        default = _default_branch(git_repo)
+        _git(git_repo, "checkout", "-b", "one")
+        for name in ("new\nline.txt", 'say "hi".txt'):
+            _commit_file(git_repo, name, "one\n", "odd name")
+        assert changed_files(default, "one", cwd=git_repo) == (
+            ["new\nline.txt", 'say "hi".txt'], None,
+        )
+
+    def test_paths_are_relative_to_the_repository_root(self, git_repo: Path) -> None:
+        """Wherever the caller stands and whatever ``diff.relative`` says, so
+        they compare with the paths the conflict probe names."""
+        default = _default_branch(git_repo)
+        _git(git_repo, "checkout", "-b", "one")
+        (git_repo / "sub").mkdir()
+        _commit_file(git_repo, "sub/x.txt", "one\n", "one adds")
+        _git(git_repo, "config", "diff.relative", "true")
+
+        assert changed_files(default, "one", cwd=git_repo / "sub") == (
+            ["sub/x.txt"], None,
+        )
+
+    def test_missing_ref_is_a_reason_not_an_empty_list(self, git_repo: Path) -> None:
+        default = _default_branch(git_repo)
+        _git(git_repo, "branch", "one")
+        reason = "branch 'gone' not found"
+
+        assert changed_files(default, "gone", cwd=git_repo) == (None, reason)
+        assert changed_files("gone", "one", cwd=git_repo) == (None, reason)
+
+    def test_refs_that_cannot_be_compared_are_a_reason(self, git_repo: Path) -> None:
+        """Both refs resolve, and git still cannot diff them."""
+        _git(git_repo, "branch", "one")
+        _git(git_repo, "tag", "treetag", "one^{tree}")
+
+        files, reason = changed_files("treetag", "one", cwd=git_repo)
+
+        assert files is None
+        assert reason is not None and reason.startswith("git diff failed: ")
+
+    def test_ref_that_looks_like_an_option_is_not_read_as_one(
+        self, git_repo: Path
+    ) -> None:
+        """``git diff --output=<file>`` writes a file. A ref is never an option."""
+        _git(git_repo, "branch", "one")
+
+        files, reason = changed_files(
+            f"--output={git_repo / 'written'}", "one", cwd=git_repo
+        )
+
+        assert files is None and reason
+        assert list(git_repo.glob("written*")) == []
+
+    def test_never_raises_outside_a_repository_or_without_git(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for cwd in (tmp_path, tmp_path / "missing"):
+            files, reason = changed_files("main", "one", cwd=cwd)
+            assert files is None and reason
+
+        monkeypatch.setenv("PATH", str(tmp_path / "missing"))
+        assert changed_files("main", "one", cwd=tmp_path) == (
+            None, "git timed out or is missing",
+        )
+
+    def test_reads_commits_only_and_writes_nothing(self, git_repo: Path) -> None:
+        """An uncommitted edit is neither reported nor disturbed, and the
+        index, the refs and HEAD are as they were."""
+        default = _default_branch(git_repo)
+        _two_branches(git_repo, {"b.txt": ("one\n", "two\n")})
+        (git_repo / "README.md").write_text("uncommitted\n", encoding="utf-8")
+        (git_repo / "untracked.txt").write_text("untracked\n", encoding="utf-8")
+        index = (git_repo / ".git" / "index").read_bytes()
+        refs_before = _git(git_repo, "for-each-ref")
+        head_before = _git(git_repo, "symbolic-ref", "HEAD")
+
+        assert changed_files(default, "one", cwd=git_repo) == (["b.txt"], None)
+
+        assert (git_repo / ".git" / "index").read_bytes() == index
+        assert _git(git_repo, "for-each-ref") == refs_before
+        assert _git(git_repo, "symbolic-ref", "HEAD") == head_before
+        assert _git(git_repo, "status", "--porcelain") == (
+            "M README.md\n?? untracked.txt"
+        )
