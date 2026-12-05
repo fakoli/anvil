@@ -84,6 +84,11 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   restoring a backup, event-format migration and `repair local-event`, which
   could refuse the same way. A hard-linked or symlinked sidecar is still
   refused.
+- `anvil init --force` and state replay (`anvil replay`, restoring a backup)
+  no longer stop with `FileNotFoundError` when a SQLite `-wal` or `-shm` file
+  disappears between being looked up and being deleted, which happens when
+  another process closes its connection at that moment. The files are now
+  removed without looking first.
 - Deleting an enrolled standalone clone no longer blocks unrelated claims. The
   root registry now loads a historical record whose checkout and Git common
   directory are both gone; existing checkouts and unfinished reservations keep
