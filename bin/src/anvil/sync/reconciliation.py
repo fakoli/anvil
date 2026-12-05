@@ -306,6 +306,7 @@ class FixAction(BaseModel):
         For state-backend mutations (``stale_claim``) this is a
         ``anvil ...`` invocation string for audit clarity even
         though the engine reaches into the backend directly.
+        ``"not attempted"`` when the engine left the fix to a human.
     result:
         ``"applied"`` (run, succeeded), ``"skipped"`` (dry-run or no-op),
         or ``"failed"`` (exception bubbled).
@@ -320,6 +321,10 @@ class FixAction(BaseModel):
     command: str
     result: str
     error: str | None = None
+
+
+class _NotAttempted(Exception):
+    """A fix the engine leaves to a human: it ran nothing."""
 
 
 # ---------------------------------------------------------------------------
@@ -458,7 +463,10 @@ class ReconciliationEngine:
                 actions.append(FixAction(
                     kind=d.kind,
                     target_id=d.target_id,
-                    command=command,
+                    # The suggestion was not run, so it must not read as failed.
+                    command=(
+                        "not attempted" if isinstance(exc, _NotAttempted) else command
+                    ),
                     result="failed",
                     error=str(exc),
                 ))
@@ -647,7 +655,8 @@ class ReconciliationEngine:
                     f"(now={now.isoformat()})."
                 ),
                 suggested_fix=(
-                    f'anvil release {claim.task_id} --force '
+                    # A bundle member is released through its coordinator claim.
+                    f'anvil release {claim.bundle_claim_id or claim.id} --force '
                     f'--reason "stale lease"'
                 ),
                 payload={
@@ -841,15 +850,15 @@ class ReconciliationEngine:
                 )
             elif externally_deleted:
                 reason = "external_deleted"
-                # The remote is gone; the operator must decide whether
-                # to delete the local task or unlink the mapping. The
-                # suggested fix points at the latter because deleting
-                # the task is a heavier mutation that we don't want to
-                # auto-suggest.
+                # The remote is gone. No command removes a mapping, and a
+                # push targets the recorded external id instead of creating a
+                # new item, so the only action to suggest is the pull that
+                # clears the flag once the item exists on the remote again.
                 fix = (
                     f"anvil sync provider {mapping.external_system} "
-                    f"--task {mapping.task_id} "
-                    "# remote deleted: unlink mapping or recreate remote"
+                    f"--pull --task {mapping.task_id} "
+                    "# remote deleted: this pull clears the flag once the item "
+                    "is restored on the remote; no command removes a mapping"
                 )
                 description = (
                     f"SyncMapping for task '{mapping.task_id}' "
@@ -967,6 +976,14 @@ class ReconciliationEngine:
         from anvil.state.models import EventDraft
 
         claim_id = d.payload.get("claim_id") or d.target_id
+        claim = self._backend.get_claim(claim_id)
+        if claim is not None and claim.bundle_claim_id:
+            # A member is released only with its whole bundle: a human's call.
+            raise _NotAttempted(
+                f"claim '{claim_id}' is a bundle member and the automatic fix "
+                "does not release a whole bundle; to release it, run: "
+                f"{d.suggested_fix}"
+            )
         draft = EventDraft(
             timestamp=self._clock.now(),
             actor="reconciliation",

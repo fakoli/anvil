@@ -3800,6 +3800,39 @@ class TestPrdReview:
         combined = result.output + (result.stderr if hasattr(result, "stderr") and result.stderr else "")
         assert "prd" in combined.lower() or "parse" in combined.lower()
 
+    @pytest.mark.parametrize("flags", [[], ["--approve"]])
+    def test_prd_review_on_approved_prd_says_it_is_already_approved(
+        self, tmp_path: Path, flags: list[str]
+    ) -> None:
+        """Neither review command may send the user to the other once approved."""
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _MINIMAL_PRD_CONTENT)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        _invoke_cmd(tmp_path, ["prd", "review"])
+        assert _invoke_cmd(tmp_path, ["prd", "review", "--approve"]).exit_code == 0
+
+        result = _invoke_cmd(tmp_path, ["prd", "review", *flags])
+
+        assert result.exit_code == 1
+        assert "already approved" in result.output
+        assert "Pass --approve" not in result.output
+        assert "Run `anvil prd review` first" not in result.output
+        assert "`anvil prd parse`" in result.output
+
+    def test_prd_review_on_approved_named_prd_names_that_prd(
+        self, tmp_path: Path
+    ) -> None:
+        """The printed re-parse must target the named PRD, not the default one."""
+        _do_init(tmp_path)
+        _write_named_prd(tmp_path, "rel2", _NAMED_PRD_CONTENT)
+        for cmd in (["prd", "parse"], ["prd", "review"], ["prd", "review", "--approve"]):
+            assert _invoke_cmd(tmp_path, [*cmd, "--prd", "rel2"]).exit_code == 0, cmd
+
+        result = _invoke_cmd(tmp_path, ["prd", "review", "--prd", "rel2"])
+
+        assert result.exit_code == 1
+        assert "`anvil prd parse --prd rel2`" in result.output
+
     def test_custom_source_must_be_copied_to_managed_source_before_review(
         self, tmp_path: Path
     ) -> None:
@@ -9343,8 +9376,101 @@ class TestPlanOrphanPrune:
         assert "--prune-force" in combined, (
             f"error should mention the escape hatch; got: {combined}"
         )
+        # No claim, evidence or bundle row here, so force is a true offer.
+        assert "re-run with --prune-force to delete them" in combined
+        assert "cannot be deleted" not in combined
         # Orphan was NOT deleted — state.db preserves T002 with claim status.
         assert "T002" in self._list_task_ids(tmp_path)
+
+    def _ready_two_tasks(self, tmp_path: Path) -> None:
+        """Approved PRD with T001 + T002 at `ready`, so they can be claimed."""
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _TWO_TASK_PRD)
+        for cmd in (
+            ["prd", "parse"],
+            ["prd", "review"],
+            ["prd", "review", "--approve"],
+            ["plan"],
+            ["review", "tasks"],
+        ):
+            assert _invoke_cmd(tmp_path, cmd).exit_code == 0, cmd
+
+    def test_claimed_orphan_refusal_gives_advice_that_works(
+        self, tmp_path: Path
+    ) -> None:
+        """A task with claim history is never pruned, so the refusal must not
+        offer --prune-force or a release as the way out; putting it back is."""
+        self._ready_two_tasks(tmp_path)
+        claimed = _invoke_cmd(tmp_path, ["claim", "T002", "--json"])
+        assert claimed.exit_code == 0, claimed.output
+        claim_id = json.loads(claimed.stdout)["data"]["claim"]["id"]
+
+        _write_prd(tmp_path, _TWO_TASK_PRD_WITHOUT_T002)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        refused = _invoke_cmd(tmp_path, ["plan"])
+
+        assert refused.exit_code == 1, refused.output
+        assert f"T002 (claimed): Delete me [claim {claim_id}]" in refused.stderr
+        cannot = "T002 cannot be deleted, not even with --prune-force"
+        assert cannot in refused.stderr
+        assert "Put each one back in the PRD source" in refused.stderr
+        assert "delete the row anyway" not in refused.stderr
+        assert "`anvil release <claim-id>`" in refused.stderr
+        refused_json = json.loads(_invoke_cmd(tmp_path, ["plan", "--json"]).stdout)
+        assert refused_json["error"]["code"] == "unsafe_orphans"
+        assert cannot in refused_json["error"]["message"]
+
+        # Releasing stops the work; the next refusal says why and what to do.
+        assert _invoke_cmd(tmp_path, ["release", claim_id]).exit_code == 0
+        for args in (["plan"], ["plan", "--prune-force"]):
+            still = _invoke_cmd(tmp_path, args)
+            assert still.exit_code == 1, still.output
+            assert "cannot delete task 'T002'" in still.stderr
+            assert "Put the task back in the PRD source" in still.stderr
+        still_json = json.loads(_invoke_cmd(tmp_path, ["plan", "--json"]).stdout)
+        assert still_json["error"]["code"] == "event_rejected"
+        assert "cannot delete task 'T002'" in still_json["error"]["message"]
+
+        # The advice as printed: T002 goes back, then parse and plan succeed.
+        _write_prd(
+            tmp_path,
+            _TWO_TASK_PRD_WITHOUT_T002
+            + "\n### T002:"
+            + _TWO_TASK_PRD.split("### T002:")[1],
+        )
+        assert _invoke_cmd(tmp_path, ["prd", "parse"]).exit_code == 0
+        planned = _invoke_cmd(tmp_path, ["plan"])
+        assert planned.exit_code == 0, planned.output
+        assert self._list_task_ids(tmp_path) == {"T001", "T002"}
+
+    def test_bundle_member_orphan_names_the_coordinator_claim(
+        self, tmp_path: Path
+    ) -> None:
+        """`anvil release` refuses a member claim id; the note gives the bundle's."""
+        import sqlite3
+
+        self._ready_two_tasks(tmp_path)
+        for cmd in (
+            ["bundle", "create", "B001", "T002", "--prd", "default",
+             "--coordinator", "lead", "--actor", "planner", "--json"],
+            ["bundle", "claim", "B001", "--actor", "lead", "--json"],
+        ):
+            done = _invoke_cmd(tmp_path, cmd)
+            assert done.exit_code == 0, done.output
+        with sqlite3.connect(tmp_path / ".anvil" / "state.db") as conn:
+            member_id, bundle_claim_id = conn.execute(
+                "SELECT id, bundle_claim_id FROM claims WHERE task_id = 'T002'"
+            ).fetchone()
+        assert bundle_claim_id and bundle_claim_id != member_id
+
+        _write_prd(tmp_path, _TWO_TASK_PRD_WITHOUT_T002)
+        _invoke_cmd(tmp_path, ["prd", "parse"])
+        refused = _invoke_cmd(tmp_path, ["plan"])
+
+        assert refused.exit_code == 1, refused.output
+        assert f"T002 (claimed): Delete me [claim {bundle_claim_id}]" in refused.stderr
+        assert member_id not in refused.stderr
+        assert "T002 cannot be deleted, not even with --prune-force" in refused.stderr
 
     def test_prune_force_overrides_unsafe_status(self, tmp_path: Path) -> None:
         """--prune-force deletes orphans regardless of status. The events
@@ -11138,6 +11264,50 @@ class TestDoctorUnhealthy:
             f for f in env["data"]["findings"] if f["check"] == "state_db"
         )
         assert state_db["severity"] in ("ok", "info")
+
+    def test_doctor_release_hints_name_the_claim_and_run_as_printed(
+        self, tmp_path: Path
+    ) -> None:
+        """`anvil release` takes a claim id, not a task id."""
+        from anvil.cli.doctor import _check_claims_direct
+
+        _do_init(tmp_path)
+        _doctor_seed_ready_task(tmp_path)
+        _doctor_seed_stale_claim(tmp_path)
+
+        env = _doctor_json(_invoke_cmd(tmp_path, ["doctor", "--json"]))
+        messages = {f["check"]: f["message"] for f in env["data"]["findings"]}
+        command = "anvil release C001 --force"
+        assert f"`{command}`" in messages["claims"]
+        assert f"`{command}`" in messages["max_claim_age"]
+        assert f"`{command}`" in _check_claims_direct(tmp_path / ".anvil").message
+
+        released = _invoke_cmd(tmp_path, command.split()[1:])
+        assert released.exit_code == 0, released.output
+
+    def test_doctor_direct_claims_read_survives_a_schema_without_bundles(
+        self, tmp_path: Path
+    ) -> None:
+        """The direct read exists for old schemas, which have no bundle column."""
+        import sqlite3
+
+        from anvil.cli.doctor import _check_claims_direct
+
+        with sqlite3.connect(tmp_path / "state.db") as conn:
+            conn.execute(
+                "CREATE TABLE claims (id TEXT, task_id TEXT, status TEXT, "
+                "lease_expires_at TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO claims VALUES "
+                "('C001', 'T001', 'active', '2020-01-01T00:00:00+00:00')"
+            )
+
+        finding = _check_claims_direct(tmp_path)
+
+        assert finding.severity == "error"
+        assert "`anvil release C001 --force`" in finding.message
+        assert finding.detail["stale_claim_ids"] == ["C001"]
 
 
 class TestDoctorNotInitialized:

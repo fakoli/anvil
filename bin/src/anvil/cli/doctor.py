@@ -67,6 +67,8 @@ from anvil.cli._helpers import (
 from anvil.cli._json import JSON_OPTION, emit_success, fail
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from anvil.state.sqlite import SqliteBackend
 
 __all__ = ["doctor"]
@@ -755,6 +757,13 @@ def _try_load_config(config_path: Path) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _release_commands(claim_ids: Iterable[str]) -> str:
+    """One runnable ``anvil release`` per claim id: the command takes a single id."""
+    return ", ".join(
+        f"`anvil release {claim_id} --force`" for claim_id in dict.fromkeys(claim_ids)
+    )
+
+
 def _check_claims(backend: SqliteBackend) -> _Finding:
     """Count active claims and how many have an expired (stale) lease.
 
@@ -779,7 +788,8 @@ def _check_claims(backend: SqliteBackend) -> _Finding:
             _ERROR,
             f"{len(stale)} stale claim(s) with expired leases "
             f"(of {len(active)} active). Release them with "
-            "`anvil release <task> --force`.",
+            # A bundle member is released through its coordinator claim.
+            f"{_release_commands(c.bundle_claim_id or c.id for c in stale)}.",
             detail,
         )
     return _Finding(
@@ -815,6 +825,9 @@ def _check_max_claim_age(
     max_age = lease * multiplier
 
     active = backend.list_active_claims()
+    over_age_claims = [
+        c for c in active if (now - c.created_at).total_seconds() / 60.0 >= max_age
+    ]
     over_age = [
         {
             "claim_id": c.id,
@@ -822,8 +835,7 @@ def _check_max_claim_age(
             "age_minutes": round((now - c.created_at).total_seconds() / 60.0, 1),
             "max_allowed_minutes": max_age,
         }
-        for c in active
-        if (now - c.created_at).total_seconds() / 60.0 >= max_age
+        for c in over_age_claims
     ]
     detail = {
         "max_claim_age_minutes": max_age,
@@ -835,8 +847,9 @@ def _check_max_claim_age(
             "max_claim_age",
             _WARNING,
             f"{len(over_age)} active claim(s) past max-claim-age ({max_age:g} min); "
-            "renewal is refused for these. Release with `anvil release <task> "
-            "--force` to free the task (and its conflict group) now.",
+            "renewal is refused for these. Release with "
+            f"{_release_commands(c.bundle_claim_id or c.id for c in over_age_claims)} "
+            "to free the task (and its conflict group) now.",
             detail,
         )
     return _Finding(
@@ -867,11 +880,19 @@ def _check_claims_direct(state_dir: Path) -> _Finding:
     now = SystemClock().now()
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        select = (
+            "SELECT id, task_id, lease_expires_at, {} FROM claims "
+            "WHERE status = 'active'"
+        )
         try:
-            rows = conn.execute(
-                "SELECT id, task_id, lease_expires_at FROM claims "
-                "WHERE status = 'active'"
-            ).fetchall()
+            try:
+                # A bundle member is released through its coordinator claim.
+                rows = conn.execute(
+                    select.format("COALESCE(bundle_claim_id, id)")
+                ).fetchall()
+            except sqlite3.OperationalError:
+                # bundle_claim_id is newer than the oldest schemas read here.
+                rows = conn.execute(select.format("id")).fetchall()
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001 — degrade to info, never crash
@@ -884,13 +905,15 @@ def _check_claims_direct(state_dir: Path) -> _Finding:
 
     active = len(rows)
     stale_ids: list[str] = []
-    for claim_id, _task_id, lease_raw in rows:
+    release_ids: list[str] = []
+    for claim_id, _task_id, lease_raw, release_id in rows:
         try:
             lease = datetime.fromisoformat(str(lease_raw))
         except (TypeError, ValueError):
             continue
         if lease < now:
             stale_ids.append(str(claim_id))
+            release_ids.append(str(release_id))
 
     detail = {"active": active, "stale": len(stale_ids), "stale_claim_ids": stale_ids}
     if stale_ids:
@@ -899,7 +922,7 @@ def _check_claims_direct(state_dir: Path) -> _Finding:
             _ERROR,
             f"{len(stale_ids)} stale claim(s) with expired leases "
             f"(of {active} active). Release them with "
-            "`anvil release <task> --force`.",
+            f"{_release_commands(release_ids)}.",
             detail,
         )
     return _Finding(

@@ -241,6 +241,60 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   or on a response that cannot be parsed. `plan` ends with zero tasks and exit
   0 there and `plan_tasks` returns instead of raising; `plan --json` reports
   `llm_tier: null`, since no provider ran.
+- On a PRD that is already approved, `anvil prd review` said "Pass --approve"
+  and `anvil prd review --approve` said "Run `anvil prd review` first", each
+  sending you to the other. Both now say the PRD is already approved and that
+  editing its source and running `anvil prd parse` (with `--prd <id>` for a
+  named PRD) is how to change it. The exit code is still `1`. The MCP
+  `review_prd` tool sent callers round the same loop and now says the same,
+  naming `parse_prd`.
+- `anvil bundle checkpoint` and `anvil bundle reconcile` without `--commit` or
+  `--pr-url` printed a multi-line model validation error. They now print one
+  line saying a commit SHA or a PR URL is required. `--json` carries the same
+  line in the `bundle_error` envelope, as do the matching MCP tools, so the
+  line names both the flags and the MCP parameters (`commit_sha`, `pr_url`).
+  The exit code is still `1`.
+- A shared-tree `anvil claim` refused with `dirty_shared_tree` did not say
+  which files made the checkout dirty, and neither did the
+  `target_worktree_dirty` refusal for an existing claim worktree with
+  uncommitted changes. Both now name the files (the first ten, then
+  "+N more"), in the text error and in the JSON `error.message`.
+- `anvil run-configure --upgrade --preview` with nothing registered printed
+  "[Errno 2] No such file or directory: '.config'". It now says no execution
+  adapter is registered and gives the `anvil run-configure` command that
+  registers one. `anvil run-configure --upgrade --confirm <id>` with an
+  unknown preview ID printed a similar "[Errno 2]" line. It now says no such
+  preview exists and gives the command that creates one. The exit code is
+  still `1` for both.
+- For a sync mapping whose remote item was deleted, `anvil sync` suggested
+  unlinking the mapping, which no command does. It now suggests
+  `anvil sync provider <provider> --pull --task <id>`, which clears the flag
+  once the item exists on the remote again, and says no command removes a
+  mapping.
+- For a claim whose lease expired, `anvil sync` suggested
+  `anvil release <task-id> --force --reason "stale lease"`, which failed with
+  "Claim '<task-id>' not found" because `anvil release` takes a claim id. The
+  suggestion now carries the claim id and runs as printed. `anvil doctor` made
+  the same mistake (`anvil release <task> --force`) for stale and over-age
+  claims and now prints the command with each claim's id. For a member of a
+  bundle both name the coordinator claim, because a member claim cannot be
+  released on its own. `anvil sync --fix` does not release a bundle: for a
+  stale member it tried to release the member claim and printed the refusal
+  beside the suggested command. It now reports "not attempted" and gives the
+  coordinator command to run by hand.
+- When `anvil plan` refused to prune a task that had moved past `ready`, it
+  offered `anvil release` with no argument (a usage error) and
+  `--prune-force`. A task with claim, evidence or bundle history is never
+  deleted, forced or not, so for such a task both led to a second failure that
+  said only `code=operation_rejected`. The refusal now names those tasks, says
+  they cannot be deleted even with `--prune-force`, and says that putting them
+  back in the PRD source and re-parsing is the way forward; it offers
+  `--prune-force` only for tasks without such history. It prints the claim id
+  next to each listed task that holds a live claim (the coordinator claim for a
+  bundle member), for `anvil release <claim-id>`, and says a release only
+  stops the work. `anvil plan --json` and the MCP `plan_tasks` tool give the
+  same advice, and a refused planning batch now carries the reason the
+  rejected operation gave.
 
 ## [0.6.27] - 2026-11-16
 

@@ -12250,10 +12250,9 @@ class SqliteBackend:
                 f"{claim_count} claim row(s) and {evidence_count} evidence "
                 f"row(s), plus {bundle_count} bundle membership row(s), that "
                 "are FK-protected by schema. The audit history "
-                "intentionally outlives the task. Re-add the task to "
-                "prd.md if you want to preserve a working entry, or "
-                "accept that the orphan is conceptually dropped but its "
-                "row stays (the data is reachable via events.jsonl)."
+                "intentionally outlives the task, and force does not "
+                "override that. Put the task back in the PRD source, "
+                "then re-parse and plan again."
             )
 
     def _write_task_deleted(
