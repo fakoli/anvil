@@ -12095,6 +12095,31 @@ class TestMergeCheckSiblings:
         assert reason in text.output
         assert "Result: OK" in text.output
 
+    def test_text_escapes_branch_names_and_skip_reasons(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A skip reason can quote git's stderr or an exception, and a branch
+        name comes from the claim record: neither reaches a terminal raw."""
+        module = _merge_check_module()
+        label = module._sibling_label({"branch": "evil\x1b[31m", "tasks": []})
+        assert label == "evil\\x1b[31m (no claims)"
+
+        _setup_merge_check_project(tmp_path)
+        _claim_with_commit(tmp_path, "T001", {"README.md": "from T001\n"})
+        _claim_with_commit(tmp_path, "T002", {"README.md": "from T002\n"})
+
+        def explode(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("probe \x1b[31m exploded")
+
+        monkeypatch.setattr(module, "probe_conflicts", explode)
+        _, data = _merge_check_json(tmp_path, "T001")
+        text = _invoke_cmd(tmp_path, ["merge-check", "T001"])
+
+        assert "\x1b" in data["siblings"]["skipped"][0]["reason"]
+        assert text.exit_code == 0, text.output
+        assert "\x1b" not in text.output
+        assert "probe failed (RuntimeError: probe \\x1b[31m exploded)" in text.output
+
     @pytest.mark.skipif(os.name == "nt", reason="needs a non-UTF-8 file name")
     def test_undecodable_path_bytes_do_not_break_the_check(
         self, tmp_path: Path
@@ -12149,8 +12174,8 @@ class TestMergeCheckSiblings:
         assert data["ok"] is True
         [conflict] = data["siblings"]["conflicts"]
         assert conflict["branch"] == sibling["branch"]
-        # Where the locale cannot decode the name, each byte is replaced.
-        assert conflict["files"] in (["café.txt"], ["caf��.txt"])
+        # git output is decoded as UTF-8 whatever the locale says.
+        assert conflict["files"] == ["café.txt"]
 
     @pytest.mark.skipif(os.name == "nt", reason="needs a control character in a file name")
     def test_text_escapes_raw_paths_and_caps_the_file_list(

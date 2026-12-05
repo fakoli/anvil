@@ -39,7 +39,6 @@ import typer
 from anvil.cli._actor_output import safe_actor_label
 from anvil.cli._helpers import _resolve_state_dir
 from anvil.cli._json import JSON_OPTION, emit_success, fail, fail_with
-from anvil.git_ops.branch import _GIT_TIMEOUT_SECONDS
 from anvil.git_ops.freshness import (
     FreshnessReport,
     check_freshness,
@@ -47,6 +46,7 @@ from anvil.git_ops.freshness import (
     probe_conflicts,
     resolve_base,
 )
+from anvil.git_ops.freshness import _run_git as _git
 from anvil.naming import safe_path_component
 
 _COMMAND = "merge-check"
@@ -66,20 +66,6 @@ _SIBLING_BUDGET_SECONDS = 60
 
 # Conflicting paths printed per sibling branch in text mode. JSON has them all.
 _MAX_FILES_SHOWN = 10
-
-
-def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str] | None:
-    try:
-        return subprocess.run(
-            ["git", *args],
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            errors="replace",  # git prints raw bytes; never a decode error
-            timeout=_GIT_TIMEOUT_SECONDS,
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return None
 
 
 def _branch_for_task(

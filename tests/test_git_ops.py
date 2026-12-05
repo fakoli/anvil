@@ -2409,6 +2409,20 @@ class TestProbeConflicts:
             True, "merge-tree", ["new\nline.txt"],
         )
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs a carriage return in a file name")
+    def test_carriage_return_in_a_path_is_kept(self, git_repo: Path) -> None:
+        """Text-mode decoding would hand the path back with a newline."""
+        _two_branches(git_repo, {"car\rriage.txt": ("one\n", "two\n")})
+        assert probe_conflicts("one", "two", cwd=git_repo) == (
+            True, "merge-tree", ["car\rriage.txt"],
+        )
+
+    def test_ref_the_os_refuses_is_skipped_not_raised(self, git_repo: Path) -> None:
+        _git(git_repo, "branch", "one")
+        assert probe_conflicts("one", "a\0b", cwd=git_repo) == (
+            None, "skipped: git timed out or is missing", [],
+        )
+
     def test_rename_delete_conflict_names_its_path(self, git_repo: Path) -> None:
         default = _default_branch(git_repo)
         _git(git_repo, "checkout", "-b", "one", default)

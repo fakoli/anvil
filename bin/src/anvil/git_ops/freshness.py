@@ -73,23 +73,31 @@ class FreshnessReport:
 def _run_git(
     args: list[str], cwd: Path
 ) -> subprocess.CompletedProcess[str] | None:
-    """Run a git command; None on timeout or missing binary (never raises).
+    """Run a git command; None when it cannot run (never raises): a timeout,
+    a missing binary, or an argument the OS refuses, such as one with a NUL.
 
-    Git prints paths and ref names as raw bytes. They are decoded with
-    ``errors="replace"``: a name the locale cannot decode must not turn into
-    a UnicodeDecodeError in the middle of a probe.
+    Git prints paths and ref names as raw bytes, so the output is captured as
+    bytes and decoded here as UTF-8 with ``errors="replace"``. Text mode would
+    decode with the locale's encoding (not UTF-8 on Windows) and rewrite a
+    carriage return inside a path as a newline; a name that is not valid
+    UTF-8 must not turn into a UnicodeDecodeError in the middle of a probe.
     """
     try:
-        return subprocess.run(
+        result = subprocess.run(
             ["git", *args],
             cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
-            text=True,
-            errors="replace",
             timeout=_GIT_TIMEOUT_SECONDS,
         )
-    except (subprocess.TimeoutExpired, OSError):
+    except (subprocess.TimeoutExpired, OSError, ValueError):
         return None
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode("utf-8", errors="replace"),
+        result.stderr.decode("utf-8", errors="replace"),
+    )
 
 
 def _ref_exists(ref: str, cwd: Path) -> bool:

@@ -2107,13 +2107,14 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   `probed` (branches that got a verdict), `truncated`, `conflicts` (`[]`
   when nothing collides) and `skipped`. Each entry has `branch`, a `tasks`
   list of `{task_id, claim_id, claimed_by}`, and either `files` or a
-  `reason`. `files` are raw paths, not git-quoted (bytes the locale cannot
-  decode become U+FFFD); text mode escapes control characters and prints at
+  `reason`. `files` are raw paths, not git-quoted (bytes that are not valid
+  UTF-8 become U+FFFD); text mode escapes control characters and prints at
   most 10 paths per branch. The sibling list is advisory: it never changes
   the exit code, `anvil apply` does not read it, and a failure inside it is
   reported as a skipped entry, not an error. A probe that cannot run (branch
-  missing or not a commit, git older than 2.38, timeout) appears under
-  `skipped` with a `reason`, never as a conflict; claims with no recorded
+  missing or not a commit, git older than 2.38, timeout), or a merge git
+  rejects without naming a conflicted path, appears under `skipped` with a
+  `reason`, never as a conflict; claims with no recorded
   branch share one such entry with `branch: null`. At most 20 branches are
   probed, ordered by the lowest task id on each (`truncated` is `true` when
   more were left out), within a 60-second budget; branches not reached in
