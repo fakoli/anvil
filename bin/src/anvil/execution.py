@@ -579,12 +579,14 @@ def validate_saved_conversation(value: Any, request: ExecutionRequest, adapter_r
 
 
 def assignment_for(context: dict[str, Any], packet: bytes) -> dict[str, Any]:
-    # The native CLI emits its sidecar location before the JSON body. Retain
-    # those exact bytes in packet.txt; project only the structured work below.
-    header, separator, payload = packet.partition(b"\n\n")
-    if not separator or not header.startswith(b"Wrote packet to "):
-        raise ExecutionError("invalid_packet", "Expected the native JSON packet output")
-    work = json.loads(payload)
+    # The native CLI prints the JSON packet alone on stdout. Retain those exact
+    # bytes in packet.txt; project only the structured work below.
+    try:
+        work = json.loads(packet)
+    except ValueError:
+        raise ExecutionError(
+            "invalid_packet", "Expected the native JSON packet output"
+        ) from None
     if not isinstance(work, dict) or not isinstance(work.get("task"), dict):
         raise ExecutionError("invalid_packet", "Expected the native structured work packet")
     # Claim authority stays in the full retained packet and outer request.

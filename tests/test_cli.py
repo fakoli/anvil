@@ -7836,6 +7836,42 @@ class TestPacketCommand:
         data = json.loads(packet_file.read_text(encoding="utf-8"))
         assert "task_id" in data
 
+    def test_packet_json_format_stdout_is_only_the_json_packet(
+        self, tmp_path: Path
+    ) -> None:
+        """`packet -f json | <json parser>` works: the notice goes to stderr."""
+        _do_init_and_plan(tmp_path, with_git=False)
+        task_id = _get_first_ready_task_id(tmp_path)
+        assert task_id is not None
+
+        result = _invoke_cmd(tmp_path, ["packet", task_id, "-f", "json"])
+        assert result.exit_code == 0, result.output
+
+        packet_file = tmp_path / ".anvil" / "packets" / f"{task_id}.json"
+        assert json.loads(result.stdout) == json.loads(
+            packet_file.read_text(encoding="utf-8")
+        )
+        assert "Wrote packet to" in result.stderr
+
+    def test_packet_markdown_stdout_keeps_the_written_notice(
+        self, tmp_path: Path
+    ) -> None:
+        """The markdown form still prints the notice, a blank line, the packet."""
+        _do_init_and_plan(tmp_path, with_git=False)
+        task_id = _get_first_ready_task_id(tmp_path)
+        assert task_id is not None
+
+        result = _invoke_cmd(tmp_path, ["packet", task_id])
+        assert result.exit_code == 0, result.output
+
+        content = (tmp_path / ".anvil" / "packets" / f"{task_id}.md").read_text(
+            encoding="utf-8"
+        )
+        notice, blank, body = result.stdout.split("\n", 2)
+        assert notice.startswith("Wrote packet to ") and notice.endswith(f"{task_id}.md")
+        assert blank == ""
+        assert body == content + "\n"
+
     def test_packet_unknown_task_exits_nonzero(self, tmp_path: Path) -> None:
         """packet T999 (unknown task) exits non-zero with error message."""
         _do_init(tmp_path, name="Packet Test Project")
