@@ -46,11 +46,12 @@ def sidecars_found_then_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _backend(state_dir: Path) -> SqliteBackend:
+def _backend(state_dir: Path, storage: str = "local") -> SqliteBackend:
     backend = SqliteBackend(
         db_path=str(state_dir / "state.db"),
         events_path=str(state_dir / "events.jsonl"),
         clock=FrozenClock(datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)),
+        events_storage=storage,
     )
     backend.initialize()
     return backend
@@ -69,6 +70,23 @@ def test_replay_survives_a_sidecar_that_vanished(project: Path, bounded: bool) -
         else:
             backend.replay_from_empty(events)
         assert serialize_state(backend) == before
+    finally:
+        backend.close()
+
+
+@pytest.mark.usefixtures("sidecars_found_then_gone")
+def test_git_backed_replay_survives_a_sidecar_that_vanished(tmp_path: Path) -> None:
+    """The git-backed paths are the ones an ordinary command reaches: opening
+    State after a pull rebuilds the live projection through them."""
+    events = tmp_path / "events.jsonl"
+    events.touch()
+    backend = _backend(tmp_path, storage="git")
+    try:
+        backend.replay_from_empty(str(events))
+        # The delete comes before the search for the event, so an id that is
+        # not in the log still walks the bounded path's delete.
+        with pytest.raises(ValueError, match="not found"):
+            backend.replay_to_event_id(str(events), "E-000000000000")
     finally:
         backend.close()
 

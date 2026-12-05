@@ -84,8 +84,9 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   restoring a backup, event-format migration and `repair local-event`, which
   could refuse the same way. A hard-linked or symlinked sidecar is still
   refused.
-- `anvil init --force` and state replay (`anvil replay`, restoring a backup)
-  no longer stop with `FileNotFoundError` when a SQLite `-wal` or `-shm` file
+- `anvil init --force`, `anvil replay`, and the rebuild a command performs when
+  it opens git-backed state (`events_storage: git`) whose log has changed no
+  longer stop with `FileNotFoundError` when a SQLite `-wal` or `-shm` file
   disappears between being looked up and being deleted, which happens when
   another process closes its connection at that moment. The files are now
   removed without looking first.
