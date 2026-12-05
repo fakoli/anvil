@@ -259,7 +259,12 @@ def _no_symlink_path(value: object, *, allow_missing: bool = False) -> Path:
             current /= component
             if current.is_symlink():
                 raise _error("root_set_identity_mismatch", "root path may not traverse a symlink.")
-        return path.resolve(strict=not allow_missing)
+        try:
+            return path.resolve(strict=True)
+        except FileNotFoundError:
+            if allow_missing and ".." not in path.parts:
+                return path
+            raise
     except RootSetError:
         raise
     except OSError as exc:
@@ -340,6 +345,19 @@ def live_repository_identity(path_value: object, *, declared_origin: str | None 
 def _entry_aliases(entry: dict[str, Any]) -> list[dict[str, str]]:
     aliases = entry.get("aliases", [])
     return aliases if isinstance(aliases, list) else []
+
+
+def _validate_registered_paths(record: dict[str, Any], live_paths: set[str]) -> None:
+    historical = record["path"] not in live_paths
+    checkout = _no_symlink_path(record["path"], allow_missing=historical)
+    # A missing historical checkout may have taken its common directory with it.
+    missing_checkout = False
+    if historical:
+        try:
+            checkout.stat()
+        except FileNotFoundError:
+            missing_checkout = True
+    _no_symlink_path(record["common_dir"], allow_missing=missing_checkout)
 
 
 def _entry_has_live_identity(entry: dict[str, Any], live: dict[str, str]) -> bool:
@@ -452,8 +470,7 @@ class RootSetRegistry:
                     "path", "common_dir", "origin", "verification_commands", "aliases"
                 }:
                     raise ValueError
-                _no_symlink_path(entry["path"], allow_missing=entry["path"] not in live_paths)
-                _no_symlink_path(entry["common_dir"])
+                _validate_registered_paths(entry, live_paths)
                 normalize_origin(entry["origin"])
                 _validate_commands(entry["verification_commands"])
                 aliases = _entry_aliases(entry)
@@ -464,8 +481,7 @@ class RootSetRegistry:
                         "path", "common_dir", "origin"
                     }:
                         raise ValueError
-                    _no_symlink_path(alias["path"], allow_missing=alias["path"] not in live_paths)
-                    _no_symlink_path(alias["common_dir"])
+                    _validate_registered_paths(alias, live_paths)
                     if normalize_origin(alias["origin"]) != entry["origin"]:
                         raise ValueError
             for request_id, reservation in data["reservations"].items():
@@ -563,7 +579,7 @@ class RootSetRegistry:
                     raise ValueError
                 if "renewed_at" in reservation and not isinstance(reservation["renewed_at"], (int, float)):
                     raise ValueError
-        except (RootSetError, TypeError, ValueError):
+        except (OSError, RootSetError, TypeError, ValueError):
             raise _error("root_set_registry_unavailable", "activated root registry is corrupt.") from None
         return data
 
