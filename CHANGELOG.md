@@ -73,6 +73,18 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   report is advisory and nothing is stored: it never changes an exit code or a
   review decision, and it covers committed changes only. `submit` does not
   fetch.
+- `worktree_setup` config block: after `anvil claim` creates a worktree it
+  copies untracked files (`copy`), links directories (`link`) and runs setup
+  commands (`commands`) from the main checkout, so the worktree is usable
+  straight away. `merge-check --run-checks` applies the same setup to its
+  throwaway worktree. A failed step never fails the claim; it is reported as
+  a warning and in a `worktree_setup` record, and so is a `copy` or `link`
+  entry that was refused. Ctrl-C or a `SIGTERM` during setup still reports
+  the held claim before exiting `130` or `143`. `commands` is ignored in a
+  git-tracked project config, and every copied or linked path must be
+  git-ignored in the worktree and resolve inside the main checkout. Setup is
+  applied only to a worktree the claim itself creates: a reused worktree and
+  one created by `anvil run` get a record that says setup was skipped.
 
 ### Changed
 

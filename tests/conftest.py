@@ -25,8 +25,14 @@ GitRepoFactory = Callable[[Path], Path]
 @pytest.fixture(scope="session")
 def uv_cache_dir() -> str:
     """Resolve uv's supported cache before any test redirects its home."""
+    # pytest exports the running test's id as PYTEST_CURRENT_TEST, and the
+    # redaction suite has 200 KB ids: larger than the kernel accepts for one
+    # environment string. When such a test was the first on an xdist worker,
+    # this exec failed (E2BIG) and the cached session-fixture error failed
+    # every later test on that worker.
+    env = {k: v for k, v in os.environ.items() if k != "PYTEST_CURRENT_TEST"}
     return subprocess.check_output(
-        ["uv", "cache", "dir"], text=True, timeout=10,
+        ["uv", "cache", "dir"], text=True, timeout=10, env=env,
     ).strip()
 
 

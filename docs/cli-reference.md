@@ -1024,6 +1024,146 @@ anvil claim T001 --lease 15         # 15-minute lease (overrides config)
 anvil claim T001 --branch my-existing-branch
 ```
 
+**Worktree setup.** A new worktree holds tracked files only: no `.env`, no
+installed dependencies. The optional `worktree_setup` config block prepares
+it once, right after a claim creates it (`--worktree`, or a claim under
+`worktree_isolation: require` that does not pass `--shared-tree`).
+Dependencies are either shared with the main checkout or installed in the
+worktree, never both for the same directory:
+
+```yaml
+# Either: share what the main checkout already has installed.
+worktree_setup:
+  copy: [".env", ".env.local"]     # files copied from the main checkout
+  link: ["node_modules"]           # symlinks pointing at the main checkout
+```
+
+```yaml
+# Or: install into the worktree itself.
+worktree_setup:
+  copy:     [".env", ".env.local"]
+  commands: ["npm ci"]             # run in the new worktree, in order
+```
+
+**A linked directory is the main checkout's directory, not a copy of it.** A
+command that rewrites what is inside it does so for the main checkout and for
+every other worktree linked to it: `npm ci` in the worktree empties the main
+checkout's `node_modules` before it installs. (Removing the link itself, as
+`rm -rf node_modules` does, leaves the main checkout's directory alone.) Never
+`link` a directory that one of your `commands` reinstalls or clears. Do not
+link a virtualenv either: a linked virtualenv with an editable install runs
+the main checkout's source, not the worktree's.
+
+Setup runs only after the claim is recorded; a claim that is refused or
+rolled back never runs a step. Before the first step one line on stderr names
+the claim and the worktree, so a long install cannot hide that the claim is
+already held. `copy` and `link` are applied first, then `commands` from the
+worktree root, stopping at the first command that fails. Nothing that goes
+wrong in setup fails the claim: the exit code stays `0`, the lease is held,
+the worktree is left in place, and the outcome is listed under
+`Worktree setup:`. A `Warning:` goes to stderr for every step that failed or
+timed out and for every `copy` or `link` entry that was refused; the one
+skip without a warning is a source that does not exist in the main checkout.
+With `--json` these warnings are collected in `data.warnings` instead of
+being printed. Interrupting setup (Ctrl-C) kills the running command and
+everything it started, still prints the claim, and exits `130`; a `SIGTERM`
+does the same and exits `143`. Either way the claim is held and has to be
+released like any other.
+
+With `--json` the same record is `data.worktree_setup`:
+
+- `copied`, `linked`, `ran`: the entries that were applied.
+- `skipped`: `step`, `entry`, `reason`. `step` is `copy`, `link`, `command`
+  (a command that was not run) or `setup` (setup as a whole was not applied).
+- `failed`: `command`, `status`, `exit_code`, `output`. `status` is `exit N`,
+  `timeout`, `could not start`, `interrupted` (Ctrl-C), `terminated`
+  (`SIGTERM`), `error` (an unexpected failure), or `could not copy` /
+  `could not link` (an I/O error such as a full disk; `command` is then
+  `copy <path>` or `link <path>`). For `exit N` and `timeout`, `output` is
+  the end of the command's output: at most 4000 characters, after a first
+  line `[output truncated]` when earlier output was cut off. For
+  `could not start`, `could not copy`, `could not link` and `error` it is the
+  error text, and for `interrupted` and `terminated` it is empty.
+
+A `copy` or `link` entry that is refused or fails does not stop the other
+entries or the commands; a command that fails or is interrupted stops the
+commands after it, which are then listed under `skipped`.
+
+Command strings and command output are passed through secret redaction
+before they are reported. Without the setting, claim output is unchanged and
+carries no `worktree_setup` key.
+
+Setup is applied only to a worktree the claim itself creates. In these two
+cases nothing is copied, linked or run, and the record holds a single `setup`
+entry under `skipped` that says why:
+
+- The claim reuses a worktree that already exists (for example `--branch`
+  naming a branch whose worktree is still there).
+- The claim is made by `anvil run`. That command waits at most two minutes
+  for its claim, less than one setup command may take, so prepare such a
+  worktree by hand if the task needs it.
+
+Trust rules:
+
+- **`commands` is operator-only.** It is honoured from the global config, the
+  home workspace, or an untracked project `config.yaml`. In a project
+  `config.yaml` tracked by git it is ignored, with a note saying so: a
+  repository must not be able to run commands on your machine when you claim
+  a task. A tracked config can neither replace nor add to the commands in
+  your global config. A project config reached through a symbolic link that
+  sits inside a git work tree counts as tracked. `copy` and `link` may come
+  from a tracked config. The block is merged per key, project over global: a
+  project `copy` or `link` list replaces the global list, it does not extend
+  it.
+- **Entries are project-relative POSIX paths.** No absolute path, drive
+  letter, backslash, or `.` / `..` component, and nothing under `.git` or
+  `.anvil`. A malformed block (an unknown key such as `command`, or a path
+  that breaks these rules) fails the whole config load: anvil then runs with
+  defaults, so every other setting in that file is ignored too until the
+  block is fixed.
+- **Sources stay inside the main checkout.** A missing source is skipped. A
+  source whose real path (symbolic links resolved) lies outside the main
+  checkout, or in Git metadata or the anvil state directory, is refused.
+  `copy` takes regular files only and keeps the file mode; use `link` for a
+  directory.
+- **Destinations must be absent and git-ignored.** The destination is the
+  same relative path in the worktree. Nothing is overwritten, nothing is
+  written through a symlinked directory, and `git check-ignore` must report
+  the path as ignored in the new worktree. `copy` and `link` therefore never
+  add a diff or an untracked file to the task branch, and a plain
+  `git worktree remove` keeps working. A `.gitignore` pattern ending in `/`
+  (`node_modules/`) matches directories only, not a symbolic link of that
+  name: write `node_modules` to be able to link it.
+- **Commands** run through the shell with stdin closed, each under a
+  10-minute timeout. What a command writes is not checked: keep its output
+  git-ignored, or the files show up as untracked work on the task branch.
+- **A linked directory is shared, not copied.** What one worktree writes into
+  a linked `node_modules` is seen by the main checkout and every other
+  worktree (see the warning above).
+
+Limits:
+
+- **Setup time comes out of the lease.** The lease starts when the claim is
+  recorded and keeps running while commands run. With a short `--lease` it
+  can expire during setup, and the claim is then reaped like any other stale
+  claim. Keep the whole setup well under the lease.
+- **Ignore status is checked once, when setup runs.** If `.gitignore` later
+  stops ignoring a copied file or a link, it shows up as untracked in the
+  worktree and `git add -A` would stage it.
+- **A tool timeout interrupts setup.** A harness that kills the CLI when a
+  tool call runs too long (for example after 120 seconds) interrupts setup:
+  the claim stays held and the remaining commands are not run. A long install
+  belongs in a command you run yourself in the worktree, or in a call with a
+  raised timeout. A kill that cannot be caught (`SIGKILL`, or any forced
+  termination on Windows) leaves no report beyond the stderr line printed
+  before the first step.
+- **Root-set claims get no setup.** `anvil roots claim` creates worktrees
+  too; `worktree_setup` is not applied to them.
+- Where symbolic links cannot be created (Windows without the privilege), a
+  `link` entry fails with `could not link`.
+- The MCP claim tools and `anvil bundle claim` never create worktrees, so
+  they never run setup.
+
 **See also:**
 [`how-to/claiming-and-shipping-a-task.md`](how-to/claiming-and-shipping-a-task.md);
 [`anvil release`](#release), [`anvil renew`](#renew),
@@ -2325,6 +2465,12 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   two branches cut from a local default branch at different unpushed
   commits that both changed it, are still listed. The surface list is
   fixed, not configurable. Like the conflict list, it never changes the exit code.
+  A configured `worktree_setup` (see [`anvil claim`](#claim)) is applied to
+  the throwaway worktree before the checks; a failed setup step skips the
+  checks and exits 1, and the record is reported as `worktree_setup`.
+  Interrupting that setup (Ctrl-C or `SIGTERM`) counts as a failed step: the
+  throwaway worktree is removed and the exit code is 1. When `config.yaml`
+  does not load, no setup is applied.
 - `anvil progress <task> <phase>` — Record a structured progress phase
   (`build`, `tests`, …) as a `progress.noted` audit event; task status
   never changes and no claim is required (`--detail`, `--actor`, `--json`).
