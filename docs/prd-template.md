@@ -554,8 +554,8 @@ Parse positional arguments. Derive the output path by swapping `.json` for `.yam
 - `python -m tool --help`
 ```
 
-**Parser behavior if absent**: no `Task` entities are created. With no `## Tasks` and
-at least one feature, `anvil plan` asks the configured LLM to draft tasks and appends
+**Parser behavior if absent**: no `Task` entities are created. With no tasks (the
+section missing, empty or holding only a comment) and at least one feature, `anvil plan` asks the configured LLM to draft tasks and appends
 them to the PRD file (`--no-llm` makes it fail instead). With no features either,
 `anvil plan` plans zero tasks and exits 0. `## Tasks` is the direct way to provide
 hand-authored tasks.
@@ -700,7 +700,7 @@ Once `anvil prd parse` succeeds, the PRD status is `draft`. From there:
    is in `draft` or `reviewed` status.
 
 2. **Generate and promote tasks**: `anvil plan` turns the PRD's `## Features` and
-   `## Tasks` into `drafted` tasks (with features but no `## Tasks` it drafts them
+   `## Tasks` into `drafted` tasks (with features but no tasks it drafts them
    with the LLM unless `--no-llm` is passed). `anvil score` populates the six-dimension scores
    (complexity, parallelizability, context load, blast radius, review risk, agent
    suitability). `anvil expand T001 --use-llm` proposes subtasks for tasks at or

@@ -588,7 +588,8 @@ regress tasks that have already advanced past `drafted`.
   partition (conflict-group inference still spans all PRDs). Omit for the
   default PRD (`.anvil/prd.md`).
 - `--no-llm` *(flag)* — disable the LLM task-generation backstop. When the
-  PRD has features + requirements but no `## Tasks` section, the default
+  PRD has at least one feature and no tasks (the `## Tasks` section is
+  missing, empty or holds only a comment), the default
   behaviour calls the LLM to generate tasks and append them to `prd.md`;
   with `--no-llm` the command fails loudly instead so tasks can be authored
   manually.

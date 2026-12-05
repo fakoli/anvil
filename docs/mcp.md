@@ -1296,7 +1296,8 @@ feature/task graph, runs dependency + conflict-group inference, promotes
 A refusal or losing Git lineage cannot leave a partial or mismatched graph. Mirrors
 `anvil plan`.
 
-`use_llm` defaults to `true`: when the PRD has features but no `## Tasks` section, the
+`use_llm` defaults to `true`: when the PRD has features but no tasks (the `## Tasks`
+section is missing, empty or holds only a comment), the
 deterministic parser yields zero tasks, so `plan_tasks` calls the LLM task-generation
 backstop, appends the generated `## Tasks` section to `prd.md`, and re-parses before any
 events are emitted. The provider defaults to the Claude subscription via the Agent SDK; pin
@@ -1307,7 +1308,7 @@ than start a nested model (see [`llm.md`](llm.md)). Set `use_llm=false` to opt o
 the deterministic parse; if the PRD
 still has zero tasks in that case, `plan_tasks` returns `task_count=0` rather than raising
 (unlike the CLI's `--no-llm`, which fails loudly in the same scenario). When the PRD already
-has a `## Tasks` section, `use_llm` has no effect — the deterministic parse is always used.
+has at least one task, `use_llm` has no effect — the deterministic parse is always used.
 
 **Inputs**
 
