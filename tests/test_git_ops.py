@@ -2260,6 +2260,7 @@ def test_freshness_git_probes_do_not_prompt_on_the_terminal(
     assert result.stdout.strip() == "0", (result.stdout, result.stderr)
 
 
+@pytest.mark.slow
 class TestCheckFreshness:
     def test_up_to_date_branch_reports_zero_behind(self, git_repo: Path) -> None:
         _git(git_repo, "branch", "feature")
