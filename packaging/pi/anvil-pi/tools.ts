@@ -329,7 +329,12 @@ export function presentResult(result: AnvilCliResult): { text: string; isError: 
   // wrote on stderr. That line stays in view, after any cut: the file is where
   // a packet too long for this result is read in full.
   const written = result.stderr.split("\n").find((line) => line.startsWith("Wrote packet to "));
-  if (written) text += `\n${written.trimEnd()}`;
+  if (written) {
+    // Capped like the failure text, so this branch stays bounded too.
+    let line = written.trimEnd();
+    if (line.length > ERROR_MAX_CHARS) line = line.slice(0, ERROR_MAX_CHARS - 1) + "…";
+    text += `\n${line}`;
+  }
   return { text, isError: false };
 }
 

@@ -28,7 +28,8 @@ Recommended pin: an exact tag; M3's `anvil install pi` writes this for you.
 | `anvil_apply` | `anvil apply <id> --json` | evidence-gated accept |
 | `anvil_run` | `anvil <verb> --json` | escape hatch, verb-allowlisted (below) |
 
-- Successful output is truncated via pi's `truncateHead` at 12 KB; failure
+- Successful output is truncated via pi's `truncateHead` at 12 KB; the line
+  naming the written packet file follows it, capped at 2,000 chars. Failure
   stderr is surfaced after the `anvil error: ` prefix but capped at 2,000
   chars — every branch is bounded.
 - `anvil_run` args are capped (≤32 elements, ≤200 chars each, ≤4k total) and

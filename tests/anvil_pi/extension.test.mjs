@@ -235,7 +235,8 @@ test("presentResult caps oversized stdout AND oversized stderr", () => {
 
 test("presentResult keeps the line naming the written packet file", () => {
   // `anvil packet --format json`: the packet alone on stdout, the path on stderr.
-  const stderr = "warning: not this line\nWrote packet to /p/.anvil/packets/T001.json\n";
+  // Only a line that starts with the notice counts, and a CRLF ending is cut.
+  const stderr = "warning: Wrote packet to /not/this\nWrote packet to /p/.anvil/packets/T001.json\r\n";
   const small = tools.presentResult({ ok: true, stdout: '{"a":1}', stderr, exitCode: 0 });
   assert.equal(small.text, '{"a":1}\nWrote packet to /p/.anvil/packets/T001.json');
   // A packet over the cap is cut; the path of the complete file is not.
@@ -243,6 +244,10 @@ test("presentResult keeps the line naming the written packet file", () => {
   const cut = tools.presentResult({ ok: true, stdout: big, stderr, exitCode: 0 });
   assert.match(cut.text, /\[truncated/);
   assert.ok(cut.text.endsWith("\nWrote packet to /p/.anvil/packets/T001.json"));
+  // The line itself is capped, like every other branch.
+  const long = tools.presentResult({ ok: true, stdout: "{}", stderr: "Wrote packet to /" + "a".repeat(50_000), exitCode: 0 });
+  assert.equal(long.text.length, "{}\n".length + tools.ERROR_MAX_CHARS);
+  assert.ok(long.text.endsWith("…"));
 });
 
 // --- per-verb flag contract (dogfood-caused: packet rejects --json) -------
