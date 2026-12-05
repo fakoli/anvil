@@ -132,6 +132,32 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   traceback. Event logs written before this change replay unchanged. A
   project already in that state is put right by the holder releasing and
   claiming the task again.
+- `anvil install <harness> --rollback` no longer discards changes made to a
+  harness config file after the install. Rollback put the whole
+  `<file>.anvil-bak` copy back over the live file, so an MCP server or setting
+  added since the install was gone; a file anvil had created was deleted even
+  when other servers had been added to it; and a `.anvil-bak` file left over
+  from an earlier run was put back over a newer config. Rollback now puts the
+  backup back only when nothing but the `anvil` server has changed since the
+  install. Otherwise it removes only the `anvil` server, puts back a server of
+  that name from the backup unless it is the very server the install wrote
+  (and says so), and keeps the rest
+  (the file is rewritten as indented JSON). When the copy from before the
+  install cannot be merged back, because it is not plain JSON or a server
+  table is not an object, that copy is kept beside the file and rollback says
+  where. A backup that holds the very server the install wrote is taken for a
+  copy made while anvil was already installed; it is no longer put back
+  whole, which left the server in place. That also applies when you had put
+  that identical server in by hand before the install: rollback takes it out
+  and rewrites the file. Install now records the server it writes, and
+  rollback compares with that record: after an install whose write failed
+  before the file was changed, a server of that name that was yours stays in
+  the file. An install made before the server was recorded has nothing to
+  compare with, so a server of that name in its backup is taken for yours and
+  goes back. A config file that is
+  now empty gets the
+  backup back. Any other config file that can no longer be read as a JSON
+  object is left untouched and reported as `skipped`, with its backup kept.
 - `anvil install <harness> --write` no longer replaces a config file it cannot
   read as plain JSON. Editor settings files, such as Zed's `settings.json`,
   often carry comments or trailing commas; install treated such a file as

@@ -17,8 +17,9 @@ the anvil MCP server and nothing else. Tiers:
   place → idempotent). No instruction splice, no skills drop.
 
 Default (no flag) is a **dry-run** that prints what it would do. ``--write``
-performs it; every modified file is backed up and logged so ``--rollback`` is
-exact. The engine is untouched; hook wiring remains harness-owned.
+performs it; every modified file is backed up and logged so ``--rollback`` can
+undo it without discarding what the user changed since. The engine is untouched;
+hook wiring remains harness-owned.
 """
 
 from __future__ import annotations
@@ -923,6 +924,8 @@ def _record_writes(
         )
         if key not in rec["refs"]:
             rec["refs"].append(key)
+        if t.get("entry") is not None:  # the server written, for rollback to recognise
+            rec["entry"] = t["entry"]
     manifest["installs"][key] = {
         "ts": datetime.now(UTC).isoformat(),
         "paths": [t["path"] for t in touched],
@@ -936,6 +939,155 @@ def _drop_install_record(harness: str) -> None:
     manifest = _load_manifest()
     manifest["installs"].pop(_install_key(harness), None)
     _save_manifest(manifest)
+
+
+def _split_anvil(path: Path, client: str) -> tuple[dict[str, Any], Any, bool] | None:
+    """Read a JSON config as ``(rest, entry, mergeable)``, or None when it does
+    not hold a JSON object.
+
+    ``rest`` is the document without anvil's server; a server table that is
+    left empty, or is ``null``, is dropped from it. ``entry`` is the server
+    that was removed, or None. ``mergeable`` is False when the server table is
+    neither an object nor absent, so no server can be put into it. An empty
+    file holds nothing and reads as an empty object, as it does for a merge.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+        doc = json.loads(text) if text.strip() else {}
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    top_key = CLIENTS[client][0]
+    servers = doc.get(top_key)
+    entry = None
+    if isinstance(servers, dict):
+        entry = servers.pop(_SERVER_ID, None)
+    if servers is None or servers == {}:  # null, empty or emptied: nothing to keep
+        doc.pop(top_key, None)
+    return doc, entry, servers is None or isinstance(servers, dict)
+
+
+def _blank(path: Path) -> bool:
+    """Whether the file holds nothing but white space: the same test
+    ``_split_anvil`` uses to read a file as an empty object."""
+    try:
+        return not path.read_text(encoding="utf-8").strip()
+    except (OSError, ValueError):
+        return False
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Whether two JSON values would be written the same. ``==`` is not enough:
+    Python treats ``1`` and ``true`` as equal."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def _undo_config(
+    path: Path, bak: Path | None, client: str, installed: Any = None
+) -> dict[str, Any]:
+    """Undo a JSON merge without discarding what the user did afterwards.
+
+    The backup is put back byte for byte only when the live file, apart from
+    anvil's server, still holds what the backup holds; a file anvil created is
+    deleted only when it holds nothing else. Otherwise the file was edited
+    after the install, or the backup is a leftover from an earlier run: only
+    anvil's server is taken out and the rest of the file is kept. An empty
+    file has nothing to keep and gets the backup back. Any other file that can
+    no longer be read as a JSON object is left alone.
+    """
+    top_key = CLIENTS[client][0]
+    if bak is not None and _blank(path):
+        # Nothing of the user's is in the file (an interrupted write leaves it
+        # like this), so putting the copy from before the install back loses
+        # nothing. The copy goes back whole: a server of anvil's name in it
+        # is reported, not judged.
+        was = _split_anvil(bak, client)
+        _restore(path, bak)
+        _remove(bak)
+        if was is not None and was[1] is not None:
+            return {
+                "action": "restored",
+                "note": f"The copy that was put back holds its own `{_SERVER_ID}` server.",
+            }
+        return {"action": "restored"}
+    now = _split_anvil(path, client)
+    if now is None:
+        by_hand = (
+            f"The copy from before the install is kept at {bak}: put it back by "
+            f"hand, or repair the file and remove the `{_SERVER_ID}` server from it."
+            if bak
+            else f"Remove the `{_SERVER_ID}` server from it by hand."
+        )
+        return {
+            "action": "skipped",
+            "note": f"left as it is: the file can no longer be read as a JSON object. {by_hand}",
+        }
+    doc = now[0]
+    # What a fresh install writes besides the server (opencode's "$schema").
+    seed = json.loads(build_config(client, use_uv_run=False, root=None))
+    seed.pop(top_key, None)
+    only_anvil = _same(doc, {}) or _same(doc, seed)
+    note = None
+    keep_bak = False
+    if bak is None:  # anvil created the file
+        if only_anvil:
+            _remove(path)
+            return {"action": "deleted"}
+    else:
+        was = _split_anvil(bak, client)
+        if was is None:
+            # A backup that is not a JSON object: an install made before such
+            # files were refused replaced the whole file, or the backup is a
+            # leftover. It cannot be compared, only put back whole.
+            unchanged = only_anvil
+        elif was[2]:
+            unchanged = _same(doc, was[0])
+        else:
+            # The same older install replaced a server table that was not an
+            # object; the rest of the file was kept.
+            unchanged = _same(doc, {k: v for k, v in was[0].items() if k != top_key})
+        # ``installed`` is the server install recorded before it wrote. The
+        # file may hold another one: a write that failed leaves the user's own
+        # in place.
+        # A backup whose server of anvil's name equals the installed one was
+        # taken while anvil was already installed (an earlier install whose
+        # record is gone). Putting it back whole would leave anvil in place.
+        # A record made before the server was recorded has nothing to compare
+        # with: a server in the backup then counts as the user's and goes back.
+        # The file's server is no stand-in, since it may be the user's as well.
+        anvils_own = was is not None and was[1] is not None and _same(was[1], installed)
+        if unchanged and not anvils_own:
+            _restore(path, bak)
+            _remove(bak)
+            return {"action": "restored"}
+        # A server of that name from before the install goes back in, unless
+        # it is anvil's own as above.
+        own = was[1] if was is not None and was[2] else None
+        put_back = own is not None and not _same(own, installed)
+        # A server table that is no longer an object cannot be compared or
+        # merged into either: the copy stays, whatever it holds.
+        if was is None or not was[2] or not now[2]:
+            keep_bak = True
+            note = (
+                "The copy from before the install could not be merged back "
+                f"and is kept at {bak}."
+            )
+        elif put_back:
+            doc.setdefault(top_key, {})[_SERVER_ID] = own
+            note = f"The `{_SERVER_ID}` server the file held before the install was put back."
+    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # half of a surrogate pair: only the escaped form can be written
+        text = json.dumps(doc, indent=2) + "\n"
+    # ponytail: written in place, as install writes it. A write that fails part
+    # way leaves a cut-off file and the backup; write to a temporary file and
+    # rename it if that ever needs to keep the live copy too.
+    path.write_text(text, encoding="utf-8")
+    if bak is not None and not keep_bak:
+        _remove(bak)
+    return {"action": "stripped", **({"note": note} if note else {})}
 
 
 def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, Any]:
@@ -961,7 +1113,17 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             results.append({"path": path_str, "action": "kept (shared)"})
             continue
         bak = Path(rec["backup"]) if rec.get("backup") else None
-        if rec.get("kind") == "instruction" and path.is_file():
+        client = HARNESSES[harness].mcp_client
+        if (
+            rec.get("kind") == "config"
+            and client is not None
+            and path.is_file()
+            and (rec.get("created") or (bak is not None and bak.exists()))
+        ):
+            results.append(
+                {"path": path_str, **_undo_config(path, bak, client, rec.get("entry"))}
+            )
+        elif rec.get("kind") == "instruction" and path.is_file():
             # Surgically remove ONLY our block — preserves the user's content,
             # whether they wrote it before OR after our install. Never blanket-
             # delete a file the user may have adopted.
@@ -1077,7 +1239,9 @@ def install(
         "--rollback",
         help=(
             "Undo a previous `--write` for this harness: restore each modified "
-            "file from its backup and delete any file anvil created."
+            "file from its backup and delete any file anvil created. A JSON "
+            "config file that was edited since the install keeps those edits; "
+            "only anvil's server is taken out of it."
         ),
     ),
     use_uv_run: bool = typer.Option(  # noqa: B008
@@ -1239,6 +1403,8 @@ def install(
             typer.echo(f"# Nothing to roll back for {harness}.", err=True)
         for r in restored:
             typer.echo(f"# {r['action']}: {r['path']}", err=True)
+            if r.get("note"):
+                typer.echo(f"#   {r['note']}", err=True)
         return
 
     try:
@@ -1353,7 +1519,8 @@ def install(
                     "created": created, "kind": kind}
 
         if mcp["action"] in ("wrote", "merged"):
-            touched.append(_track(Path(mcp["path"]), "config"))
+            written = json.loads(mcp["content"])[CLIENTS[str(h.mcp_client)][0]][_SERVER_ID]
+            touched.append({**_track(Path(mcp["path"]), "config"), "entry": written})
         if instr["action"] in ("wrote", "merged"):
             touched.append(_track(Path(instr["path"]), "instruction"))
         # Automations: track ours (so rollback stays exact), but only WRITE dirs we
