@@ -424,15 +424,22 @@ def successful_worker_response(request):
     return httpx.Response(200, json=payload())
 
 
+# How long the stalled handlers below block. Nothing waits this long while the
+# deadline works: the worker is killed first. It is far above every budget and
+# pause in these tests, so "returned well inside the stall" means "was killed",
+# with room for a slow machine or a garbage collection in between.
+_STALL = 5.0
+
+
 def delayed_worker_response(request):
-    time.sleep(0.4)
+    time.sleep(_STALL)
     return successful_worker_response(request)
 
 
 class SlowBody(httpx.SyncByteStream):
     def __iter__(self):
         yield b'{"model":'
-        time.sleep(0.4)
+        time.sleep(_STALL)
         yield b'"jev-1.13.0"}'
 
 
@@ -446,20 +453,40 @@ def test_deadline_kills_and_reaps_stalled_http_repeatedly(monkeypatch, handler):
         pytest.skip("precise short-budget injection requires fork; spawn is separately exercised")
     monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic-test-key")
     baseline = {child.pid for child in multiprocessing.active_children()}
+    # Written by the worker when the request reaches the handler. A raw shared
+    # byte, not an Event: the worker is killed with SIGKILL and must not be
+    # able to die holding a lock this process then waits on.
+    reached = multiprocessing.get_context("fork").Value("b", 0, lock=False)
+
+    def stalled(request):
+        reached.value = 1
+        return handler(request)
+
+    begun = 0
     for _ in range(4):
+        reached.value = 0
         started = time.monotonic()
         report = jev.evaluate(
             replace(CONFIG, timeout_seconds=0.05), "prd_review", "source", QUESTIONS,
-            allow_api=True, transport=httpx.MockTransport(handler),
+            allow_api=True, transport=httpx.MockTransport(stalled),
         )
-        assert time.monotonic() - started < 0.25
+        assert time.monotonic() - started < _STALL / 2
         assert report["status"] == "unavailable" and report["reason"] == "timeout"
-        assert report["request_started"] is True and report["used"] is False
+        assert report["used"] is False
+        # The 50 ms budget also pays for starting the worker, and one pause in
+        # either process can spend it first: a full garbage collection of a
+        # heap holding the whole suite takes longer. So a run may truthfully
+        # end with no request begun. What must never happen is a request the
+        # worker did begin being reported as not started.
+        if reached.value:
+            begun += 1
+            assert report["request_started"] is True
         assert report["answers"] == report["usage"] == {}
         assert report["usage_receipt"] == {
             "state": "not_received", "input_tokens": None, "output_tokens": None,
         }
         assert {child.pid for child in multiprocessing.active_children()} == baseline
+    assert begun, "no worker began its request inside the budget in four tries"
 
 
 def test_spawned_worker_success_and_startup_timeout_are_reaped(monkeypatch):
@@ -478,7 +505,7 @@ def test_spawned_worker_success_and_startup_timeout_are_reaped(monkeypatch):
             replace(CONFIG, timeout_seconds=0.01), "prd_review", "source", QUESTIONS,
             allow_api=True, transport=httpx.MockTransport(delayed_worker_response),
         )
-        assert time.monotonic() - started < 0.25
+        assert time.monotonic() - started < _STALL / 2
         assert report["reason"] == "timeout" and report["used"] is False
         assert report["request_started"] is False
         assert {child.pid for child in multiprocessing.active_children()} == baseline
@@ -490,7 +517,7 @@ def test_client_startup_stall_is_bounded_before_request_started(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", "synthetic-test-key")
 
     def stalled_client(**kwargs):
-        time.sleep(0.4)
+        time.sleep(_STALL)
         raise AssertionError("the worker should have been killed before this point")
 
     monkeypatch.setattr(httpx, "Client", stalled_client)
@@ -499,5 +526,5 @@ def test_client_startup_stall_is_bounded_before_request_started(monkeypatch):
         replace(CONFIG, timeout_seconds=0.05), "prd_review", "source", QUESTIONS,
         allow_api=True, transport=httpx.MockTransport(successful_worker_response),
     )
-    assert time.monotonic() - started < 0.25
+    assert time.monotonic() - started < _STALL / 2
     assert report["reason"] == "timeout" and report["request_started"] is False
