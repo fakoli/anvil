@@ -93,6 +93,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil release <claim>` on the claim of a bundle member no longer ends in a
+  traceback. It is refused with one line, exit 1 (`--json`: code
+  `claim_error`), that names the command that does release it:
+  `anvil bundle release <bundle>`. `--force` does not change this. The MCP
+  `release_task` tool reports the same message for a member task.
+- `anvil restore` no longer ends in a traceback when a state file is a
+  symlink, has a second hard link, is not a regular file, or `config.yaml` is
+  missing. It prints one line that names the entry and exits 1, before
+  anything is downloaded.
+- `anvil merge-check` and the merge check in `anvil apply` no longer wait on
+  a terminal password prompt. Their `git fetch origin` now fails at once when
+  the remote needs credentials git cannot find, and the check falls back to
+  the local default branch as before, instead of holding the command for the
+  ten-second timeout.
 - `anvil init --force` no longer refuses with "unsafe recovery artifact" or
   "required recovery artifact is unavailable" when another anvil process
   closes its database connection at the same moment. SQLite removes its

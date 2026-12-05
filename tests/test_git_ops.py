@@ -2245,6 +2245,21 @@ class TestResolveBase:
 
 
 @pytest.mark.slow
+def test_freshness_git_probes_do_not_prompt_on_the_terminal(
+    git_repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fetch that needs a password must fail at once. Git asks on the
+    terminal, not on stdin, so without this setting the probe would wait for
+    a person until its timeout."""
+    monkeypatch.delenv("GIT_TERMINAL_PROMPT", raising=False)
+    result = freshness_mod._run_git(
+        ["-c", "alias.prompt-setting=!echo $GIT_TERMINAL_PROMPT", "prompt-setting"],
+        git_repo,
+    )
+    assert result is not None
+    assert result.stdout.strip() == "0", (result.stdout, result.stderr)
+
+
 class TestCheckFreshness:
     def test_up_to_date_branch_reports_zero_behind(self, git_repo: Path) -> None:
         _git(git_repo, "branch", "feature")

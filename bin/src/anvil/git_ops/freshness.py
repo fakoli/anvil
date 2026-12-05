@@ -19,6 +19,7 @@ failed.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -94,6 +95,9 @@ def _run_git(
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=_GIT_TIMEOUT_SECONDS,
+            # A fetch that needs a password asks on the terminal, not on
+            # stdin, and would hold the command until the timeout.
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
     except (subprocess.TimeoutExpired, OSError, ValueError):
         return None

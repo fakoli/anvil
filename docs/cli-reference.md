@@ -1040,7 +1040,9 @@ Emits a `claim.released` event with the optional reason.
 
 - `0` — claim released.
 - `1` — `CLAIM_ID` not found, already released, or owned by another actor
-  without `--force`.
+  without `--force`; or the claim belongs to a bundle member, with or without
+  `--force`. A member's claim is released with its bundle, by the coordinator:
+  `anvil bundle release <bundle>`.
 
 **Example:**
 

@@ -995,6 +995,25 @@ class ClaimManager:
 
         terminal_statuses = {ClaimStatus.released, ClaimStatus.force_released}
 
+        # A bundle member's claim is held by the bundle's coordinator claim and
+        # is released with it; the event check refuses it, with or without
+        # force. Say so here, as the error every caller already reports.
+        if claim.bundle_claim_id is not None and claim.status not in terminal_statuses:
+            bundle_id = next(
+                (
+                    bundle_claim.bundle_id
+                    for bundle_claim in self._backend.list_bundle_claims()
+                    if bundle_claim.id == claim.bundle_claim_id
+                ),
+                "<bundle_id>",
+            )
+            raise ClaimError(
+                f"Claim '{claim_id}' (task {claim.task_id}) is a member of bundle "
+                f"'{bundle_id}' and is released with it, by the bundle's coordinator: "
+                f"`anvil bundle release {bundle_id}` (over MCP: `release_task` with "
+                f"task_id='{bundle_id}' and target_kind='bundle')."
+            )
+
         if force:
             if claim.status in terminal_statuses:
                 raise ClaimError(

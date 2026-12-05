@@ -124,10 +124,24 @@ def _require_safe_restore_paths(state_dir: Path) -> None:
     from anvil.cli.repair import _safe_state_directory
     from anvil.state.sqlite import _STATE_OPERATION_TOKEN
 
-    _safe_state_directory(state_dir)
-    for name in ("state.db", "events.jsonl", "config.yaml", _STATE_OPERATION_TOKEN):
-        _regular(state_dir / name, required=name == "config.yaml")
-    _safe_sidecars(state_dir / "state.db")
+    # The checks refuse with a RuntimeError; name the entry they refused.
+    checking = str(state_dir)
+    try:
+        _safe_state_directory(state_dir)
+        for name in ("state.db", "events.jsonl", "config.yaml", _STATE_OPERATION_TOKEN):
+            checking = str(state_dir / name)
+            _regular(state_dir / name, required=name == "config.yaml")
+        checking = f"{state_dir / 'state.db'}-wal, -shm or -journal"
+        _safe_sidecars(state_dir / "state.db")
+    except RuntimeError as exc:
+        typer.echo(
+            f"Error: restore refused: {exc}: {checking}. Restore works only on a "
+            "state directory whose files are regular files with one name each "
+            "(no symlink, hard link or directory in their place); config.yaml "
+            "must exist.",
+            err=True,
+        )
+        raise typer.Exit(code=1) from None
 
 
 def _publish_restore(
