@@ -1096,7 +1096,8 @@ def _git_list_worktrees(cwd: Path) -> list[dict[str, str]]:
         return []
     out: list[dict[str, str]] = []
     current: dict[str, str] = {}
-    for line in r.stdout.splitlines():  # as printed: a path may end in a space
+    for line in r.stdout.splitlines():
+        line = line.rstrip()
         if not line:
             if current:
                 out.append(current)
