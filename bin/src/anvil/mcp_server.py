@@ -3651,8 +3651,13 @@ def plan_tasks(
         )
 
         if classification.unsafe_task_orphans and not prune_force:
+            claim_ids = {
+                c.task_id: c.bundle_claim_id or c.id
+                for c in backend.list_active_claims()
+            }
             blocked = ", ".join(
                 f"{t.id}({t.status.value})"
+                + (f" [claim {claim_ids[t.id]}]" if t.id in claim_ids else "")
                 for t in classification.unsafe_task_orphans
             )
             raise ToolError(

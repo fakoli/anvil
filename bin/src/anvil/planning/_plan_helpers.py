@@ -166,31 +166,58 @@ def orphan_prune_advice(
     """What a caller can truthfully do about orphan tasks past ``ready``.
 
     ``task.deleted`` refuses a task with any claim, evidence or bundle
-    membership row, forced or not (``SqliteBackend._check_task_deleted``), and
-    one refused deletion refuses the whole planning batch.
+    membership row, and a task that another task in state was closed as a
+    duplicate of, forced or not (``SqliteBackend._check_task_deleted``); one
+    refused deletion refuses the whole planning batch.
     """
     protected = (
         {claim.task_id for claim in backend.list_claims()}
         | {evidence.task_id for evidence in backend.list_evidence()}
         | {tid for bundle in backend.list_bundles() for tid in bundle.task_ids}
     )
-    orphans = classification.safe_task_orphans + classification.unsafe_task_orphans
-    kept = [task.id for task in orphans if task.id in protected]
-    if not kept:
+    closed_as_duplicate_of: dict[str, list[str]] = {}
+    for task in backend.list_tasks():
+        if task.closure is not None and task.closure.duplicate_of:
+            closed_as_duplicate_of.setdefault(task.closure.duplicate_of, []).append(task.id)
+    # A forced run deletes the orphans in this order (``build_prune_event_drafts``)
+    # and checks each delete after the one before it: a closed duplicate that
+    # goes first no longer holds the task it pointed at.
+    kept: list[str] = []
+    held: dict[str, list[str]] = {}
+    gone: set[str] = set()
+    for task in classification.safe_task_orphans + classification.unsafe_task_orphans:
+        holders = [t for t in closed_as_duplicate_of.get(task.id, []) if t not in gone]
+        if task.id in protected:
+            kept.append(task.id)
+        elif holders:
+            held[task.id] = holders
+        else:
+            gone.add(task.id)
+    if not kept and not held:
         return (
             "Put each task back in the PRD source, or re-run with "
             f"{force_option} to delete them despite the status."
         )
-    advice = (
-        f"{', '.join(kept)} cannot be deleted, not even with {force_option}: "
-        "claim, evidence or bundle history outlives the task. Put each one "
-        "back in the PRD source, then re-parse and plan again. Releasing a "
-        "claim or completing the work stops or finishes the work; it does "
-        "not make the task deletable."
+    parts = []
+    if kept:
+        parts.append(
+            f"{', '.join(kept)} cannot be deleted, not even with {force_option}: "
+            "claim, evidence or bundle history outlives the task."
+        )
+    parts.extend(
+        f"{task_id} cannot be deleted, with or without {force_option}, while "
+        f"a task closed as its duplicate ({', '.join(holders)}) is in state."
+        for task_id, holders in held.items()
     )
-    if any(task.id not in protected for task in classification.unsafe_task_orphans):
-        advice += f" After that, {force_option} deletes the other orphan(s)."
-    return advice
+    parts.append("Put each one back in the PRD source, then re-parse and plan again.")
+    if kept:
+        parts.append(
+            "Releasing a claim or completing the work stops or finishes the "
+            "work; it does not make the task deletable."
+        )
+    if any(task.id in gone for task in classification.unsafe_task_orphans):
+        parts.append(f"After that, {force_option} deletes the other orphan(s).")
+    return " ".join(parts)
 
 
 def planning_refusal_text(exc: Exception) -> str:
