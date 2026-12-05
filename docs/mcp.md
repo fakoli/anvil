@@ -1322,8 +1322,11 @@ has at least one task, `use_llm` has no effect — the deterministic parse is al
 
 `prune_force`: tasks that were in state.db but are absent from the re-parsed PRD are orphans.
 If any orphan has advanced past `ready` status (claimed, in progress, needs review, etc.),
-the tool raises `ToolError` rather than silently discarding claim/evidence history — pass
-`prune_force=true` to delete them anyway (the audit trail is preserved either way).
+the tool raises `ToolError` rather than silently discarding the task — pass
+`prune_force=true` to delete them anyway (the event log is preserved either way).
+A task that has any claim, evidence or bundle membership on record is never deleted,
+with or without `prune_force`: the call is refused until the task is back in the PRD
+source and the PRD has been parsed again.
 
 `prd_id`: PRD partition to plan (multi-PRD). A non-default id reads its portable source under the resolved `prds/` directory,
 scopes orphan-prune to that partition, and stamps the partition into every feature/task

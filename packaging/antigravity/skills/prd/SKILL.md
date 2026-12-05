@@ -272,8 +272,8 @@ Here is the safe sequence for a revision:
 Safety is built into the deletion path:
 
 - Tasks in `proposed`, `drafted`, or `ready` status delete cleanly — these statuses carry no claim or evidence history worth preserving.
-- Tasks in `claimed`, `in_progress`, `needs_review`, or beyond cause `plan` to **fail loudly** (exit 1) with a clear list of which tasks block the prune and how to resolve. The agent must NOT silently bypass this; surface the list to the user and ask whether to release the affected claims, complete the work, or re-run `plan --prune-force` (which deletes the task row but leaves audit history in `events.jsonl`, `claims`, and `evidence`).
-- Tasks that have any `claims` or `evidence` rows can NEVER be deleted at the SQL layer (schema FK RESTRICT — `--prune-force` does not override). The audit history outlives the task; if you really want the orphan gone, accept that the row remains and the data is reachable via `events.jsonl`.
+- Tasks in `claimed`, `in_progress`, `needs_review`, or beyond cause `plan` to **fail loudly** (exit 1) with a clear list of which tasks block the prune and how to resolve. The agent must NOT silently bypass this; surface the list to the user and ask whether to put the tasks back in the PRD source or re-run `plan --prune-force` (which deletes the task row and leaves the event history in `events.jsonl`). Releasing a claim or completing the work does not make a task deletable.
+- Tasks that have any `claims`, `evidence` or bundle membership rows can NEVER be deleted at the SQL layer (schema FK RESTRICT — `--prune-force` does not override). The audit history outlives the task, and `plan` is refused for as long as such a task is missing from the PRD source: put it back in the source, re-parse, and plan again.
 
 Before re-parsing while active claims exist:
 

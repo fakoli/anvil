@@ -205,7 +205,7 @@ poll is not required. A missed heartbeat does not immediately lose the claim —
 the lease detector runs on the next coordination operation. Once the lease
 expires, the task returns to `ready` and any agent can claim it.
 
-Only the owning actor can renew a claim. To release another actor's stale claim, use `release --force` (Step 8).
+Only the owning actor can renew a claim. To take a task from another actor's active claim, use `release --force` (Step 8). An expired claim has already returned its task.
 
 ---
 
@@ -253,7 +253,7 @@ To release a claim held by a different actor (use sparingly — logged in audit 
 anvil release C0FCF72C8 --force
 ```
 
-`--force` bypasses the actor-ownership check and also allows releasing claims in non-`active` states (e.g., `stale`). Every forced release is recorded with the releasing actor's identity.
+`--force` bypasses the actor-ownership check and also allows closing a claim that is already `stale`. That is refused when another claim holds the task by then, because it would take the task away from that holder. Every forced release is recorded with the releasing actor's identity.
 
 ---
 

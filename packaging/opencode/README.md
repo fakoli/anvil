@@ -10,7 +10,7 @@ anvil install opencode --write
 ```
 
 This merges the `anvil` server into your `opencode.json` with the **real**
-absolute path to `bin/anvil-mcp`, and drops `AGENTS.md` at your project root.
+absolute path to `bin/anvil-mcp`. It writes no other file.
 Drop `--write` for a dry-run that prints exactly what it would do.
 
 ## Manual

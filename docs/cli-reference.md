@@ -599,9 +599,12 @@ regress tasks that have already advanced past `drafted`.
 - `--prune-force` *(flag)* — force-delete orphan tasks (removed from
   `prd.md`) that have already advanced past `ready` status (claimed /
   in_progress / needs_review / etc.). Without it, such orphans make `plan`
-  fail loudly so the user can release/complete them first; events/evidence/
-  reviews are preserved as audit history either way — only the task row is
-  deleted.
+  fail loudly. Events are preserved as audit history either way — only the
+  task row is deleted. The flag does not delete a task that has any claim,
+  evidence or bundle membership on record: that history outlives the task,
+  `plan` is refused with or without the flag, and releasing the claim or
+  completing the work does not change that. Put such a task back in the PRD
+  source, then re-parse and plan again.
 - `--bundles` *(flag)* — also report deterministic coordinator bundle
   proposals, review cost, checkpoints, and throughput-limit breaches.
 - `--acknowledge-bundle-limits` *(flag)* — audit explicit acceptance of an

@@ -300,9 +300,10 @@ def plan(
             "Force-delete orphan tasks that have advanced past 'ready' "
             "status (claimed / in_progress / needs_review / etc.). Without "
             "this flag, orphans in those statuses cause plan to fail "
-            "loudly so the user can release/complete them first. With "
-            "this flag, the audit trail (events + evidence + reviews) is "
-            "preserved but the task row itself is deleted. Use with care."
+            "loudly. With this flag the task row is deleted and the event "
+            "history is kept. A task with any claim, evidence or bundle "
+            "membership on record is never deleted, with or without this "
+            "flag: put it back in the PRD source instead. Use with care."
         ),
     ),
     propose_bundles: bool = typer.Option(  # noqa: B008

@@ -107,9 +107,11 @@ preserves the original claimant, so the history is not lost.
 To resume work yourself, run `anvil claim T001` again. If another
 actor claimed it in the meantime, the call exits non-zero with
 `Task 'T001' cannot be claimed: status is 'claimed', expected 'ready'`; to
-take it over, run `anvil release <claim-id> --force` and then claim again
-(logged in the audit trail), or run `anvil next` to pick a different
-ready task.
+take it over, force-release the claim that holds the task now
+(`anvil release <their-claim-id> --force`) and then claim again (logged in
+the audit trail), or run `anvil next` to pick a different ready task. Your
+own expired claim no longer holds the task: force-releasing that one while
+another claim holds the task is refused.
 
 Default lease is 240 minutes (configurable in the resolved `config.yaml`); the lease is extended
 by `anvil renew <claim-id>` or by the MCP `renew_claim` tool, once progress
