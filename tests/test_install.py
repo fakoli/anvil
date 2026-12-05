@@ -977,11 +977,13 @@ def test_rollback_puts_back_the_users_own_server_of_the_same_name(
     assert json.loads(cfg.read_text())["mcpServers"]["anvil"] != own
     _edit_servers(cfg, later={"command": "y"})
 
-    _rollback_cursor()
+    output = " ".join(_rollback_cursor().split())
 
+    assert "The `anvil` server the file held before the install was put back." in output
     assert json.loads(cfg.read_text()) == {
         "mcpServers": {"anvil": own, "later": {"command": "y"}}
     }
+    assert not Path(f"{cfg}.anvil-bak").exists()
 
 
 def test_rollback_leaves_a_config_that_no_longer_parses(sandbox: dict[str, Path]) -> None:
@@ -1130,16 +1132,79 @@ def test_rollback_keeps_the_backup_when_the_rewrite_fails(
     _install_cursor()
     _edit_servers(cfg, later={"command": "y"})
     real = Path.write_text
+    original = Path(f"{cfg}.anvil-bak").read_text()
 
     def full(self: Path, *args: object, **kwargs: object) -> int:
         if self == cfg:
+            cfg.write_bytes(b"")  # opening the file for writing empties it
             raise OSError(28, "No space left on device")
         return real(self, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(Path, "write_text", full)
     result = runner.invoke(app, ["install", "cursor", "--rollback"])
     assert isinstance(result.exception, OSError)
-    assert Path(f"{cfg}.anvil-bak").is_file()
+    assert Path(f"{cfg}.anvil-bak").read_text() == original
+
+    # Running it again must not take the emptied file for the user's edit.
+    monkeypatch.setattr(Path, "write_text", real)
+    assert "# restored:" in _rollback_cursor()
+    assert cfg.read_text() == original
+    assert not Path(f"{cfg}.anvil-bak").exists()
+
+
+@pytest.mark.parametrize("emptied", ["", "\n"])
+def test_rollback_puts_the_backup_back_over_an_emptied_config(
+    sandbox: dict[str, Path], emptied: str
+) -> None:
+    """An empty file holds no edit to keep. Writing `{}` over it and deleting
+    the backup would lose everything the file held before the install."""
+    cfg = _cursor_config(sandbox, {"other": {"command": "x"}})
+    original = cfg.read_text()
+    _install_cursor()
+    cfg.write_text(emptied)
+    assert "# restored:" in _rollback_cursor()
+    assert cfg.read_text() == original
+    assert not Path(f"{cfg}.anvil-bak").exists()
+
+
+def test_rollback_rewrites_text_that_json_can_only_carry_escaped(
+    sandbox: dict[str, Path],
+) -> None:
+    """Text is written as it is, not as `\\u` escapes. Half of a surrogate pair
+    is the exception: it is valid in JSON only as an escape, and used to stop
+    rollback after the file had been emptied."""
+    cfg = _cursor_config(sandbox, {"other": {"command": "x"}})
+    _install_cursor()
+    data = json.loads(cfg.read_text())
+    data["label"] = "café"
+    cfg.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    assert "# stripped:" in _rollback_cursor()
+    assert '"label": "café"' in cfg.read_text(encoding="utf-8")
+
+    _install_cursor()
+    data = json.loads(cfg.read_text())
+    data["label"] = "cut \ud83d"
+    cfg.write_text(json.dumps(data))  # written as the escape
+    assert "# stripped:" in _rollback_cursor()
+    kept = json.loads(cfg.read_text(encoding="utf-8"))
+    assert kept == {"mcpServers": {"other": {"command": "x"}}, "label": "cut \ud83d"}
+
+
+@pytest.mark.parametrize("table", [[], "none"])
+def test_rollback_keeps_the_backup_when_the_server_table_is_no_longer_an_object(
+    sandbox: dict[str, Path], table: object
+) -> None:
+    """The user's own `anvil` server cannot go back into a table that is now a
+    list or a string. Rollback used to stop with a TypeError on every run."""
+    own = {"command": "my-own-anvil"}
+    cfg = _cursor_config(sandbox, {"anvil": own})
+    bak = Path(f"{cfg}.anvil-bak")
+    _install_cursor()
+    cfg.write_text(json.dumps({"mcpServers": table}))
+    output = " ".join(_rollback_cursor().split())
+    assert "# stripped:" in output and f"is kept at {bak}" in output
+    assert json.loads(cfg.read_text()) == {"mcpServers": table}
+    assert json.loads(bak.read_text()) == {"mcpServers": {"anvil": own}}
 
 
 def test_rollback_deletes_a_created_config_that_holds_only_what_install_wrote(

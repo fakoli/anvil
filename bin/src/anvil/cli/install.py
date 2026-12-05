@@ -966,6 +966,13 @@ def _split_anvil(path: Path, client: str) -> tuple[dict[str, Any], Any, bool] | 
     return doc, entry, servers is None or isinstance(servers, dict)
 
 
+def _blank(path: Path) -> bool:
+    try:
+        return not path.read_bytes().strip()
+    except OSError:
+        return False
+
+
 def _same(a: Any, b: Any) -> bool:
     """Whether two JSON values would be written the same. ``==`` is not enough:
     Python treats ``1`` and ``true`` as equal."""
@@ -979,10 +986,18 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
     anvil's server, still holds what the backup holds; a file anvil created is
     deleted only when it holds nothing else. Otherwise the file was edited
     after the install, or the backup is a leftover from an earlier run: only
-    anvil's server is taken out and the rest of the file is kept. A file that
-    can no longer be read as a JSON object is left alone.
+    anvil's server is taken out and the rest of the file is kept. An empty
+    file has nothing to keep and gets the backup back. Any other file that can
+    no longer be read as a JSON object is left alone.
     """
     top_key = CLIENTS[client][0]
+    if bak is not None and _blank(path):
+        # Nothing of the user's is in the file (an interrupted write leaves it
+        # like this), so putting the copy from before the install back loses
+        # nothing.
+        _restore(path, bak)
+        _remove(bak)
+        return {"action": "restored"}
     now = _split_anvil(path, client)
     if now is None:
         kept = f" The copy from before the install is kept at {bak}." if bak else ""
@@ -999,6 +1014,7 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
     seed.pop(top_key, None)
     only_anvil = _same(doc, {}) or _same(doc, seed)
     note = None
+    keep_bak = False
     if bak is None:  # anvil created the file
         if only_anvil:
             _remove(path)
@@ -1020,20 +1036,30 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
             _restore(path, bak)
             _remove(bak)
             return {"action": "restored"}
-        if was is not None and was[2]:
-            # The user's own server of that name from before the install. An
-            # entry equal to the one being removed is anvil's own, from an
-            # earlier install whose record is gone.
-            if was[1] is not None and not _same(was[1], now[1]):
-                doc.setdefault(top_key, {})[_SERVER_ID] = was[1]
-        else:
+        # A server of that name from before the install goes back in. An
+        # entry equal to the one being removed is anvil's own, from an earlier
+        # install whose record is gone.
+        own = was[1] if was is not None and was[2] else None
+        put_back = own is not None and not _same(own, now[1])
+        if was is None or not was[2] or (put_back and not now[2]):
+            keep_bak = True
             note = (
                 "The copy from before the install could not be merged back "
                 f"and is kept at {bak}."
             )
-    # Written before the backup is removed, so a failed write loses nothing.
-    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    if bak is not None and note is None:
+        elif put_back:
+            doc.setdefault(top_key, {})[_SERVER_ID] = own
+            note = f"The `{_SERVER_ID}` server the file held before the install was put back."
+    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # half of a surrogate pair: only the escaped form can be written
+        text = json.dumps(doc, indent=2) + "\n"
+    # ponytail: written in place, as install writes it. A write that fails part
+    # way leaves a cut-off file and the backup; write to a temporary file and
+    # rename it if that ever needs to keep the live copy too.
+    path.write_text(text, encoding="utf-8")
+    if bak is not None and not keep_bak:
         _remove(bak)
     return {"action": "stripped", **({"note": note} if note else {})}
 
