@@ -455,6 +455,11 @@ def _observed_files_block(
         top = repository_top(project_root) or project_root
         project = project_root if _resolve_base_dir(cwd) == project_root else top
         prefix = project.relative_to(top).as_posix()
+        # A full path reported from the claim's own worktree names the same
+        # file when the evidence is read from another checkout of the project.
+        tops = [top]
+        if claim is not None and claim.worktree_path:
+            tops.append(Path(claim.worktree_path).resolve())
         return {
             "branch": branch,
             "base_ref": base_ref,
@@ -462,7 +467,7 @@ def _observed_files_block(
                 [_from_top(name, prefix) for name in files],
                 claim.expected_files if claim is not None else [],
                 [
-                    _project_relative(path, top, prefix)
+                    _project_relative(path, tops, prefix)
                     for path in (evidence.files_changed if evidence is not None else [])
                 ],
             ),
@@ -481,17 +486,18 @@ def _from_top(name: str, prefix: str) -> str:
     return posixpath.relpath(f"/{name}", f"/{prefix}")
 
 
-def _project_relative(path: str, top: Path, prefix: str) -> str:
-    """An absolute *path* inside the checkout at *top* as ``_from_top`` names
-    it. Any other path as it was written."""
+def _project_relative(path: str, tops: list[Path], prefix: str) -> str:
+    """An absolute *path* inside one of the checkouts at *tops* as
+    ``_from_top`` names it. Any other path as it was written."""
     import os
 
     if os.path.isabs(path):
         for spelling in (path, os.path.realpath(path)):
-            try:
-                return _from_top(Path(spelling).relative_to(top).as_posix(), prefix)
-            except ValueError:
-                continue
+            for top in tops:
+                try:
+                    return _from_top(Path(spelling).relative_to(top).as_posix(), prefix)
+                except ValueError:
+                    continue
     return path
 
 

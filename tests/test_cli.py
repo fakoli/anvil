@@ -13613,6 +13613,34 @@ class TestObservedFilesSubmitApply:
         ) == clean
         assert _observed_part(_invoke_cmd(repo / "src", ["apply", "T001", "--json"]), clean) == clean
 
+    def test_a_full_path_reported_from_the_claim_worktree_is_read_from_any_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A claim with its own worktree shares its state with the main
+        checkout. A file reported by its full path inside that worktree is
+        the same file when `apply` reads the evidence from the main checkout."""
+        monkeypatch.setenv("ANVIL_STATE_LAYOUT", "workspace")
+        repo = tmp_path / "repo"
+        _observed_project_in(repo, repo)
+        claimed = _invoke_cmd(
+            repo, ["claim", "T001", "--actor", "agent-t001", "--worktree", "--json"]
+        )
+        assert claimed.exit_code == 0, claimed.output
+        claim = json.loads(claimed.output.strip().splitlines()[-1])["data"]["claim"]
+        worktree = Path(claim["worktree_path"])
+        assert worktree.resolve() != repo.resolve()
+        _commit_files(worktree, {"src/app.py": "x\n", "src/util.py": "y\n"}, "T001 work")
+        reported = ",".join(str(worktree / "src" / name) for name in ("app.py", "util.py"))
+        clean = {
+            "files": ["src/app.py", "src/util.py"], "outside_scope": [],
+            "reported_not_changed": [], "changed_not_reported": [],
+            "changed_not_reported_count": 0,
+        }
+        assert _observed_part(
+            _submit_reporting(worktree, "T001", reported, "--json"), clean
+        ) == clean
+        assert _observed_part(_invoke_cmd(repo, ["apply", "T001", "--json"]), clean) == clean
+
     def test_names_are_compared_as_git_gives_them_when_the_top_is_unknown(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
