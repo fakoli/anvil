@@ -1063,12 +1063,12 @@ wrong in setup fails the claim: the exit code stays `0`, the lease is held,
 the worktree is left in place, and the outcome is listed under
 `Worktree setup:`. A `Warning:` goes to stderr for every step that failed or
 timed out and for every `copy` or `link` entry that was refused; the one
-skip without a warning is a source that does not exist in the main checkout.
-With `--json` these warnings are collected in `data.warnings` instead of
-being printed. Interrupting setup (Ctrl-C) kills the running command and
-everything it started, still prints the claim, and exits `130`; a `SIGTERM`
-does the same and exits `143`. Either way the claim is held and has to be
-released like any other.
+`copy` or `link` skip without a warning is a source that does not exist in
+the main checkout. With `--json` these warnings are collected in
+`data.warnings` instead of being printed. Interrupting setup (Ctrl-C) kills
+the running command and everything it started, still prints the claim, and
+exits `130`; a `SIGTERM` does the same and exits `143`. Either way the claim
+is held and has to be released like any other.
 
 With `--json` the same record is `data.worktree_setup`:
 
@@ -1079,9 +1079,11 @@ With `--json` the same record is `data.worktree_setup`:
   `timeout`, `could not start`, `interrupted` (Ctrl-C), `terminated`
   (`SIGTERM`), `error` (an unexpected failure), or `could not copy` /
   `could not link` (an I/O error such as a full disk; `command` is then
-  `copy <path>` or `link <path>`). For `exit N` and `timeout`, `output` is
-  the end of the command's output: at most 4000 characters, after a first
-  line `[output truncated]` when earlier output was cut off. For
+  `copy <path>` or `link <path>`). An interruption or unexpected error
+  before the first command starts, the `copy` and `link` phase included, is
+  recorded with the command `(worktree setup)`. For `exit N` and `timeout`,
+  `output` is the end of the command's output: at most 4000 characters, after
+  a first line `[output truncated]` when earlier output was cut off. For
   `could not start`, `could not copy`, `could not link` and `error` it is the
   error text, and for `interrupted` and `terminated` it is empty.
 
@@ -1111,7 +1113,7 @@ Trust rules:
   repository must not be able to run commands on your machine when you claim
   a task. A tracked config can neither replace nor add to the commands in
   your global config. A project config reached through a symbolic link that
-  sits inside a git work tree counts as tracked. `copy` and `link` may come
+  is itself tracked by git counts as tracked. `copy` and `link` may come
   from a tracked config. The block is merged per key, project over global: a
   project `copy` or `link` list replaces the global list, it does not extend
   it.

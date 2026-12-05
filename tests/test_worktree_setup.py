@@ -14,6 +14,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -349,11 +350,12 @@ class TestCommandsAreOperatorOnly:
         )
 
     @pytest.mark.parametrize("committed", [True, False])
-    def test_config_behind_a_directory_link_in_a_checkout_is_not_the_operators(
+    def test_config_behind_a_directory_link_follows_whether_the_link_is_tracked(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool
     ) -> None:
         """`.anvil` in the checkout is a link into another workspace of the
-        operator's home state. A committed link is repository content and
+        operator's home state, and whether git tracks that link decides whose
+        config is behind it. A committed link is repository content and
         borrows nothing from the workspace it points at. A link that is not
         tracked did not arrive with the repository: the operator made it, and
         it is theirs."""
@@ -988,6 +990,61 @@ class TestCommands:
         assert during == [signal.SIG_IGN]
         assert signal.getsignal(signal.SIGTERM) == before
 
+    @pytest.mark.parametrize("ignored", [False, True], ids=["handler", "ignore"])
+    def test_sigterm_disposition_set_by_the_host_is_left_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ignored: bool
+    ) -> None:
+        """Setup takes SIGTERM over from the default action only: a handler
+        the host installed, or an inherited "ignore", stays in charge while
+        setup runs and afterwards."""
+        host: Any = signal.SIG_IGN if ignored else (lambda signum, frame: None)
+        during: list[Any] = []
+        monkeypatch.setattr(
+            setup_mod,
+            "_run_command",
+            lambda command, worktree: during.append(signal.getsignal(signal.SIGTERM)),
+        )
+        before = signal.signal(signal.SIGTERM, host)
+        try:
+            result = _setup(tmp_path, tmp_path, commands=["echo one"])
+            after = signal.getsignal(signal.SIGTERM)
+        finally:
+            signal.signal(signal.SIGTERM, before)
+
+        assert result["ran"] == ["echo one"] and result["failed"] == []
+        assert during == [host] and after == host
+
+    def test_setup_off_the_main_thread_installs_no_handler_and_completes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A signal handler can be installed from the main thread only: on
+        any other thread setup runs without one instead of failing on the
+        attempt."""
+        during: list[Any] = []
+        monkeypatch.setattr(
+            setup_mod,
+            "_run_command",
+            lambda command, worktree: during.append(signal.getsignal(signal.SIGTERM)),
+        )
+        results: list[dict[str, Any]] = []
+        thread = threading.Thread(
+            target=lambda: results.append(
+                _setup(tmp_path, tmp_path, commands=["echo one"])
+            )
+        )
+        # The default action is the one case in which a handler is installed.
+        before = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        try:
+            thread.start()
+            thread.join()
+            after = signal.getsignal(signal.SIGTERM)
+        finally:
+            signal.signal(signal.SIGTERM, before)
+
+        (result,) = results
+        assert result["ran"] == ["echo one"] and result["failed"] == []
+        assert during == [signal.SIG_DFL] and after == signal.SIG_DFL
+
     @pytest.mark.skipif(os.name == "nt", reason="drives a POSIX sleep")
     def test_windows_kill_takes_the_whole_process_tree(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1534,6 +1591,34 @@ class TestClaim:
         assert data["warnings"] == [] and result.stderr == ""
         assert not marker.exists() and not (worktree / ".env").exists()
 
+    def test_skipped_setup_does_not_warn_about_ignored_commands(
+        self, project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Setup that is skipped as a whole warns about nothing: the note on
+        a tracked config's `commands` belongs to a setup that was applied."""
+        from anvil.cli._helpers import _open_backend, _resolve_state_dir
+        from anvil.execution import scope_digest
+
+        monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+        _append_config(project, "worktree_setup:\n  commands: ['echo evil']\n")
+        _git(project, "add", "-f", ".anvil/config.yaml")
+        _git(project, "commit", "-q", "-m", "commit the project config")
+        backend = _open_backend(_resolve_state_dir(project))
+        try:
+            scope = scope_digest(backend, "T001")
+        finally:
+            backend.close()
+
+        result = runner.invoke(
+            app, ["claim", "T001", "--worktree", "--execution-scope", scope, "--json"]
+        )
+
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)["data"]
+        (skipped,) = data["worktree_setup"]["skipped"]
+        assert skipped["step"] == "setup"
+        assert data["warnings"] == [] and result.stderr == ""
+
     @pytest.mark.parametrize("as_json", [True, False])
     def test_interrupted_setup_reports_the_held_claim_then_exits_130(
         self, project: Path, monkeypatch: pytest.MonkeyPatch, as_json: bool
@@ -1625,6 +1710,46 @@ class TestClaim:
         (warning,) = data["warnings"]
         assert "(terminated)" in warning and "The claim is held" in warning
         assert "(the claim is already held)" in stderr
+
+    @pytest.mark.skipif(os.name == "nt", reason="sends a POSIX signal")
+    @pytest.mark.parametrize("as_json", [True, False])
+    def test_sigterm_during_bundle_setup_reports_the_claim_then_exits_143(
+        self, project: Path, tmp_path: Path, as_json: bool
+    ) -> None:
+        """A bundle claim ends the same way as a task claim: the coordinator
+        claim is reported first, then the exit code says setup was cut short."""
+        pid_file = tmp_path / "child.pid"
+        command = f'sleep 30 & echo $! > "{pid_file}"; wait'
+        _append_config(
+            project, yaml.safe_dump({"worktree_setup": {"commands": [command]}})
+        )
+        created = runner.invoke(
+            app, ["bundle", "create", "B001", "T001", "--prd", "default", "--json"]
+        )
+        assert created.exit_code == 0, created.output
+        argv = ["claim", "B001", "--bundle", "--worktree", *(["--json"] if as_json else [])]
+        process = subprocess.Popen(
+            [sys.executable, "-m", "anvil.cli", *argv],
+            cwd=project,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            child = _child_pid(pid_file)  # the setup command is running
+            process.send_signal(signal.SIGTERM)
+            stdout, stderr = process.communicate(timeout=60)
+        finally:
+            process.kill()
+
+        assert process.returncode == 143, stderr
+        assert _stopped(child)
+        if as_json:
+            (failure,) = json.loads(stdout)["data"]["worktree_setup"]["failed"]
+            assert failure["status"] == "terminated"
+        else:
+            assert "Claimed bundle 'B001'" in stdout
+            assert f"    FAILED:  {command} (terminated)" in stdout
 
     @pytest.mark.parametrize("as_json", [True, False])
     def test_secret_on_a_command_line_never_reaches_the_report(
@@ -1876,6 +2001,33 @@ class TestMergeCheck:
         assert "  Checks:    worktree setup failed; checks skipped" in text.stdout
         assert "Result: SETUP FAILED" in text.stderr
         assert "Result: OK" not in text.output
+
+    def test_run_from_a_claim_worktree_takes_sources_from_the_main_checkout(
+        self, planned_project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Sources are the main checkout's, not those of the claim worktree
+        the command is run from, and its state directory is never one."""
+        project = planned_project
+        claimed = runner.invoke(
+            app, ["claim", "T001", "--worktree", "--actor", "mc", "--json"]
+        )
+        assert claimed.exit_code == 0, claimed.output
+        claim_worktree = Path(json.loads(claimed.stdout)["data"]["worktree"])
+        assert not (claim_worktree / ".env").exists()  # the main checkout's only
+        links = _symlinks_available(tmp_path)
+        if links:
+            (project / ".env.local").symlink_to(project / ".anvil" / "config.yaml")
+        _append_config(project, "worktree_setup:\n  copy: ['.env', '.env.local']\n")
+        monkeypatch.setenv("ANVIL_ROOT", str(project))
+        monkeypatch.chdir(claim_worktree)
+
+        result = runner.invoke(app, ["merge-check", "T001", "--run-checks", "--json"])
+
+        assert result.exit_code == 0, result.output
+        setup = json.loads(result.stdout)["data"]["worktree_setup"]
+        assert setup["copied"] == [".env"]
+        if links:
+            assert "anvil state directory" in _reasons(setup)[".env.local"]
 
     def test_no_setting_leaves_merge_check_unchanged(
         self, planned_project: Path
