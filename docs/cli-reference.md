@@ -1040,7 +1040,9 @@ Emits a `claim.released` event with the optional reason.
 
 - `0` — claim released.
 - `1` — `CLAIM_ID` not found, already released, or owned by another actor
-  without `--force`.
+  without `--force`; or the state checks refuse the release (`--json`: code
+  `event_rejected`). One such case is a stale claim whose task another claim
+  now holds: releasing it would take the task away from that holder.
 
 **Example:**
 
