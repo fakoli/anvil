@@ -22,6 +22,21 @@ class TaskAction(StrEnum):
     close = "close"
 
 
+def _one_line(error: ValidationError) -> str:
+    """What the closure model refused, as one line, each part under the flag
+    the value came from. The model's own text is several lines and ends in a
+    link to its documentation."""
+    parts = []
+    for item in error.errors():
+        text = item["msg"].removeprefix("Value error, ")
+        if not item["loc"]:
+            parts.append(text)
+            continue
+        flag = "--" + str(item["loc"][0]).replace("_", "-")
+        parts.append(f"{flag} is required" if item["input"] is None else f"{flag}: {text}")
+    return "; ".join(parts)
+
+
 def task_action(
     task_id: str = typer.Argument(..., help="Canonical task ID (PRD:T001 for a named campaign)."),
     action: TaskAction = typer.Argument(...),  # noqa: B008
@@ -72,7 +87,9 @@ def task_action(
             )
         else:
             typer.echo(f"{result.id}: {result.status.value}")
-    except (EventRejected, ValidationError) as error:
+    except ValidationError as error:
+        fail_with("task-action", _one_line(error), code="transition_refused")
+    except EventRejected as error:
         fail_with("task-action", str(error), code="transition_refused")
     finally:
         backend.close()
