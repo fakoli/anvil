@@ -4845,8 +4845,6 @@ class TestPlan:
         assert result.exit_code == 0
         # The empty-heading note is for a PRD with no tasks, not this one.
         assert "Note:" not in result.output
-        # The empty-heading note is for a PRD with no tasks, not this one.
-        assert "Note:" not in result.output
 
         list_result = _invoke_cmd(tmp_path, ["list"])
         assert list_result.exit_code == 0
