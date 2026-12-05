@@ -6,8 +6,10 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -515,3 +517,61 @@ def test_preopened_backend_survives_resumed_in_place_publication(
 
     finally:
         peer.close()
+
+
+@pytest.mark.parametrize("seen_as", ["missing", "unlinked"])
+def test_sidecar_removed_during_the_check_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen_as: str
+) -> None:
+    """SQLite removes `-wal` and `-shm` when the last connection closes, in
+    any process. A stat that lands mid-removal either misses the file or
+    reports a link count of zero; both mean the file is gone, not unsafe."""
+    state_db = tmp_path / "state.db"
+    wal = Path(f"{state_db}-wal")
+    wal.touch()
+    _fake_lstat(monkeypatch, wal, None if seen_as == "missing" else stat.S_IFREG)
+
+    local_event_repair._safe_sidecars(state_db)
+    assert local_event_repair._regular(wal, required=False) is None
+    with pytest.raises(local_event_repair._Refusal, match="unavailable"):
+        local_event_repair._regular(wal)
+
+
+@pytest.mark.parametrize("kind", [stat.S_IFLNK, stat.S_IFDIR])
+def test_link_or_directory_reported_with_no_links_is_still_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: int
+) -> None:
+    """A zero link count excuses a regular file only. Where lstat cannot
+    open an entry it reports zero as well, and the entry may be a link."""
+    state_db = tmp_path / "state.db"
+    wal = Path(f"{state_db}-wal")
+    wal.touch()
+    _fake_lstat(monkeypatch, wal, kind)
+
+    with pytest.raises(local_event_repair._Refusal, match="unsafe recovery artifact"):
+        local_event_repair._safe_sidecars(state_db)
+
+
+def _fake_lstat(
+    monkeypatch: pytest.MonkeyPatch, target: Path, kind: int | None
+) -> None:
+    """Make lstat of *target* miss it (None) or report *kind* with no links."""
+    real_lstat = Path.lstat
+
+    def lstat(self: Path) -> object:
+        if self != target:
+            return real_lstat(self)
+        if kind is None:
+            raise FileNotFoundError(self)
+        return SimpleNamespace(st_mode=kind | 0o600, st_nlink=0)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+
+def test_hard_linked_sidecar_is_still_refused(tmp_path: Path) -> None:
+    state_db = tmp_path / "state.db"
+    wal = Path(f"{state_db}-wal")
+    wal.touch()
+    os.link(wal, tmp_path / "alias")
+    with pytest.raises(local_event_repair._Refusal, match="unsafe recovery artifact"):
+        local_event_repair._safe_sidecars(state_db)
