@@ -169,9 +169,10 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   the scan runs from another checkout. An `agent/…` branch whose task is gone
   is likewise no longer reported as an `orphan_branch` while one of the
   left-out checkouts is on it, since git cannot delete a branch that is
-  checked out. A checkout whose directory name ends in a space is now read
-  with that space; it used to be cut off, so the path matched nothing and the
-  suggested command named a different directory.
+  checked out. A worktree whose directory name ends in a space is now read
+  with that space; it used to be cut off, so the suggested command named a
+  directory that is no worktree and `anvil sync --fix` failed on such a
+  leftover on every run.
 - Deleting an enrolled standalone clone no longer blocks unrelated claims. The
   root registry now loads a historical record whose checkout and Git common
   directory are both gone; existing checkouts and unfinished reservations keep

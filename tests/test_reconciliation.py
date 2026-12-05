@@ -464,12 +464,11 @@ class TestOrphanPacket:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.slow
 def test_worktree_paths_are_read_as_git_prints_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A directory name may end in a space. Cutting it off made the path match
-    no recorded checkout, and pointed ``--fix`` at a different directory."""
+    """A directory name may end in a space. Cut off, the path named no
+    worktree, so ``--fix`` failed on a leftover in such a directory."""
     from anvil.sync.reconciliation import _git_list_worktrees
 
     printed = (
@@ -486,6 +485,7 @@ def test_worktree_paths_are_read_as_git_prints_them(
     ]
 
 
+@pytest.mark.slow
 class TestOrphanWorktree:
     """Worktrees pointing at ``agent/t*-*`` branches whose task/claim is gone."""
 
