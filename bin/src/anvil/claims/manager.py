@@ -1007,6 +1007,14 @@ class ClaimManager:
                 ),
                 "<bundle_id>",
             )
+            if claim.status != ClaimStatus.active:
+                # The coordinator's lease expired and took the members with
+                # it; `anvil bundle release` changes nothing by then.
+                raise ClaimError(
+                    f"Claim '{claim_id}' (task {claim.task_id}) is a member of bundle "
+                    f"'{bundle_id}' and is {claim.status.value}: it ended with the "
+                    "bundle's coordinator claim, so there is nothing to release."
+                )
             raise ClaimError(
                 f"Claim '{claim_id}' (task {claim.task_id}) is a member of bundle "
                 f"'{bundle_id}' and is released with it, by the bundle's coordinator: "
