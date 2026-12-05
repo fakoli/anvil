@@ -1321,11 +1321,12 @@ has at least one task, `use_llm` has no effect — the deterministic parse is al
 | `prd_id`      | `string \| null` | no       | `null`       |
 
 `prune_force`: tasks that were in state.db but are absent from the re-parsed PRD are orphans.
-An orphan that has any claim, evidence or bundle membership on record, or that another
-task was closed as a duplicate of, is never deleted, with or without `prune_force`,
-whatever its status: the tool raises `ToolError` until the task is back in the PRD source.
-Every task that is claimed, in progress or in review has a
-claim on record, so the first case covers all of them. Of the other orphans, one in `proposed`,
+An orphan that has any claim, evidence or bundle membership on record is never deleted,
+with or without `prune_force`, whatever its status: the tool raises `ToolError` until the
+task is back in the PRD source. Every task that is claimed, in progress or in review has a
+claim on record, so this covers all of them. An orphan that another task was closed as a
+duplicate of is refused as well, with or without `prune_force`, for as long as that other
+task is still in state. Of the other orphans, one in `proposed`,
 `drafted` or `ready` status is deleted. One in a later status (a task closed before it was
 ever claimed, for example) makes the tool raise `ToolError` rather than silently discarding
 the task — pass `prune_force=true` to delete it anyway (the event log is preserved either way).
