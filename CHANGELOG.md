@@ -114,6 +114,13 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   replacement, whatever the locale's encoding, so a non-ASCII path or branch
   name also reads correctly where the locale is not UTF-8. The `anvil apply`
   merge gate, which skipped itself on that error, now reads the conflict.
+- `anvil install <harness> --write` no longer ends with "Backed up originals
+  to <file>.anvil-bak" when no backup exists. It names the backup only when a
+  file you already had was copied aside. When it only created files, or only
+  recorded the harness's own commands (whether or not that harness's CLI was
+  there to run them), it prints the rollback hint alone. When there is nothing
+  to undo (for example `gemini`, `continue` and `goose`) it says "Nothing was
+  written".
 
 ## [0.6.27] - 2026-11-16
 
