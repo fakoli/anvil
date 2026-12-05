@@ -27,7 +27,9 @@ primary check: what cannot be probed is listed as skipped, with a reason.
 Each probed sibling also gets a second, weaker verdict: the shared surfaces
 (a migrations directory, a package manifest, a lockfile) that both branches
 changed since the base. Such changes can merge textually and still clash, so
-they are listed for a look by hand. A heuristic, and advisory like the rest.
+they are listed for a look by hand. A file that is the same on both branch
+tips is left out: it came from history the two branches share, not from two
+changes. A heuristic, and advisory like the rest.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -49,6 +52,7 @@ from anvil.git_ops.freshness import (
     FreshnessReport,
     changed_files,
     check_freshness,
+    differing_files,
     missing_ref_reason,
     probe_conflicts,
     resolve_base,
@@ -71,7 +75,8 @@ _MAX_SIBLINGS = 20
 # back to a caller that runs this command under its own timeout.
 _SIBLING_BUDGET_SECONDS = 60
 
-# Paths printed per list in text mode. JSON has them all.
+# Paths printed per list in text mode, and surfaces per sibling. JSON has
+# them all.
 _MAX_FILES_SHOWN = 10
 
 
@@ -168,39 +173,72 @@ def _sibling_branches(
 
 
 def _changes(
-    base_ref: str | None, branch: str, cwd: Path
+    read: Callable[..., tuple[list[str] | None, str | None]],
+    first: str | None,
+    second: str,
+    cwd: Path,
 ) -> tuple[list[str] | None, str | None]:
-    """``changed_files`` for the advisory pass: an unresolved base is a
-    reason like any other, and nothing raises."""
-    if base_ref is None:
+    """``changed_files`` or ``differing_files`` for the advisory pass: an
+    unresolved base is a reason like any other, and nothing raises."""
+    if first is None:
         return None, "no base ref"
     try:
-        return changed_files(base_ref, branch, cwd=cwd)
+        return read(first, second, cwd=cwd)
     except Exception as exc:  # noqa: BLE001 — advisory, see _probe_siblings
         return None, f"changed files not read ({type(exc).__name__}: {exc})"
 
 
-def _shared_surfaces(
-    own: list[str], theirs: list[str], conflicted: set[str]
-) -> list[dict[str, object]]:
-    """Surfaces that both change sets touch, ordered by key.
+def _by_surface(paths: list[str]) -> dict[str, list[str]]:
+    """The paths that belong to a shared surface, grouped by its key."""
+    by_key: dict[str, list[str]] = {}
+    for path in paths:
+        key = surface_key(path)
+        if key is not None:
+            by_key.setdefault(key, []).append(path)
+    return by_key
 
-    A path already reported as a textual conflict is left out of both sides:
-    that verdict is the stronger one and is not repeated here.
+
+def _shared_surfaces(
+    own: dict[str, list[str]],
+    branch: str,
+    other: str,
+    base_ref: str | None,
+    conflicted: list[str],
+    cwd: Path,
+) -> tuple[list[dict[str, object]] | None, str | None]:
+    """Surfaces both *branch* (grouped in *own*) and *other* changed, ordered
+    by key; or ``(None, reason)`` when git cannot say.
+
+    Two kinds of path are left out of both sides. One already reported as a
+    textual conflict: that verdict is the stronger one and is not repeated.
+    And one that is the same file on both branch tips: both diffs against
+    the base list everything the branches inherited together (commits the
+    base does not have yet, a branch stacked on the other, a third branch
+    merged into both), and that is one change, not two that can clash.
     """
-    sides: list[dict[str, list[str]]] = []
-    for paths in (own, theirs):
-        by_key: dict[str, list[str]] = {}
-        for path in paths:
-            key = None if path in conflicted else surface_key(path)
-            if key is not None:
-                by_key.setdefault(key, []).append(path)
-        sides.append(by_key)
-    mine, other = sides
-    return [
-        {"surface": key, "files": mine[key], "sibling_files": other[key]}
-        for key in sorted(mine.keys() & other.keys())
-    ]
+    their_files, why = _changes(changed_files, base_ref, other, cwd)
+    if their_files is None:
+        return None, why
+    theirs = _by_surface(their_files)
+    keys = sorted(own.keys() & theirs.keys())
+    if not keys:
+        return [], None
+    # The tips, not `<branch>...<other>`: a three-dot diff between the two
+    # would count what the base gained after a stale *branch* forked as the
+    # sibling's change.
+    differing, why = _changes(differing_files, branch, other, cwd)
+    if differing is None:
+        return None, why
+    counted = set(differing).difference(conflicted)
+    surfaces: list[dict[str, object]] = []
+    for key in keys:
+        files = [path for path in own[key] if path in counted]
+        sibling_files = [path for path in theirs[key] if path in counted]
+        if files and sibling_files:
+            surfaces.append(
+                {"surface": key, "files": files, "sibling_files": sibling_files}
+            )
+    return surfaces, None
 
 
 def _probe_siblings(
@@ -220,34 +258,37 @@ def _probe_siblings(
 
     A sibling that got a textual verdict also gets the shared-surface one,
     from the files each branch changed since *base_ref*. Where those cannot
-    be read, the branch is listed under ``surface_skipped`` with the reason.
+    be read, or the time budget is spent, the branch is listed under
+    ``surface_skipped`` with the reason. The checked branch costs one diff
+    per run, and a sibling at most two: none when the checked branch touched
+    no surface, and no second one unless both touched the same surface.
     """
     conflicts: list[dict[str, object]] = []
     shared_surfaces: list[dict[str, object]] = []
     surface_skipped: list[dict[str, object]] = []
     skipped = list(known_skipped)
     probed = 0
+    out_of_time = f"the {_SIBLING_BUDGET_SECONDS}s budget for sibling probes ran out"
     deadline = monotonic() + _SIBLING_BUDGET_SECONDS
     try:
         # The checked branch is verified once per run, not once per sibling.
         blocked = missing_ref_reason(branch, project_root) if branches else None
     except Exception as exc:  # noqa: BLE001 — advisory, see the docstring
         blocked = f"probe failed ({type(exc).__name__}: {exc})"
-    # Its changed files are read once per run as well.
-    own_files: list[str] | None = None
+    # Its changed files are read, and mapped to surfaces, once per run too.
+    own_surfaces: dict[str, list[str]] = {}
     if branches and blocked is None:
-        own_files, why = _changes(base_ref, branch, project_root)
+        own_files, why = _changes(changed_files, base_ref, branch, project_root)
         if own_files is None:
             surface_skipped.append({"branch": branch, "reason": why})
+        else:
+            own_surfaces = _by_surface(own_files)
     for other, tasks in list(branches.items())[:_MAX_SIBLINGS]:
         has_conflicts: bool | None = None
         files: list[str] = []
         reason = blocked
         if reason is None and monotonic() >= deadline:
-            reason = (
-                f"not probed: the {_SIBLING_BUDGET_SECONDS}s budget for sibling "
-                "probes ran out"
-            )
+            reason = f"not probed: {out_of_time}"
         if reason is None:
             try:
                 has_conflicts, label, files = probe_conflicts(
@@ -263,14 +304,19 @@ def _probe_siblings(
         probed += 1
         if has_conflicts:
             conflicts.append({"branch": other, "tasks": tasks, "files": files})
-        if own_files is None:
+        if not own_surfaces:
+            # Nothing to share, or the reason is already listed.
             continue
-        their_files, why = _changes(base_ref, other, project_root)
-        if their_files is None:
+        if monotonic() >= deadline:
+            # The probe above spent the budget: do not overrun it further.
+            surface_skipped.append({"branch": other, "reason": out_of_time})
+            continue
+        surfaces, why = _shared_surfaces(
+            own_surfaces, branch, other, base_ref, files, project_root
+        )
+        if surfaces is None:
             surface_skipped.append({"branch": other, "reason": why})
-            continue
-        surfaces = _shared_surfaces(own_files, their_files, set(files))
-        if surfaces:
+        elif surfaces:
             shared_surfaces.append(
                 {"branch": other, "tasks": tasks, "surfaces": surfaces}
             )
@@ -296,12 +342,15 @@ def _inert(value: object) -> str:
     return sanitize_parse_error_text(str(value), byte_limit=1024)
 
 
-def _shown(paths: list[str]) -> str:
-    """At most ``_MAX_FILES_SHOWN`` escaped paths, then how many were left out."""
-    shown = [_inert(path) for path in paths[:_MAX_FILES_SHOWN]]
-    if len(paths) > len(shown):
-        shown.append(f"+{len(paths) - len(shown)} more")
-    return ", ".join(shown)
+def _shown(
+    items: list[Any], render: Callable[[Any], str] = _inert, separator: str = ", "
+) -> str:
+    """At most ``_MAX_FILES_SHOWN`` items — escaped paths, unless *render*
+    says otherwise — then how many were left out."""
+    shown = [render(item) for item in items[:_MAX_FILES_SHOWN]]
+    if len(items) > len(shown):
+        shown.append(f"+{len(items) - len(shown)} more")
+    return separator.join(shown)
 
 
 def _sibling_label(item: dict[str, Any]) -> str:
@@ -624,10 +673,14 @@ def merge_check(
         for item in siblings["conflicts"]:
             typer.echo(f"    CONFLICT  {_sibling_label(item)}: {_shown(item['files'])}")
         for item in siblings["shared_surfaces"]:
-            hits = "; ".join(
-                f"{_inert(hit['surface'])} — check by hand (this branch: "
-                f"{_shown(hit['files'])}; sibling: {_shown(hit['sibling_files'])})"
-                for hit in item["surfaces"]
+            hits = _shown(
+                item["surfaces"],
+                lambda hit: (
+                    f"{_inert(hit['surface'])} — check by hand (this branch: "
+                    f"{_shown(hit['files'])}; sibling: "
+                    f"{_shown(hit['sibling_files'])})"
+                ),
+                "; ",
             )
             typer.echo(f"    SURFACE   {_sibling_label(item)}: {hits}")
         for item in siblings["skipped"]:

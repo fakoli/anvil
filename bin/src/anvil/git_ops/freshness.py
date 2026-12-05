@@ -34,6 +34,7 @@ __all__ = [
     "FreshnessReport",
     "changed_files",
     "check_freshness",
+    "differing_files",
     "missing_ref_reason",
     "probe_conflicts",
     "resolve_base",
@@ -267,19 +268,38 @@ def changed_files(
     path and the new one. Compares commits in the object db only: no index or
     working-tree read or write. Never raises.
     """
+    return _diff_paths([f"{base_ref}...{branch}"], (base_ref, branch), cwd)
+
+
+def differing_files(
+    branch: str, other: str, *, cwd: Path
+) -> tuple[list[str] | None, str | None]:
+    """Paths that are not the same file on the tips of *branch* and *other*.
+
+    ``git diff <branch> <other>``: the two trees as they stand, whatever
+    history led to them. A path missing from the result is identical on both
+    tips, or absent from both. Same return shape, path form and guarantees as
+    :func:`changed_files`.
+    """
+    return _diff_paths([branch, other], (branch, other), cwd)
+
+
+def _diff_paths(
+    revisions: list[str], refs: tuple[str, str], cwd: Path
+) -> tuple[list[str] | None, str | None]:
     result = _run_git(
         [
             "diff", "--name-only", "-z", "--no-renames", "--no-relative",
             # A ref is data: one that starts with "-" must not be read as an
             # option (`--output=<file>` would write a file).
-            "--end-of-options", f"{base_ref}...{branch}", "--",
+            "--end-of-options", *revisions, "--",
         ],
         cwd,
     )
     if result is None:
         return None, "git timed out or is missing"
     if result.returncode != 0:
-        for ref in (base_ref, branch):
+        for ref in refs:
             missing = missing_ref_reason(ref, cwd)
             if missing:
                 return None, missing

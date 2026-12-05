@@ -30,6 +30,7 @@ from anvil.git_ops.freshness import (
     BaseRef,
     changed_files,
     check_freshness,
+    differing_files,
     probe_conflicts,
     resolve_base,
 )
@@ -2595,6 +2596,33 @@ class TestChangedFiles:
 
         assert files is None and reason
         assert list(git_repo.glob("written*")) == []
+
+    def test_ref_with_a_nul_is_a_reason_not_a_raise(self, git_repo: Path) -> None:
+        """The OS refuses a NUL in an argument before git ever runs."""
+        files, reason = changed_files("main", "a\0b", cwd=git_repo)
+
+        assert files is None and reason
+
+    def test_differing_files_compares_the_two_tips(self, git_repo: Path) -> None:
+        """What the branches inherited together is the same file on both
+        tips, however it got there; only what one of them did since differs."""
+        default = _default_branch(git_repo)
+        _git(git_repo, "checkout", "-b", "shared")
+        _commit_file(git_repo, "inherited.txt", "shared\n", "shared history")
+        _two_branches(git_repo, {"edited.txt": ("one\n", "two\n")})
+        _git(git_repo, "checkout", "one")
+        _commit_file(git_repo, "only-one.txt", "one\n", "one adds")
+
+        for branch in ("one", "two"):
+            files, _ = changed_files(default, branch, cwd=git_repo)
+            assert files is not None and "inherited.txt" in files
+        assert differing_files("one", "two", cwd=git_repo) == (
+            ["edited.txt", "only-one.txt"], None,
+        )
+        assert differing_files("one", "one", cwd=git_repo) == ([], None)
+        assert differing_files("one", "gone", cwd=git_repo) == (
+            None, "branch 'gone' not found",
+        )
 
     def test_never_raises_outside_a_repository_or_without_git(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
