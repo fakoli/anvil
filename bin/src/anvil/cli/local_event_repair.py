@@ -63,8 +63,13 @@ def _sha(data: bytes) -> str:
 
 def _regular(path: Path, *, required: bool = True) -> os.stat_result | None:
     try:
-        entry = path.lstat()
+        entry: os.stat_result | None = path.lstat()
     except FileNotFoundError:
+        entry = None
+    # A link count of zero is a file whose last name was removed after the
+    # lookup found it and before the stat read it. It is gone, the same as if
+    # the lookup had missed it; it is not a hard link.
+    if entry is None or entry.st_nlink == 0:
         if required:
             _fail("required recovery artifact is unavailable")
         return None
@@ -455,10 +460,11 @@ def _identity(path: Path) -> dict[str, int]:
 
 
 def _safe_sidecars(state_db: Path) -> None:
+    # One lstat each, not exists-then-stat: SQLite removes these files when
+    # the last connection closes, and another process can do that between
+    # the two calls.
     for suffix in ("-wal", "-shm", "-journal"):
-        sidecar = Path(f"{state_db}{suffix}")
-        if os.path.lexists(sidecar):
-            _regular(sidecar)
+        _regular(Path(f"{state_db}{suffix}"), required=False)
 
 
 def _write_file(path: Path, content: bytes) -> None:

@@ -57,6 +57,14 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil init --force` no longer refuses with "unsafe recovery artifact" or
+  "required recovery artifact is unavailable" when another anvil process
+  closes its database connection at the same moment. SQLite removes its
+  `-wal` and `-shm` files on the last close, and the safety check could catch
+  one mid-removal. Such a file now counts as absent. The same check guards
+  restoring a backup, event-format migration and `repair local-event`, which
+  could refuse the same way. A hard-linked or symlinked sidecar is still
+  refused.
 - Deleting an enrolled standalone clone no longer blocks unrelated claims. The
   root registry now loads a historical record whose checkout and Git common
   directory are both gone; existing checkouts and unfinished reservations keep

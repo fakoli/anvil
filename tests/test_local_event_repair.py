@@ -515,3 +515,41 @@ def test_preopened_backend_survives_resumed_in_place_publication(
 
     finally:
         peer.close()
+
+
+@pytest.mark.parametrize("seen_as", ["missing", "unlinked"])
+def test_sidecar_removed_during_the_check_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen_as: str
+) -> None:
+    """SQLite removes `-wal` and `-shm` when the last connection closes, in
+    any process. A stat that lands mid-removal either misses the file or
+    reports a link count of zero; both mean the file is gone, not unsafe."""
+    state_db = tmp_path / "state.db"
+    wal = Path(f"{state_db}-wal")
+    wal.touch()
+    real_lstat = Path.lstat
+
+    def lstat(self: Path) -> os.stat_result:
+        entry = real_lstat(self)
+        if self != wal:
+            return entry
+        if seen_as == "missing":
+            raise FileNotFoundError(self)
+        fields = list(entry)
+        fields[3] = 0  # st_nlink
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    local_event_repair._safe_sidecars(state_db)
+    assert local_event_repair._regular(wal, required=False) is None
+    with pytest.raises(local_event_repair._Refusal, match="unavailable"):
+        local_event_repair._regular(wal)
+
+
+def test_hard_linked_sidecar_is_still_refused(tmp_path: Path) -> None:
+    state_db = tmp_path / "state.db"
+    wal = Path(f"{state_db}-wal")
+    wal.touch()
+    os.link(wal, tmp_path / "alias")
+    with pytest.raises(local_event_repair._Refusal, match="unsafe recovery artifact"):
+        local_event_repair._safe_sidecars(state_db)
