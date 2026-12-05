@@ -23,7 +23,7 @@ Recommended pin: an exact tag; M3's `anvil install pi` writes this for you.
 | `anvil_status` | `anvil status --json` | read-only snapshot |
 | `anvil_next` | `anvil next --json` | next actionable packet |
 | `anvil_claim` | `anvil claim <id> --json` | optional `--actor`, `--lease`, `--force` |
-| `anvil_packet` | `anvil packet <id> --json` | full work packet |
+| `anvil_packet` | `anvil packet <id> --format json` | full work packet, then the path of the packet file it wrote |
 | `anvil_submit` | `anvil submit <id> --json` | `--commands` / `--files-changed` / repeated `--command-proof-file` passthrough |
 | `anvil_apply` | `anvil apply <id> --json` | evidence-gated accept |
 | `anvil_run` | `anvil <verb> --json` | escape hatch, verb-allowlisted (below) |

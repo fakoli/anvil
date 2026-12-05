@@ -325,6 +325,11 @@ export function presentResult(result: AnvilCliResult): { text: string; isError: 
       text += `\n[truncated: ${truncation.outputLines}/${truncation.totalLines} lines, ${truncation.outputBytes}/${truncation.totalBytes} bytes; rerun with narrower args or use anvil directly]`;
     }
   }
+  // `anvil packet --format json` prints the packet alone and names the file it
+  // wrote on stderr. That line stays in view, after any cut: the file is where
+  // a packet too long for this result is read in full.
+  const written = result.stderr.split("\n").find((line) => line.startsWith("Wrote packet to "));
+  if (written) text += `\n${written.trimEnd()}`;
   return { text, isError: false };
 }
 

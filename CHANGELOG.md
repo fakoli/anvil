@@ -67,7 +67,9 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   It used to print "Wrote packet to <path>" and a blank line first; that
   notice now goes to stderr. A script that skipped those two lines must stop
   doing so. Markdown output is unchanged. `anvil run` reads the new form, and
-  the `packet.txt` it retains holds the JSON alone.
+  the `packet.txt` it retains holds the JSON alone. The pi extension's packet
+  tool, which shows stdout, adds the notice after the packet, so the path of
+  the written file stays in view when a long packet is cut.
 - The project is now presented as **Anvil State** in the documentation, plugin
   manifests, plugin listings, and the CLI help text. Nothing a client depends on
   moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
