@@ -144,8 +144,11 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   whole, which left the server in place. That also applies when you had put
   that identical server in by hand before the install: rollback takes it out
   and rewrites the file. Install now records the server it writes, and
-  rollback compares with that record: after an install whose write failed, a
-  server of that name that was yours stays in the file. A config file that is
+  rollback compares with that record: after an install whose write failed
+  before the file was changed, a server of that name that was yours stays in
+  the file. An install made before the server was recorded has nothing to
+  compare with, so a server of that name in its backup is taken for yours and
+  goes back. A config file that is
   now empty gets the
   backup back. Any other config file that can no longer be read as a JSON
   object is left untouched and reported as `skipped`, with its backup kept.

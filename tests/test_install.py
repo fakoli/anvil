@@ -1231,23 +1231,45 @@ def test_rollback_takes_out_the_server_install_wrote_wherever_it_is_found(
     assert not Path(f"{cfg}.anvil-bak").exists()
 
 
-def test_rollback_of_a_record_without_the_written_server_compares_with_the_file(
-    sandbox: dict[str, Path],
+@pytest.mark.parametrize("edited", [False, True])
+def test_rollback_of_a_record_without_the_written_server_keeps_the_users_own_server(
+    sandbox: dict[str, Path], edited: bool
 ) -> None:
-    """A record made before the written server was kept has nothing to compare
-    the backup with; the server now in the file stands in for it."""
-    cfg = _cursor_config(sandbox, {"mine": {"command": "now"}})
-    bak = Path(f"{cfg}.anvil-bak")
+    """Every install made before the written server was recorded has such a
+    record. With the server now in the file standing in for the written one,
+    a user who had put their own server back lost it, and the backup with it."""
+    mine = {"anvil": {"command": "my-own"}, "other": {"command": "x"}}
+    cfg = _cursor_config(sandbox, mine)
+    original = cfg.read_text()
     _install_cursor()
     log = sandbox["home"] / ".anvil" / "install-log.json"
     manifest = json.loads(log.read_text())
     assert [rec.pop("entry") for rec in manifest["paths"].values()]
     log.write_text(json.dumps(manifest))
-    bak.write_text(cfg.read_text())  # a leftover that holds anvil's server
+    cfg.write_text(original)  # the user puts their own server back
+    if edited:
+        _edit_servers(cfg, later={"command": "y"})
+        mine = {**mine, "later": {"command": "y"}}
 
-    assert "# stripped:" in _rollback_cursor()
-    assert json.loads(cfg.read_text()) == {"mcpServers": {"mine": {"command": "now"}}}
-    assert not bak.exists()
+    _rollback_cursor()
+    assert json.loads(cfg.read_text()) == {"mcpServers": mine}
+    assert edited or cfg.read_text() == original
+    assert not Path(f"{cfg}.anvil-bak").exists()
+
+
+def test_install_records_the_server_of_its_latest_write(sandbox: dict[str, Path]) -> None:
+    """Rollback compares with what the file was last given, not first."""
+    cfg = _cursor_config(sandbox, {"other": {"command": "x"}})
+    _install_cursor()
+    first = json.loads(cfg.read_text())["mcpServers"]["anvil"]
+    result = runner.invoke(
+        app, ["install", "cursor", "--write", "--uv-run"], catch_exceptions=False
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    latest = json.loads(cfg.read_text())["mcpServers"]["anvil"]
+    manifest = json.loads((sandbox["home"] / ".anvil" / "install-log.json").read_text())
+    assert latest != first
+    assert [rec["entry"] for rec in manifest["paths"].values() if "entry" in rec] == [latest]
 
 
 @pytest.mark.parametrize("emptied", ["", "\n", "\u00a0\u2028\n"])

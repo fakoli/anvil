@@ -1013,13 +1013,15 @@ def _undo_config(
         return {"action": "restored"}
     now = _split_anvil(path, client)
     if now is None:
-        kept = f" The copy from before the install is kept at {bak}." if bak else ""
+        by_hand = (
+            f"The copy from before the install is kept at {bak}: put it back by "
+            f"hand, or repair the file and remove the `{_SERVER_ID}` server from it."
+            if bak
+            else f"Remove the `{_SERVER_ID}` server from it by hand."
+        )
         return {
             "action": "skipped",
-            "note": (
-                "left as it is: the file can no longer be read as a JSON object. "
-                f"Remove the `{_SERVER_ID}` server from it by hand.{kept}"
-            ),
+            "note": f"left as it is: the file can no longer be read as a JSON object. {by_hand}",
         }
     doc = now[0]
     # What a fresh install writes besides the server (opencode's "$schema").
@@ -1047,13 +1049,13 @@ def _undo_config(
             unchanged = _same(doc, {k: v for k, v in was[0].items() if k != top_key})
         # ``installed`` is the server install recorded before it wrote. The
         # file may hold another one: a write that failed leaves the user's own
-        # in place. A record made before the server was recorded has none, and
-        # the server now in the file stands in for it.
-        if installed is None:
-            installed = now[1]
+        # in place.
         # A backup whose server of anvil's name equals the installed one was
         # taken while anvil was already installed (an earlier install whose
         # record is gone). Putting it back whole would leave anvil in place.
+        # A record made before the server was recorded has nothing to compare
+        # with: a server in the backup then counts as the user's and goes back.
+        # The file's server is no stand-in, since it may be the user's as well.
         anvils_own = was is not None and was[1] is not None and _same(was[1], installed)
         if unchanged and not anvils_own:
             _restore(path, bak)
