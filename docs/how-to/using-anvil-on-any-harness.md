@@ -137,7 +137,9 @@ A merge needs a file of plain JSON. Editor settings files, such as Zed's
 not rewrite such a file: it stops with exit 2, writes nothing, and names the
 command that prints the block to add by hand, `anvil mcp-config <client>` (for
 `copilot` the client is `vscode`). A `settings.json` that Zed created usually
-starts with comments, so expect that step there.
+starts with comments, so expect that step there. A file in which a key appears
+twice is refused the same way: the reader keeps the last value only, and
+writing the file back would delete the others.
 
 ## Or just use the CLI
 
