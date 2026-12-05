@@ -119,12 +119,18 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 ### Fixed
 
 - `anvil install <harness> --rollback` ended in a `UnicodeDecodeError`
-  traceback when the instruction file (`AGENTS.md`, for example) was no longer
-  UTF-8 text, as after saving it in another encoding. Rollback now takes its
-  block out of such a file as it does for a UTF-8 one; bytes that are not
-  UTF-8 are written back as they were. When the block is not found in an
-  instruction file, the file is no longer rewritten: it is reported as
-  `skipped`, with a note. It was rewritten and reported as `stripped`.
+  traceback when the instruction file (`AGENTS.md`, for example) held bytes
+  that are not UTF-8. When anvil's block is still intact in such a file,
+  rollback now takes it out and writes the bytes that are not UTF-8 back as
+  they were. When the block cannot be found in it, as after saving the whole
+  file in another encoding (that changes the block's own bytes too), rollback
+  stops with one `Error:` line that says to save the file as UTF-8 and run
+  the rollback again; the install record, and the backup when there is one,
+  are kept.
+- A UTF-8 instruction file in which no complete anvil block is found is no
+  longer rewritten by `--rollback`: it is reported as `skipped`, with a note.
+  It was rewritten, which can change its line endings, and reported as
+  `stripped`.
 - `anvil plan` (and the MCP `plan_tasks` tool) offered `--prune-force` for an
   orphan task that another task had been closed as a duplicate of. That delete
   is refused, forced or not, for as long as the task closed as the duplicate

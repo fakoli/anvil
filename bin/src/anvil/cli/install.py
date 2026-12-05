@@ -24,6 +24,7 @@ hook wiring remains harness-owned.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib.resources
 import json
@@ -1173,22 +1174,36 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             # Surgically remove ONLY our block — preserves the user's content,
             # whether they wrote it before OR after our install. Never blanket-
             # delete a file the user may have adopted.
-            # surrogateescape: bytes that are not UTF-8 (the file was saved in
-            # another encoding after the install) go back out as they came in.
+            # surrogateescape: bytes around the block that are not UTF-8 go
+            # back out as they came in.
             text = path.read_text(encoding="utf-8", errors="surrogateescape")
             remaining = _strip_instruction(text)
             note = None
             if remaining is None:
                 _remove(path)
                 action = "deleted"
-            elif remaining == text:
+            elif remaining != text:
+                path.write_text(remaining, encoding="utf-8", errors="surrogateescape")
+                action = "stripped"
+            elif re.search("[\udc80-\udcff]", text):
+                # No block found, and the file is not UTF-8. Saved whole in
+                # another encoding, the block's own bytes change (its marker is
+                # not ASCII), so it may still be in there. An OSError, so that
+                # install() reports one line and the record and backup stand.
+                raise OSError(
+                    errno.EILSEQ,
+                    "it is not UTF-8 text, so anvil's block cannot be found in it; "
+                    "save the file as UTF-8",
+                    path_str,
+                )
+            else:
                 # Not rewritten: reading folds line endings, so writing the
                 # text back would change a file there is nothing to take out of.
                 action = "skipped"
-                note = "anvil's block was not found in it; the file is left as it is."
-            else:
-                path.write_text(remaining, encoding="utf-8", errors="surrogateescape")
-                action = "stripped"
+                note = (
+                    "no complete anvil block was found in it; the file is left as it is. "
+                    "If part of the block is still in it, take that out by hand."
+                )
             if bak is not None:
                 _remove(bak)
             results.append(

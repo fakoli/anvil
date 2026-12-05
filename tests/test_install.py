@@ -949,10 +949,10 @@ def test_rollback_strips_block_from_adopted_instruction_file(
     assert "Keep this line too." in text  # user prose below survives
 
 
-def test_rollback_strips_block_from_an_instruction_file_that_is_no_longer_utf8(
+def test_rollback_strips_block_from_an_instruction_file_with_bytes_that_are_not_utf8(
     sandbox: dict[str, Path],
 ) -> None:
-    """After the install the user saves the file in another encoding. Rollback
+    """Bytes that are not UTF-8 stand around a block that is intact. Rollback
     ended in a UnicodeDecodeError traceback; it takes the block out and hands
     the other bytes back as they were."""
     instr = sandbox["project"] / "AGENTS.md"
@@ -962,26 +962,81 @@ def test_rollback_strips_block_from_an_instruction_file_that_is_no_longer_utf8(
 
     result = runner.invoke(app, ["install", "codex", "--rollback"], catch_exceptions=False)
     assert result.exit_code == 0, result.stdout + result.stderr
-    left = instr.read_bytes()
-    assert b"BEGIN ANVIL" not in left
-    assert left.startswith(b"caf\xe9 rules\n") and left.endswith(b"Keep \xff this.\n")
+    assert instr.read_bytes() == b"caf\xe9 rules\n\n\n\nKeep \xff this.\n"
 
 
-def test_rollback_does_not_rewrite_an_instruction_file_without_the_block(
-    sandbox: dict[str, Path],
+@pytest.mark.parametrize("as_json", [False, True])
+def test_rollback_refuses_an_instruction_file_saved_in_another_encoding(
+    sandbox: dict[str, Path], as_json: bool
 ) -> None:
-    """Nothing of anvil's is found in the file (here it was replaced by UTF-16
-    text). It is left byte for byte and reported as skipped, with the reason."""
+    """Saved whole in another encoding, the block's marker changes with the
+    rest (it holds a dash that is not ASCII) and cannot be found. Rollback
+    says so in one line and keeps the backup and the record, so that saving
+    the file as UTF-8 and running it again takes the block out."""
     instr = sandbox["project"] / "AGENTS.md"
+    instr.write_text("caf\u00e9 rules\n", encoding="utf-8")
     runner.invoke(app, ["install", "codex", "--write"], catch_exceptions=False)
-    mine = "my rules\r\nmore\r\n".encode("utf-16")
+    backup = Path(f"{instr}.anvil-bak")
+    assert backup.is_file()
+    saved = instr.read_text(encoding="utf-8").encode("cp1252", "replace")
+    instr.write_bytes(saved)
+
+    result = runner.invoke(
+        app, ["install", "codex", "--rollback", *(["--json"] if as_json else [])]
+    )
+    assert result.exit_code == 1, result.stdout + result.stderr
+    if as_json:
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "write_failed"
+        message = error["message"]
+    else:
+        message = " ".join(result.stderr.split())
+        assert message.startswith("Error: ")
+    assert f"could not undo {instr} (it is not UTF-8 text" in message
+    assert "save the file as UTF-8" in message and "run the rollback again" in message
+    assert instr.read_bytes() == saved and backup.is_file()
+
+    instr.write_text(saved.decode("cp1252"), encoding="utf-8")
+    again = runner.invoke(app, ["install", "codex", "--rollback"], catch_exceptions=False)
+    assert again.exit_code == 0, again.stdout + again.stderr
+    assert instr.read_text(encoding="utf-8") == "caf\u00e9 rules\n"
+    assert not backup.exists()
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_rollback_does_not_rewrite_an_instruction_file_without_the_block(
+    sandbox: dict[str, Path], as_json: bool
+) -> None:
+    """The user took the block out by hand. The file is left byte for byte (a
+    rewrite would fold its line endings) and reported as skipped, with the
+    reason; the backup and the record go, as they did."""
+    instr = sandbox["project"] / "AGENTS.md"
+    instr.write_text("my rules\n", encoding="utf-8")
+    runner.invoke(app, ["install", "codex", "--write"], catch_exceptions=False)
+    backup = Path(f"{instr}.anvil-bak")
+    assert backup.is_file()
+    mine = "caf\u00e9 rules\r\nmore\r\n".encode()
     instr.write_bytes(mine)
 
-    result = runner.invoke(app, ["install", "codex", "--rollback"], catch_exceptions=False)
+    result = runner.invoke(
+        app, ["install", "codex", "--rollback", *(["--json"] if as_json else [])]
+    )
     assert result.exit_code == 0, result.stdout + result.stderr
-    assert instr.read_bytes() == mine
-    message = " ".join(result.stderr.split())
-    assert f"# skipped: {instr}" in message and "block was not found" in message
+    assert instr.read_bytes() == mine and not backup.exists()
+    if as_json:
+        entry = next(
+            e
+            for e in json.loads(result.stdout)["data"]["rollback"]["restored"]
+            if e["path"] == str(instr)
+        )
+        assert entry["action"] == "skipped"
+        assert "no complete anvil block was found" in entry["note"]
+    else:
+        message = " ".join(result.stderr.split())
+        assert f"# skipped: {instr}" in message
+        assert "no complete anvil block was found" in message
+    again = runner.invoke(app, ["install", "codex", "--rollback"], catch_exceptions=False)
+    assert "Nothing to roll back" in again.stderr
 
 
 def test_dangling_symlink_dest_is_refused(sandbox: dict[str, Path]) -> None:
