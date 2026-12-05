@@ -118,6 +118,16 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- The web console answered "The result could not be confirmed" for a close
+  that named resolution `duplicate` without a target, a target with another
+  resolution, or no resolution, although nothing had been written. It now
+  answers `invalid_request` and says which field is wrong.
+- `anvil packet` with a `packets/` directory that cannot be written ended in
+  a traceback. It ends in one `Error:` line that names the path.
+- The four lists that name the commands and tools reaping expired claims (two
+  in `docs/mcp.md`, two in `docs/architecture.md`) now name `create_bundle` or
+  `bundle create`, and the `create_bundle` section of `docs/mcp.md` says that
+  reaping runs first.
 - `anvil plan` (and the MCP `plan_tasks` tool) offered `--prune-force` for an
   orphan task that another task had been closed as a duplicate of. That delete
   is refused, forced or not, for as long as the task closed as the duplicate

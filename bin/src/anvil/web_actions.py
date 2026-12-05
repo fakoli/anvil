@@ -256,6 +256,19 @@ def execute_action(repository: Repository, actor: str, request: dict[str, Any]) 
     reason = request.get("reason")
     if action in {"block", "reject", "close"} and not (reason or "").strip():
         raise WebError("reason_required", "Enter a reason for this change.")
+    if action == "close":
+        # The closure model refuses these pairs. Said here, the answer names the
+        # field; left to the model, it was "the result could not be confirmed".
+        resolution, target = request.get("resolution"), request.get("duplicate_of")
+        if resolution is None:
+            raise WebError("invalid_request", "Choose a resolution for this close.")
+        if (resolution == "duplicate") != (target is not None):
+            raise WebError(
+                "invalid_request",
+                "Name the task this one duplicates."
+                if target is None
+                else "Only a duplicate names another task.",
+            )
     if action in {"approve", "reject"}:
         from anvil.cli import app
 
