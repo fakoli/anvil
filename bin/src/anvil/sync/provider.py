@@ -109,9 +109,9 @@ class ExternalRef(BaseModel):
         min_length=1,
         description=(
             "Registry key of the provider that owns this ref, e.g. "
-            "``github_issues`` (snake_case — matches the "
-            ":class:`anvil.state.models.ExternalSystem` enum and the "
-            "DB column shape). Must match a key in "
+            "``github_issues`` (snake_case by convention, like the ids in the "
+            ":class:`anvil.state.models.ExternalSystem` enum; not "
+            "enforced). Must match a key in "
             ":data:`anvil.sync.registry.PROVIDER_REGISTRY`."
         ),
     )

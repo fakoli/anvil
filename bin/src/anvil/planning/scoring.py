@@ -635,7 +635,7 @@ def rank_assumptions(
 
 
 # ---------------------------------------------------------------------------
-# Expansion queue (v1.21.0) — complexity score → auto-expansion loop
+# Expansion queue — complexity score → auto-expansion loop
 # ---------------------------------------------------------------------------
 
 # Suggested-subtask envelope. Mirrors the expand engine's contract
@@ -646,7 +646,7 @@ _SUGGESTED_SUBTASKS_MIN = 2
 _SUGGESTED_SUBTASKS_MAX = 5
 
 
-# v1.23.0 — recursive expand-to-threshold safety rails. The recursion walks
+# Recursive expand-to-threshold safety rails. The recursion walks
 # the parent→child tree (``Task.parent_task_id``); ``DEFAULT_RECURSION_DEPTH_CAP``
 # bounds how deep a single ``score`` run will surface descendants so the
 # frontier always terminates even if a (malformed) cycle slips past the cycle
@@ -674,7 +674,7 @@ class ExpansionCandidate(NamedTuple):
 
 
 class RecursiveExpansionCandidate(NamedTuple):
-    """One task on the *recursive* expansion frontier (v1.23.0).
+    """One task on the *recursive* expansion frontier.
 
     Like :class:`ExpansionCandidate` but carries ``depth`` — the number of
     parent links between this task and the top-level root it descends from
@@ -698,7 +698,7 @@ def is_expanded(task: Task, all_tasks: list[Task]) -> bool:
 
     A task with children was decomposed into sub-tasks, so it is now a
     *container* — a roll-up node — not an actionable unit of work. This is the
-    parent roll-up model (v1.23.0, closing TM #250): the parent's stored
+    parent roll-up model (closing TM #250): the parent's stored
     complexity score is preserved untouched (the event log is immutable audit
     history, and the score still records how big the *unsplit* unit was), but
     every *actionable* view derived from the scores — the expansion queue, the
@@ -807,7 +807,7 @@ def build_recursive_expansion_queue(
     threshold: int = DEFAULT_AUTO_EXPAND_THRESHOLD,
     depth_cap: int = DEFAULT_RECURSION_DEPTH_CAP,
 ) -> list[RecursiveExpansionCandidate]:
-    """Return the recursive expansion frontier (v1.23.0).
+    """Return the recursive expansion frontier.
 
     The frontier is every *leaf* task (one with no children of its own) whose
     complexity is at/above *threshold*, annotated with its tree ``depth``.

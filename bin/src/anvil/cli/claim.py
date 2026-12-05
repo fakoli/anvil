@@ -74,7 +74,7 @@ def claim(
     worktree: bool = typer.Option(  # noqa: B008
         False,
         "--worktree",
-        help="Also create a git worktree at ../wt-<task_id>/.",
+        help="Also create a git worktree at ../wt-<task_id>/ (task id lowercased).",
     ),
     shared_tree: bool = typer.Option(  # noqa: B008
         False,
@@ -791,7 +791,7 @@ def claim(
 
 
 def release(
-    claim_id: str = typer.Argument(..., help="Claim ID to release (e.g. C001)."),  # noqa: B008
+    claim_id: str = typer.Argument(..., help="Claim ID to release (e.g. CFF1F8489)."),  # noqa: B008
     force: bool = typer.Option(  # noqa: B008
         False,
         "--force",
@@ -964,7 +964,7 @@ def release(
 
 
 def renew(
-    claim_id: str = typer.Argument(..., help="Claim ID to renew (e.g. C001)."),  # noqa: B008
+    claim_id: str = typer.Argument(..., help="Claim ID to renew (e.g. CFF1F8489)."),  # noqa: B008
     actor: str | None = typer.Option(  # noqa: B008
         None,
         "--actor",
@@ -1177,7 +1177,10 @@ def next(  # noqa: A001
     actor: str | None = typer.Option(  # noqa: B008
         None,
         "--actor",
-        help="Actor identity; defaults to $USER or 'agent'.",
+        help=(
+            "Actor identity. Precedence: --actor > ANVIL_ACTOR > "
+            "ANVIL_GATE_ACTOR > derived local identity."
+        ),
     ),
     bundle_mode: bool = typer.Option(  # noqa: B008
         False,

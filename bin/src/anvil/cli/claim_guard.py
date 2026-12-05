@@ -51,7 +51,10 @@ def claim_guard(
     actor: str | None = typer.Option(  # noqa: B008
         None,
         "--actor",
-        help="Actor whose active claims to check. Defaults to $USER or 'agent'.",
+        help=(
+            "Actor whose active claims to check. Precedence: --actor > "
+            "ANVIL_ACTOR > ANVIL_GATE_ACTOR > derived local identity."
+        ),
     ),
     files: list[str] = typer.Option(  # noqa: B008
         [],

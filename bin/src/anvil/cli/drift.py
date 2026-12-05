@@ -71,8 +71,8 @@ def drift(
     Read-only. Reuses the reconciliation engine in scan/report mode and shows
     only LOCAL drift (no external sync provider required): orphan branches,
     orphan worktrees, orphan packets, stale claims, and tasks whose
-    plan-declared files have vanished from disk. Always exits 0 — this is a
-    report, not a gate.
+    plan-declared files have vanished from disk. Exits 0 whatever it finds —
+    this is a report, not a gate (1 only when the project cannot be opened).
     """
     # MUST-FIX 3 (pipe-safe --json): _resolve_state_dir raises StateRootError
     # (a ClickException) when ANVIL_ROOT is set but invalid. Under

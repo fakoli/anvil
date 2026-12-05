@@ -1360,7 +1360,7 @@ def _parse_tasks(
                 elif key == "likely_files":
                     likely_files = [f.strip() for f in val.split(",") if f.strip()]
                 elif key == "dependencies":
-                    # v1.16.0 — explicit semantic dependencies. Comma-separated
+                    # Explicit semantic dependencies. Comma-separated
                     # TaskIDs (e.g. "T001, T002"). Normalised to upper-case and
                     # to this PRD's id shape so a bare ``T002`` ref resolves
                     # against a prefixed task id (``v0.2:T002``).

@@ -846,7 +846,7 @@ def _open_backend(state_dir: Path, project_root: Path | None = None):  # type: i
             db_path=db_path,
             events_path=events_path,
             clock=SystemClock(),
-            # v1.22.0: the storage mode decides the event-id format and the
+            # The storage mode decides the event-id format and the
             # replay strategy, so it must be resolved BEFORE the backend opens.
             events_storage=read_events_storage(state_dir / "config.yaml"),
             schema_probe_fn=schema_probe,
@@ -1134,6 +1134,9 @@ def list_tasks(
     (feature/bugfix/refactor/modify), and/or claimed_by actor.
 
     Args:
+        status: proposed, drafted, reviewed, ready, claimed, in_progress,
+            blocked, needs_review, accepted, done, rejected, or closed. Not
+            validated: an unknown value returns an empty list.
         claimed_by: Filter to tasks with an active claim held by this actor.
         cwd: Project root. Defaults to ``Path.cwd()``.
     """
@@ -1656,7 +1659,13 @@ def renew_claim(
     target_kind: Literal["task", "bundle"] = "task",
     cwd: str | None = None,
 ) -> RenewResponse:
-    """Renew a task claim, or an explicit target_kind=bundle coordinator claim."""
+    """Renew a task claim, or an explicit target_kind=bundle coordinator claim.
+
+    A task-claim renewal with no observed progress since the last heartbeat
+    leaves the lease unchanged and returns renewed=false. Renewal is refused
+    (ToolError) once the task claim exceeds its maximum age; release and
+    re-claim to continue.
+    """
     actor = _exact_lifecycle_actor(actor)
     state_dir = _resolve_state_dir(cwd)
     backend = _open_backend(
@@ -1955,7 +1964,9 @@ def submit_progress(
         if notes is None and receipt is not None:
             notes = "Command timing observation"
         if notes is None:
-            raise ToolError("notes is required when attestation_base64 is not provided")
+            raise ToolError(
+                "notes is required when neither attestation_base64 nor timing is provided"
+            )
 
         clock = SystemClock()
         now = clock.now()
@@ -2778,7 +2789,9 @@ class ProjectStatusResponse(BaseModel):
 def get_project_status(cwd: str | None = None) -> ProjectStatusResponse:
     """Return PRD status, task counts by state, active-claim count, and ready-
     queue depth. The canonical "am I bootstrapped?" probe: returns
-    initialized=False with empty counts (no exception) when .anvil/ is absent.
+    initialized=False with empty counts (no exception) when .anvil/ is absent —
+    except that, with cwd omitted, an ANVIL_ROOT that has no .anvil/ raises
+    ToolError.
 
     Args:
         cwd: Project root. Defaults to Path.cwd().
@@ -3321,9 +3334,12 @@ def plan_tasks(
     When the PRD has features but no ``## Tasks`` section, the LLM planner
     drafts tasks, appends them to prd.md, and re-parses (set use_llm=False to
     opt out and keep the deterministic parse). The provider defaults to the
-    Claude subscription via the Agent SDK; pin anthropic/bedrock/custom in
-    .anvil/config.yaml, or set llm_fallback: true for env auto-detect. See
-    docs/llm.md.
+    Claude subscription via the Agent SDK; pin llm_provider (codex, harness,
+    openai, anthropic, bedrock, custom) in .anvil/config.yaml, or set
+    llm_fallback: true for env auto-detect. The API providers (openai,
+    anthropic, bedrock, custom) and llm_fallback also need llm_allow_api: true;
+    harness never starts a model, so this tool raises ToolError instead of
+    drafting tasks. See docs/llm.md.
 
     PRD parse errors surface as warnings; LLM failures raise ToolError rather
     than returning a silent zero-count.
@@ -3390,7 +3406,7 @@ def plan_tasks(
         raise ToolError(f"Cannot read {prd_display}: {exc.message}") from exc
     markdown = source.markdown
 
-    # v1.17.0 — load config so the LLM-planner backstop honors the
+    # Load config so the LLM-planner backstop honors the
     # project's llm_provider / llm_tier / bedrock / custom-endpoint knobs.
     # Soft-load: a missing or malformed config falls back to env-only
     # resolution rather than blocking the tool.
@@ -3435,7 +3451,7 @@ def plan_tasks(
     ]
 
     # ------------------------------------------------------------------
-    # LLM task-generation backstop (v1.15+)
+    # LLM task-generation backstop
     #
     # When the PRD has features+requirements but no `## Tasks` section the
     # deterministic parser yields 0 tasks. Previously plan_tasks returned
@@ -3586,7 +3602,7 @@ def plan_tasks(
             return payload
 
         # --------------------------------------------------------------
-        # Orphan-prune (v1.15.0). Shares planning._plan_helpers with the
+        # Orphan-prune. Shares planning._plan_helpers with the
         # CLI — see that module's docstring for the multi-critic review
         # finding that drove the extraction (previously this logic was
         # duplicated, the safe-status set was triplicated, and the CLI
@@ -3728,7 +3744,7 @@ def plan_tasks(
 
 
 # `_has_tasks_section` and `_TASKS_HEADING_RE` previously lived here as a
-# twin of cli/plan.py. As of v1.15.0 post-review they live in
+# twin of cli/plan.py. They now live in
 # planning/_plan_helpers.py — see that module's docstring for the
 # multi-critic finding that drove the extraction.
 
@@ -3827,7 +3843,7 @@ def score_tasks(
             "Call init_project first.",
         )
 
-    # v1.21.0 — soft-load config for the auto-expansion knobs. Mirrors the
+    # Soft-load config for the auto-expansion knobs. Mirrors the
     # plan_tasks pattern above: a missing or malformed config never blocks
     # the tool; we fall back to the defaults (auto_expand on, threshold 4).
     auto_expand = True
@@ -3935,7 +3951,7 @@ def score_tasks(
                 agent_suitability=computed.agent_suitability,
             ))
 
-        # v1.21.0 — re-fetch AFTER the task.scored events landed so the
+        # Re-fetch AFTER the task.scored events landed so the
         # queue covers every task at/above threshold (including ones scored
         # in earlier runs), not just this call's batch.
         expansion_queue: list[ExpansionQueueEntry] = []
@@ -4190,8 +4206,8 @@ def apply_review_decision(
     Under strict evidence mode an approval REFUSES (ToolError code
     ``evidence_incomplete``, listing the missing items) before any event is
     appended, leaving the task in needs_review; rejections are never gated.
-    Strict resolves as: explicit ``strict`` param > config ``strict_evidence`` >
-    False (advisory).
+    Strict resolves as: explicit ``strict`` param > ``ANVIL_STRICT_EVIDENCE`` env >
+    config ``strict_evidence`` > False (advisory).
 
     Args:
         task_id:  Task awaiting review (must be in needs_review status).
@@ -4200,7 +4216,7 @@ def apply_review_decision(
         reason:   Required when approve=False; recorded as review notes.
         reason_code: Bounded rejection assertion; the backend derives category.
         quality_findings: Typed quality dimensions; duplicates are refused.
-        strict:   Evidence-gate override (approve only). None defers to config.
+        strict:   Evidence-gate override (approve only). None defers to env, then config.
         cwd:      Project root. Defaults to Path.cwd().
     """
     from anvil.clock import SystemClock

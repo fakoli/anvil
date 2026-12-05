@@ -68,7 +68,7 @@ def _load_config_optional(state_dir: Path) -> Config | None:
     working. A bad config emits a stderr warning so the user notices the
     problem without seeing a hard error.
 
-    v1.17.0: load failures used to be silent; we now emit a warning naming
+    Load failures used to be silent; we now emit a warning naming
     the exception class + message so misconfigs surface during plan rather
     than during the next CLI invocation.
 
@@ -148,7 +148,7 @@ def _resolve_llm_provider(
 def _resolve_auto_expand(config: Config | None) -> tuple[bool, int]:
     """Return the effective ``(auto_expand, auto_expand_threshold)`` pair.
 
-    v1.21.0: a missing config (scratch projects, CI without a checked-in
+    A missing config (scratch projects, CI without a checked-in
     config.yaml) falls back to the same defaults the Config dataclass
     declares — auto-expansion on, threshold 4 — so the score → expand loop
     closes everywhere, not just for fully-configured projects.
@@ -286,8 +286,7 @@ def plan(
             "features+requirements but no `## Tasks` section, default "
             "behaviour is to call the LLM to generate tasks and append "
             "them to prd.md. With --no-llm the CLI fails loudly instead, "
-            "matching the pre-v1.15 behaviour for users who prefer to "
-            "author tasks manually."
+            "for users who prefer to author tasks manually."
         ),
     ),
     prune_force: bool = typer.Option(  # noqa: B008
@@ -402,7 +401,7 @@ def plan(
         raise typer.Exit(code=1) from exc
     markdown = source.markdown
 
-    # v1.17.0: load config once and pass it to every LLM call site so the
+    # Load config once and pass it to every LLM call site so the
     # project's llm_provider / llm_tier / bedrock_* / custom_* knobs apply
     # uniformly to both the --use-llm augmentation path and the no-tasks
     # backstop below.
@@ -450,7 +449,7 @@ def plan(
                 )
 
     # ------------------------------------------------------------------
-    # LLM task-generation backstop (v1.15+)
+    # LLM task-generation backstop
     #
     # When the PRD has features+requirements but no `## Tasks` section the
     # deterministic parser yields 0 tasks. Previously the CLI happily
@@ -655,10 +654,10 @@ def plan(
         clock = SystemClock()
 
         # --------------------------------------------------------------
-        # Orphan-prune (v1.15.0)
+        # Orphan-prune
         #
         # Re-parse is supposed to be destructive — the docs (and the prd
-        # skill body) say so explicitly. But before v1.15.0 plan emitted
+        # skill body) say so explicitly. But plan used to emit
         # task.created/feature.created for everything in the new parse
         # WITHOUT emitting task.deleted/feature.deleted for entities that
         # disappeared from the PRD. The classification + emission logic
@@ -1083,8 +1082,8 @@ def plan(
 
 
 # Helpers `_has_tasks_section` and `_TASKS_HEADING_RE` previously lived
-# here in duplicated form alongside the MCP twin in mcp_server.py. As of
-# v1.15.0 post-review they live in planning/_plan_helpers.py and both
+# here in duplicated form alongside the MCP twin in mcp_server.py. They
+# now live in planning/_plan_helpers.py and both
 # layers import from there — see that module's docstring for the
 # multi-critic finding that drove the extraction.
 
@@ -1151,7 +1150,7 @@ def score(
 
     Emits a task.scored event per task and prints a summary table.
 
-    v1.21.0: when ``auto_expand`` is enabled (config default: true), the
+    When ``auto_expand`` is enabled (config default: true), the
     summary table is followed by an EXPANSION QUEUE section listing every
     task whose complexity is at/above ``auto_expand_threshold`` (config
     default: 4) with the exact ``anvil expand TXXX --use-llm``
@@ -1289,7 +1288,7 @@ def score(
             )
             backend.append(draft)
 
-        # v1.21.0 — re-fetch AFTER the task.scored events landed so the
+        # Re-fetch AFTER the task.scored events landed so the
         # expansion queue covers every task at/above threshold (including
         # ones scored in earlier runs), not just this run's batch.
         auto_expand, expand_threshold = _resolve_auto_expand(config)
@@ -1633,7 +1632,7 @@ def expand(
     config = _load_config_optional(state_dir)
     provider = _resolve_llm_provider(use_llm, config, model=model)
 
-    # v1.21.0 — the expansion gate honors the project's configured
+    # The expansion gate honors the project's configured
     # threshold instead of the historical hardcoded ``complexity >= 4``.
     _auto_expand, expand_threshold = _resolve_auto_expand(config)
 
