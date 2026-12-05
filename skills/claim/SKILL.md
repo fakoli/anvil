@@ -205,7 +205,7 @@ poll is not required. A missed heartbeat does not immediately lose the claim —
 the lease detector runs on the next coordination operation. Once the lease
 expires, the task returns to `ready` and any agent can claim it.
 
-Only the owning actor can renew a claim. To take a task from another actor's active claim, use `release --force` (Step 8). An expired claim has already returned its task.
+Only the owning actor can renew a claim. To take a task from another actor's active claim, use `release --force` (Step 8). An expired claim needs no force: the next `anvil claim` or `anvil next` marks it stale and returns its task.
 
 ---
 

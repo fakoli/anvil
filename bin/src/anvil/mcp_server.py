@@ -3363,11 +3363,12 @@ def plan_tasks(
         cwd: Project root. Defaults to Path.cwd().
         use_llm: When True (default), draft tasks via LLM if the PRD has
             features but no ``## Tasks`` section.
-        prune_force: When True, delete orphan tasks that advanced past
-            ``ready`` (default False raises ToolError). A task with any
-            claim, evidence or bundle membership on record is never deleted
-            either way; the call is refused until the task is back in the
-            PRD source.
+        prune_force: When True, delete orphan tasks that are past ``ready``
+            and have no claim, evidence or bundle membership on record
+            (default False raises ToolError). A task with any such record,
+            which every claimed, in-progress or in-review task has, is never
+            deleted either way; the call is refused until the task is back
+            in the PRD source.
         prd_id: PRD partition to plan (multi-PRD, T019). Mirrors the CLI
             ``plan --prd``: a non-default id reads its portable collection source,
             scopes orphan-prune to that partition, and stamps the partition into

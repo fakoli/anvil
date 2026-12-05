@@ -361,7 +361,7 @@ anvil apply T012 --reject --reason "missing rate-limit test for the 429 path"
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `Task 'T012' cannot be claimed: status is 'claimed'` | Someone (you or another actor) already holds the claim. | `anvil show T012` lists the holder and claim ID under Active Claims. Wait, or `release C... --force` if it is stale. |
+| `Task 'T012' cannot be claimed: status is 'claimed'` | Someone (you or another actor) already holds the claim. | `anvil show T012` lists the holder and claim ID under Active Claims. Wait for it to finish or for its lease to expire: an expired claim is marked stale by the next `anvil claim` or `anvil next`, and the task is free again. To take the task from a claim that is still active, `anvil release C... --force`. |
 | `owning PRD is not bound to an exact approved canonical revision` | The task's PRD is parsed or reviewed but not approved. | Run `anvil prd review`, then `anvil prd review --approve`. |
 | `conflicts with active claims: ... overlapping files: [...]` | Another actor's claim's `expected_files` overlap yours. | Coordinate, wait, or `claim --force` if you are sure. The conflict is logged either way. |
 | `Claim 'C...' has status 'stale'; only active claims can be renewed.` | You let the lease lapse; the expired claim was reaped. | `anvil claim T012` again. |
@@ -384,7 +384,7 @@ The task returns to `ready` and is immediately claimable by anyone. The reason i
 anvil release C9F3A2104 --force --reason "recovery; original actor offline"
 ```
 
-`--force` bypasses the actor-ownership check and lets you release anyone's `active` claim, or close a `stale` one. A stale claim whose task another claim now holds is refused, because releasing it would take the task away from that holder. The original `claimed_by` is preserved on the event for audit.
+`--force` bypasses the actor-ownership check and lets you release anyone's `active` claim, or close a `stale` one. A bundle member's claim is the exception: it is released only through its bundle. A stale claim whose task another claim now holds is refused, because releasing it would take the task away from that holder. The original `claimed_by` is preserved on the event for audit.
 
 ## What gets recorded
 

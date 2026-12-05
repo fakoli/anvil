@@ -10,7 +10,10 @@ anvil install opencode --write
 ```
 
 This merges the `anvil` server into your `opencode.json` with the **real**
-absolute path to `bin/anvil-mcp`. It writes no other file.
+absolute path to `bin/anvil-mcp`. It writes no `AGENTS.md` or other instruction
+file. It records the install in `~/.anvil/install-log.json` and, when
+`opencode.json` already existed, keeps a copy as `opencode.json.anvil-bak`, so
+that `anvil install opencode --rollback` can undo it.
 Drop `--write` for a dry-run that prints exactly what it would do.
 
 ## Manual
