@@ -1554,7 +1554,8 @@ def _print_fix_actions(actions: list[Any]) -> None:
         typer.echo("No fixes to apply.")
         return
     typer.echo("")
-    typer.echo(f"Applied {len(actions)} fix(es):")
+    applied = sum(a.result == "applied" for a in actions)
+    typer.echo(f"Applied {applied} of {len(actions)} fix(es):")
     for a in actions:
         marker = (
             "ok" if a.result == "applied"
