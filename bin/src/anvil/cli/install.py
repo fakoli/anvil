@@ -323,7 +323,10 @@ def _merge_json(path: Path, client: str, *, use_uv_run: bool, root: str | None) 
     # The command that prints the same block this install would have merged.
     by_hand_cmd = f"anvil mcp-config {client}" + (" --uv-run" if use_uv_run else "")
     if root:
-        # Quoted for the shell it will be pasted into.
+        # Quoted for a POSIX shell. ponytail: on Windows only spaces and
+        # quotes are handled (the argument rules, not a shell's): `&` or
+        # `%VAR%` in a path is still read by cmd.exe, and no one quoting is
+        # right for both cmd.exe and PowerShell.
         quoted = subprocess.list2cmdline([root]) if os.name == "nt" else shlex.quote(root)
         by_hand_cmd += f" --root {quoted}"
     by_hand = (

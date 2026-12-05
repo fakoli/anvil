@@ -312,11 +312,14 @@ def test_the_by_hand_command_carries_the_install_flags(sandbox: dict[str, Path])
     )
 
     assert result.exit_code == 2, result.stdout + result.stderr
-    # The root may come back quoted (a temp path can hold a space), so the
-    # path is looked for inside the named command, not compared whole.
+    # The root may come back quoted (a temp path can hold a space or a
+    # quote), so it is read back the way a shell would read it.
     named = "".join(result.stderr.split("\n")).split("`")[1]
     assert named.startswith("anvil mcp-config zed --uv-run --root ")
-    assert str(sandbox["project"]) in named
+    if os.name == "nt":
+        assert str(sandbox["project"]) in named
+    else:
+        assert shlex.split(named)[-1] == str(sandbox["project"])
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell quoting")
