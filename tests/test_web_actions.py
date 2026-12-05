@@ -307,6 +307,35 @@ def test_cli_task_action_uses_the_same_canonical_transition(native_action_projec
     assert backend.get_task("T002").status.value == "ready"
 
 
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--resolution", "duplicate", "--duplicate-of", "T001"], "--reason is required"),
+        (
+            ["--resolution", "duplicate", "--reason", "same work"],
+            "duplicate resolution requires exactly one duplicate target",
+        ),
+        (["--resolution", "mistake", "--reason", "typo"], "--resolution: Input should be"),
+    ],
+)
+def test_cli_task_action_close_names_what_is_missing_in_one_line(
+    native_action_project, flags, message
+):
+    """A close the closure model refuses used to print the model's own text:
+    several lines, the field name without its flag, and a documentation link."""
+    backend, _, repository = native_action_project
+    refused = CliRunner().invoke(app, [
+        "task-action", "T002", "close", "--actor", "human", *flags,
+        "--cwd", repository.root, "--json",
+    ])
+    assert refused.exit_code == 1, refused.output
+    error = json.loads(refused.output)["error"]
+    assert error["code"] == "transition_refused"
+    assert error["message"].startswith(message), error["message"]
+    assert "\n" not in error["message"] and "pydantic" not in error["message"]
+    assert backend.get_task("T002").closure is None
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process resource limits")
 def test_writer_can_append_beyond_reader_scratch_limit(action_catalog, tmp_path):
     import resource

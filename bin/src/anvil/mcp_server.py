@@ -4739,6 +4739,7 @@ def create_bundle(
         state_dir, project_root=_resolve_project_dir(Path(cwd) if cwd else None)
     )
     try:
+        _reap_stale(backend)  # an expired claim would refuse members that are free
         try:
             bundle = BundleCatalog(
                 backend, SystemClock(), actor=_require_actor(actor)
