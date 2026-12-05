@@ -1485,7 +1485,9 @@ it the command is run, and the names are the ones git gives. When the project
 and its state are in a subdirectory of a larger repository, git's names are
 translated to that directory: `files` and the three lists are then relative
 to the project, and a file elsewhere in the repository starts with `../`. A
-reported absolute path inside the checkout is read as the file it points at.
+reported absolute path inside the checkout is read as the file it points at,
+and so is one inside the checkout the claim was made in (its own worktree, or
+one added by hand), whichever checkout the report is read from.
 An `expected_files` entry is one file path; a directory or a pattern covers
 nothing but itself. A renamed file is listed under its old and its new path.
 

@@ -455,11 +455,15 @@ def _observed_files_block(
         top = repository_top(project_root) or project_root
         project = project_root if _resolve_base_dir(cwd) == project_root else top
         prefix = project.relative_to(top).as_posix()
-        # A full path reported from the claim's own worktree names the same
-        # file when the evidence is read from another checkout of the project.
+        # A full path reported from the checkout the claim was made in (its own
+        # worktree, or one added by hand) names the same file when the evidence
+        # is read from another checkout of the project. The deepest checkout is
+        # tried first: a worktree can sit inside another checkout.
         tops = [top]
-        if claim is not None and claim.worktree_path:
-            tops.append(Path(claim.worktree_path).resolve())
+        if claim is not None:
+            made_in = claim.git_metadata.target_path if claim.git_metadata is not None else None
+            tops += [Path(p).resolve() for p in (claim.worktree_path, made_in) if p]
+            tops.sort(key=lambda checkout: len(checkout.parts), reverse=True)
         return {
             "branch": branch,
             "base_ref": base_ref,

@@ -13641,6 +13641,61 @@ class TestObservedFilesSubmitApply:
         ) == clean
         assert _observed_part(_invoke_cmd(repo, ["apply", "T001", "--json"]), clean) == clean
 
+    @pytest.mark.parametrize("where", ["beside", "inside"])
+    def test_a_full_path_reported_from_a_hand_made_worktree_is_read_from_the_main_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    ) -> None:
+        """A claim made in a worktree the user added records no worktree of
+        its own, only the checkout it was made in. That checkout can sit
+        inside the main one, where the same full path would otherwise be read
+        as a file under the worktree's directory."""
+        monkeypatch.setenv("ANVIL_STATE_LAYOUT", "workspace")
+        repo = tmp_path / "repo"
+        _observed_project_in(repo, repo)
+        worktree = repo / ".worktrees" / "y" if where == "inside" else tmp_path / "y"
+        _git_out(repo, "worktree", "add", "-b", "hand-made", str(worktree))
+        claimed = _invoke_cmd(
+            worktree,
+            [
+                "claim", "T001", "--actor", "agent-t001",
+                "--branch", "hand-made", "--shared-tree", "--json",
+            ],
+        )
+        assert claimed.exit_code == 0, claimed.output
+        claim = json.loads(claimed.output.strip().splitlines()[-1])["data"]["claim"]
+        assert claim["worktree_path"] is None
+        _commit_files(worktree, {"src/app.py": "x\n", "src/util.py": "y\n"}, "T001 work")
+        reported = ",".join(str(worktree / "src" / name) for name in ("app.py", "util.py"))
+        clean = {
+            "files": ["src/app.py", "src/util.py"], "outside_scope": [],
+            "reported_not_changed": [], "changed_not_reported": [],
+            "changed_not_reported_count": 0,
+        }
+        assert _observed_part(
+            _submit_reporting(worktree, "T001", reported, "--json"), clean
+        ) == clean
+        assert _observed_part(_invoke_cmd(repo, ["apply", "T001", "--json"]), clean) == clean
+
+    def test_a_full_path_reported_from_the_main_checkout_is_read_from_a_worktree(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The other direction: claimed and submitted in the main checkout,
+        reviewed from a worktree of it."""
+        monkeypatch.setenv("ANVIL_STATE_LAYOUT", "workspace")
+        repo = tmp_path / "repo"
+        _observed_project_in(repo, repo)
+        _claim_with_commit(repo, "T001", {"src/app.py": "x\n", "src/util.py": "y\n"})
+        reported = ",".join(str(repo / "src" / name) for name in ("app.py", "util.py"))
+        assert _submit_reporting(repo, "T001", reported).exit_code == 0
+        reviewer = tmp_path / "reviewer"
+        _git_out(repo, "worktree", "add", "-b", "reviewing", str(reviewer))
+        clean = {
+            "files": ["src/app.py", "src/util.py"], "outside_scope": [],
+            "reported_not_changed": [], "changed_not_reported": [],
+            "changed_not_reported_count": 0,
+        }
+        assert _observed_part(_invoke_cmd(reviewer, ["apply", "T001", "--json"]), clean) == clean
+
     def test_names_are_compared_as_git_gives_them_when_the_top_is_unknown(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
