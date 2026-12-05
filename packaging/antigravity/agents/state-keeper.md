@@ -149,12 +149,13 @@ sync metadata.
 ## Inputs
 
 - Current working directory must be inside an anvil-initialized project
-  (`.anvil/` exists with `state.db` and `events.jsonl`)
+  (`anvil status` answers for it; the state directory may live outside the
+  repository, so do not look for `.anvil/` yourself)
 - Optionally: a `--scope` hint from the caller naming which check(s) to run
   (`branches`, `packets`, `claims`, `mappings`, or `all` — default `all`)
 
-If `.anvil/` does not exist, report that fact and stop — there is
-nothing to reconcile.
+If `anvil status` says anvil is not initialized, report that fact and stop —
+there is nothing to reconcile.
 
 ## Outputs
 
@@ -236,7 +237,8 @@ observations the deterministic engine cannot infer.
 ## Your Process
 
 1. **Confirm scope.** Read the caller's request. If unspecified, default to
-   all four checks. If the project lacks `.anvil/`, stop and report.
+   all four checks. If `anvil status` says anvil is not initialized, stop
+   and report.
 
 2. **Enumerate truth sources.**
    - SQLite: `anvil list --json` (and the

@@ -155,6 +155,21 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   root registry now loads a historical record whose checkout and Git common
   directory are both gone; existing checkouts and unfinished reservations keep
   strict validation.
+- `anvil bundle release` run a second time, or on a coordinator claim whose
+  lease had already expired, printed "Released bundle claim" although nothing
+  changed. It now says the claim was already released (or stale) and that
+  nothing changed. The exit code is still `0`.
+- `anvil sync --fix` headed its results "Applied N fix(es):" and counted fixes
+  that failed or were skipped. The heading now reads "Applied X of N fix(es):".
+- `anvil restore` no longer ends in a traceback when its path check cannot read
+  a state file (a permission error, for example), and `anvil backup` and
+  `anvil restore` with `durable_store: s3` no longer end in one when `boto3` is
+  not installed: they say how to install it. Each prints one `Error:` line and
+  exits `1`.
+- The `state-keeper` agent prompt told the agent to stop when the project has
+  no `.anvil/` directory. With the default layout the state directory lives
+  outside the repository, so the agent stopped on a healthy project. The prompt
+  now checks with `anvil status`.
 - The drain-loop template `packaging/loops/ci-drain.sh` no longer spins on a
   task whose claim keeps being refused, checks command proofs with
   `anvil evidence-preflight` before `submit`, reads the task id from the right

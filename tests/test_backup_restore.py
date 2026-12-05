@@ -499,6 +499,45 @@ def test_restore_refusing_a_linked_state_file_ends_in_one_error_line(tmp_path, m
     assert _recursive_file_manifest(state) == before
 
 
+def test_restore_that_cannot_read_a_state_file_ends_in_one_error_line(tmp_path, monkeypatch):
+    """A file the path check cannot stat is reported in one line, exit 1,
+    with nothing downloaded. It used to end in a traceback."""
+    import anvil.cli.local_event_repair as repair
+
+    state, _, store = _restore_fixture(tmp_path, monkeypatch)
+
+    def denied(path, **_):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(repair, "_regular", denied)
+    monkeypatch.setattr(store, "pull", lambda *_: pytest.fail("download entered unreadable State"))
+    restored = runner.invoke(app, ["restore", "--yes", "--cwd", str(tmp_path)])
+    assert restored.exit_code == 1, restored.output
+    assert isinstance(restored.exception, SystemExit), repr(restored.exception)
+    flat = restored.output.replace("\n", "")
+    assert "Error: restore cannot check" in flat
+    assert str(state / "state.db") in flat
+    assert "Permission denied" in flat
+
+
+@pytest.mark.parametrize("command", [["backup"], ["restore", "--yes"]])
+def test_s3_store_without_boto3_ends_in_one_error_line(tmp_path, monkeypatch, command):
+    """With `durable_store: s3` and boto3 not installed, backup and restore say
+    how to install it. They used to end in a traceback."""
+    import sys
+
+    from tests.test_git_events import _build_local_project
+
+    _build_local_project(tmp_path)
+    with (tmp_path / ".anvil" / "config.yaml").open("a") as stream:
+        stream.write("durable_store: s3\ns3_bucket: test-bucket\n")
+    monkeypatch.setitem(sys.modules, "boto3", None)  # makes `import boto3` fail
+    result = runner.invoke(app, [*command, "--cwd", str(tmp_path)])
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Error: S3 durable store requires boto3" in result.output
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX conversion; Windows apply refuses")
 @pytest.mark.parametrize("phase", ["after_marker", "after_database", "complete"])
 def test_restore_refuses_conversion_during_download_and_preserves_recovery(
