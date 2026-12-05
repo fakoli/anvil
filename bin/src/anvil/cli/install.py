@@ -939,12 +939,19 @@ def _drop_install_record(harness: str) -> None:
     _save_manifest(manifest)
 
 
-def _split_anvil(path: Path, client: str) -> tuple[dict[str, Any], Any] | None:
-    """``(the JSON object in path without anvil's server, that server's entry)``;
-    the entry is None when there is none, and an emptied server table is
-    dropped. None when the file does not hold a JSON object."""
+def _split_anvil(path: Path, client: str) -> tuple[dict[str, Any], Any, bool] | None:
+    """Read a JSON config as ``(rest, entry, mergeable)``, or None when it does
+    not hold a JSON object.
+
+    ``rest`` is the document without anvil's server; a server table that is
+    left empty, or is ``null``, is dropped from it. ``entry`` is the server
+    that was removed, or None. ``mergeable`` is False when the server table is
+    neither an object nor absent, so no server can be put into it. An empty
+    file holds nothing and reads as an empty object, as it does for a merge.
+    """
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        doc = json.loads(text) if text.strip() else {}
     except (OSError, ValueError):
         return None
     if not isinstance(doc, dict):
@@ -954,51 +961,81 @@ def _split_anvil(path: Path, client: str) -> tuple[dict[str, Any], Any] | None:
     entry = None
     if isinstance(servers, dict):
         entry = servers.pop(_SERVER_ID, None)
-        if not servers:
-            del doc[top_key]
-    return doc, entry
+    if servers is None or servers == {}:  # null, empty or emptied: nothing to keep
+        doc.pop(top_key, None)
+    return doc, entry, servers is None or isinstance(servers, dict)
 
 
-_NOT_JSON_NOTE = (
-    "left as it is: the file is no longer plain JSON. Remove the "
-    f"`{_SERVER_ID}` server from it by hand."
-)
+def _same(a: Any, b: Any) -> bool:
+    """Whether two JSON values would be written the same. ``==`` is not enough:
+    Python treats ``1`` and ``true`` as equal."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
 def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
     """Undo a JSON merge without discarding what the user did afterwards.
 
-    When the file, less anvil's server, still equals the backup, the backup is
-    put back byte for byte (or a file anvil created is deleted). When it does
-    not — the user edited the file after the install, or the backup is a
-    leftover from an earlier run — only anvil's server is taken out and the
-    rest of the file is kept. A file that no longer parses is left alone.
+    The backup is put back byte for byte only when the live file, apart from
+    anvil's server, still holds what the backup holds; a file anvil created is
+    deleted only when it holds nothing else. Otherwise the file was edited
+    after the install, or the backup is a leftover from an earlier run: only
+    anvil's server is taken out and the rest of the file is kept. A file that
+    can no longer be read as a JSON object is left alone.
     """
     top_key = CLIENTS[client][0]
     now = _split_anvil(path, client)
     if now is None:
         kept = f" The copy from before the install is kept at {bak}." if bak else ""
-        return {"action": "skipped", "note": _NOT_JSON_NOTE + kept}
+        return {
+            "action": "skipped",
+            "note": (
+                "left as it is: the file can no longer be read as a JSON object. "
+                f"Remove the `{_SERVER_ID}` server from it by hand.{kept}"
+            ),
+        }
     doc = now[0]
+    # What a fresh install writes besides the server (opencode's "$schema").
+    seed = json.loads(build_config(client, use_uv_run=False, root=None))
+    seed.pop(top_key, None)
+    only_anvil = _same(doc, {}) or _same(doc, seed)
+    note = None
     if bak is None:  # anvil created the file
-        seed = json.loads(build_config(client, use_uv_run=False, root=None))
-        seed.pop(top_key, None)
-        if doc in ({}, seed):
+        if only_anvil:
             _remove(path)
             return {"action": "deleted"}
     else:
-        # ponytail: a backup that is not a JSON object (possible only from an
-        # install made before such files were refused) is restored whole.
         was = _split_anvil(bak, client)
-        if was is None or doc == was[0]:
+        if was is None:
+            # A backup that is not a JSON object: an install made before such
+            # files were refused replaced the whole file, or the backup is a
+            # leftover. It cannot be compared, only put back whole.
+            unchanged = only_anvil
+        elif was[2]:
+            unchanged = _same(doc, was[0])
+        else:
+            # The same older install replaced a server table that was not an
+            # object; the rest of the file was kept.
+            unchanged = _same(doc, {k: v for k, v in was[0].items() if k != top_key})
+        if unchanged:
             _restore(path, bak)
             _remove(bak)
             return {"action": "restored"}
-        if was[1] is not None:  # the user's own server of that name, from before
-            doc.setdefault(top_key, {})[_SERVER_ID] = was[1]
+        if was is not None and was[2]:
+            # The user's own server of that name from before the install. An
+            # entry equal to the one being removed is anvil's own, from an
+            # earlier install whose record is gone.
+            if was[1] is not None and not _same(was[1], now[1]):
+                doc.setdefault(top_key, {})[_SERVER_ID] = was[1]
+        else:
+            note = (
+                "The copy from before the install could not be merged back "
+                f"and is kept at {bak}."
+            )
+    # Written before the backup is removed, so a failed write loses nothing.
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if bak is not None and note is None:
         _remove(bak)
-    path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-    return {"action": "stripped"}
+    return {"action": "stripped", **({"note": note} if note else {})}
 
 
 def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, Any]:
@@ -1147,9 +1184,10 @@ def install(
         False,
         "--rollback",
         help=(
-            "Undo a previous `--write` for this harness: take anvil's entries "
-            "back out of each file it changed, keeping edits made since, and "
-            "delete any file anvil created that holds nothing else."
+            "Undo a previous `--write` for this harness: restore each modified "
+            "file from its backup and delete any file anvil created. A JSON "
+            "config file that was edited since the install keeps those edits; "
+            "only anvil's server is taken out of it."
         ),
     ),
     use_uv_run: bool = typer.Option(  # noqa: B008

@@ -131,12 +131,15 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   `<file>.anvil-bak` copy back over the live file, so an MCP server or setting
   added since the install was gone; a file anvil had created was deleted even
   when other servers had been added to it; and a `.anvil-bak` file left over
-  from an earlier run was put back over a newer config. Rollback now restores
-  the backup only when the live file, apart from the `anvil` server, still
-  matches it. Otherwise it removes only the `anvil` server, puts back a server
-  of that name the file held before the install, and keeps the rest (the file
-  is rewritten as indented JSON). A config file that is no longer plain JSON
-  is left untouched and reported as `skipped`, with its backup kept.
+  from an earlier run was put back over a newer config. Rollback now puts the
+  backup back only when nothing but the `anvil` server has changed since the
+  install. Otherwise it removes only the `anvil` server, puts back a server of
+  that name the file held before the install, and keeps the rest (the file is
+  rewritten as indented JSON). When the copy from before the install cannot be
+  merged back, because it is not plain JSON or its server table is not an
+  object, that copy is kept beside the file and rollback says where. A config
+  file that can no longer be read as a JSON object is left untouched and
+  reported as `skipped`, with its backup kept.
 - `anvil install <harness> --write` no longer replaces a config file it cannot
   read as plain JSON. Editor settings files, such as Zed's `settings.json`,
   often carry comments or trailing commas; install treated such a file as

@@ -65,11 +65,12 @@ source checkouts on Windows; useful anywhere without bash). `antigravity` accept
 neither. `--rollback` undoes a previous `--write` for any harness, and native installs
 run the harness's own uninstall command. A config file anvil merged into is put back
 from the `<file>.anvil-bak` backup taken at write time when nothing but anvil's server
-differs from that backup. If you edited the file after the install, rollback keeps your
+has changed since. If you edited the file after the install, rollback keeps your
 edits and takes out only the `anvil` server (a server of that name you had before the
-install is put back); the file is then rewritten as indented JSON. A file anvil created
-is deleted unless you added to it. A file that is no longer plain JSON is left as it is,
-and rollback says so.
+install is put back); the file is then rewritten as indented JSON. A config file anvil
+created is deleted unless you added to it. A file that can no longer be read as a JSON
+object is left as it is, and rollback says so. Whenever rollback cannot merge the backup
+back into an edited file, it keeps the backup and prints its path.
 What was written is tracked in `~/.anvil/install-log.json`. The harness-specific
 `--automations` (Codex) and `--cron-recipes` / `--finish-gate` (OpenClaw) are covered
 in their sections below.
