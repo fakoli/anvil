@@ -1462,9 +1462,10 @@ that branch. The one the branch is the fewest commits ahead of is used, and
 the first of them wins a tie, so commits that are on the local default branch
 but not pushed yet, or on the branch the claim was started on, are not taken
 for the task's. A branch is never measured from itself: a claim made on the
-default branch is measured from `origin/<default>`, or from that start commit
-when there is no origin. `submit` compares the list of files with what was
-declared and with what was reported, and names three things:
+default branch is measured from the nearer of `origin/<default>` and that
+start commit, or from the start commit alone when there is no origin. `submit`
+compares the list of files with what was declared and with what was reported,
+and names three things:
 
 - **Outside the claim's expected files** — a changed file that the claim's
   `expected_files` does not list. Reported only when the claim declares a
@@ -1526,7 +1527,7 @@ committed change that the base lacks (nothing is committed yet, or the branch
 is already merged), or the claim belongs to a bundle or a root set (one shared
 branch, or several repositories, is not one task's work).
 
-Three limits follow from reading the branch as a whole, from the nearest base
+Four limits follow from reading the branch as a whole, from the nearest base
 that can be found:
 
 - **Stacked branches.** A claim made on a branch cut from another unmerged
@@ -1541,6 +1542,9 @@ that can be found:
 - **Commits made before the first claim.** When a task's first claim is
   attached to a branch that already holds commits for the task, those commits
   are not listed: they cannot be told from the work of a parent branch.
+- **A claim on the default branch.** A task claimed on the default branch
+  itself has no branch of its own, so every commit made there since its first
+  claim is listed, whichever task made it.
 - **A committed event log.** In a project that commits its event log
   (`events_storage: git`), the log is a committed file and is listed like any
   other.
