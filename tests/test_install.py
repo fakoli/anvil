@@ -1186,7 +1186,8 @@ def test_rollback_puts_the_backup_back_over_an_emptied_config(
     original = cfg.read_text()
     _install_cursor()
     cfg.write_text(emptied, encoding="utf-8")
-    assert "# restored:" in _rollback_cursor()
+    output = _rollback_cursor()
+    assert "# restored:" in output and "holds its own" not in output
     assert cfg.read_text() == original
     assert not Path(f"{cfg}.anvil-bak").exists()
 
@@ -1224,20 +1225,37 @@ def test_rollback_rewrites_text_that_json_can_only_carry_escaped(
 
 
 @pytest.mark.parametrize("table", [[], "none"])
+@pytest.mark.parametrize("name", ["anvil", "other"])
 def test_rollback_keeps_the_backup_when_the_server_table_is_no_longer_an_object(
-    sandbox: dict[str, Path], table: object
+    sandbox: dict[str, Path], name: str, table: object
 ) -> None:
     """The user's own `anvil` server cannot go back into a table that is now a
-    list or a string. Rollback used to stop with a TypeError on every run."""
-    own = {"command": "my-own-anvil"}
-    cfg = _cursor_config(sandbox, {"anvil": own})
+    list or a string. Rollback used to stop with a TypeError on every run.
+    The copy is kept whatever it holds: with another server in it and no
+    `anvil` of the user's, it used to be deleted."""
+    before = {name: {"command": "my-own"}}
+    cfg = _cursor_config(sandbox, before)
     bak = Path(f"{cfg}.anvil-bak")
     _install_cursor()
     cfg.write_text(json.dumps({"mcpServers": table}))
     output = " ".join(_rollback_cursor().split())
     assert "# stripped:" in output and f"is kept at {bak}" in output
     assert json.loads(cfg.read_text()) == {"mcpServers": table}
-    assert json.loads(bak.read_text()) == {"mcpServers": {"anvil": own}}
+    assert json.loads(bak.read_text()) == {"mcpServers": before}
+
+
+def test_rollback_restores_an_untouched_config_that_held_the_users_own_anvil_server(
+    sandbox: dict[str, Path],
+) -> None:
+    """Only a server equal to the installed one is taken for anvil's own. A
+    different server of that name is the user's and goes back byte for byte."""
+    cfg = _cursor_config(sandbox, None)
+    original = '{"mcpServers": {"anvil": {"command": "my-own"}},\n "n": 1.50}'
+    cfg.write_text(original)
+    _install_cursor()
+    assert "# restored:" in _rollback_cursor()
+    assert cfg.read_text() == original
+    assert not Path(f"{cfg}.anvil-bak").exists()
 
 
 def test_rollback_deletes_a_created_config_that_holds_only_what_install_wrote(

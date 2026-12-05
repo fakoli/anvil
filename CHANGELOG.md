@@ -133,14 +133,16 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   when other servers had been added to it; and a `.anvil-bak` file left over
   from an earlier run was put back over a newer config. Rollback now puts the
   backup back only when nothing but the `anvil` server has changed since the
-  install. Otherwise it removes only the `anvil` server, puts back a server of
-  that name the file held before the install (and says so), and keeps the rest
+  install. Otherwise it removes only the `anvil` server, puts back a different
+  server of that name the file held before the install (and says so), and keeps the rest
   (the file is rewritten as indented JSON). When the copy from before the
   install cannot be merged back, because it is not plain JSON or a server
   table is not an object, that copy is kept beside the file and rollback says
-  where. A backup that holds the same `anvil` server as the installed one was
-  taken while anvil was already installed; it is no longer put back whole,
-  which left the server in place. A config file that is now empty gets the
+  where. A backup that holds the same `anvil` server as the installed one is
+  taken for a copy made while anvil was already installed; it is no longer put
+  back whole, which left the server in place. That also applies when you had
+  put that identical server in by hand before the install: rollback takes it
+  out and rewrites the file. A config file that is now empty gets the
   backup back. Any other config file that can no longer be read as a JSON
   object is left untouched and reported as `skipped`, with its backup kept.
 - `anvil install <harness> --write` no longer replaces a config file it cannot

@@ -1053,7 +1053,9 @@ def _undo_config(path: Path, bak: Path | None, client: str) -> dict[str, Any]:
         # it is anvil's own as above.
         own = was[1] if was is not None and was[2] else None
         put_back = own is not None and not _same(own, now[1])
-        if was is None or not was[2] or (put_back and not now[2]):
+        # A server table that is no longer an object cannot be compared or
+        # merged into either: the copy stays, whatever it holds.
+        if was is None or not was[2] or not now[2]:
             keep_bak = True
             note = (
                 "The copy from before the install could not be merged back "
