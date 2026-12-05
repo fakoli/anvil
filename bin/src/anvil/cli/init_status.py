@@ -305,7 +305,7 @@ def _initialize_project_state(
     # packets/ is preserved (user-generated work packets are not canonical
     # state). snapshots/ may exist from an older init that pre-created it
     # (there is no `anvil snapshot` command); if present it is also left
-    # untouched (PS-2: init no longer pre-creates it).
+    # untouched (init no longer pre-creates it).
     if state_dir.exists() and force:
         db_file = state_dir / "state.db"
         if db_file.exists():
@@ -324,7 +324,7 @@ def _initialize_project_state(
     (state_dir / "packets").mkdir(exist_ok=True)
     (state_dir / "events.jsonl").touch()
     # Note: snapshots/ used to be pre-created here, but nothing in the
-    # codebase ever writes to it (PS-2). No `anvil snapshot` command exists;
+    # codebase ever writes to it. No `anvil snapshot` command exists;
     # if one is added it can create the directory on first use.
 
     # Write config.yaml via the config module.

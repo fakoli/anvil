@@ -68,7 +68,11 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   matched what the commands do (actor and strict-evidence precedence, where
   `apply --reject` leaves a task, what `--fix` does on a sync conflict, when
   `--uv-run` is automatic, the default PRD path), and the `roots`, `run*` and
-  `jev audit` options that had no help text now have it. No behaviour changed.
+  `jev audit` options that had no help text now have it. A few messages and
+  generated comments were corrected the same way: the MCP `submit_progress`
+  error text, the notes `anvil install` prints for Gemini and OpenClaw, the
+  comments in a new `config.yaml`, and one field description. No behaviour
+  changed.
 
 ## [0.6.27] - 2026-11-16
 

@@ -698,7 +698,7 @@ def is_expanded(task: Task, all_tasks: list[Task]) -> bool:
 
     A task with children was decomposed into sub-tasks, so it is now a
     *container* — a roll-up node — not an actionable unit of work. This is the
-    parent roll-up model (closing TM #250): the parent's stored
+    parent roll-up model: the parent's stored
     complexity score is preserved untouched (the event log is immutable audit
     history, and the score still records how big the *unsplit* unit was), but
     every *actionable* view derived from the scores — the expansion queue, the

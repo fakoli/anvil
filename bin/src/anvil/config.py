@@ -854,7 +854,7 @@ class Config:
     auto_expand: bool = True
     auto_expand_threshold: int = DEFAULT_AUTO_EXPAND_THRESHOLD
 
-    # Git-backed events (Phase A of the 2026-06-10 spec).
+    # Git-backed events.
     #
     # Selects the event-log id/replay strategy:
     #
@@ -1985,7 +1985,7 @@ git_ops_mode: auto
 durability: relaxed
 
 # ---------------------------------------------------------------------------
-# Event-log storage  (local | git)   — git-backed events Phase A
+# Event-log storage  (local | git)
 #   local — DEFAULT. Sequence event ids (E000001 …), strict replay,
 #           events.jsonl stays machine-scoped (gitignored).
 #   git   — hash-chained event ids + order-tolerant replay; events.jsonl is

@@ -3338,8 +3338,8 @@ def plan_tasks(
     openai, anthropic, bedrock, custom) in .anvil/config.yaml, or set
     llm_fallback: true for env auto-detect. The API providers (openai,
     anthropic, bedrock, custom) and llm_fallback also need llm_allow_api: true;
-    harness never starts a model, so this tool raises ToolError instead of
-    drafting tasks. See docs/llm.md.
+    harness never starts a model, so when the PRD has no ## Tasks section
+    this tool raises ToolError instead of drafting tasks. See docs/llm.md.
 
     PRD parse errors surface as warnings; LLM failures raise ToolError rather
     than returning a silent zero-count.
