@@ -42,13 +42,18 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   one git gives no answer about, is now written without those settings. The
   dry run and the result name them (with `--json` in
   `data.operator_settings_not_copied`), and the legacy file is left as it is.
-  A config git does not track is copied byte for byte as before. A workspace
+  A config git does not track is copied byte for byte as before. A tracked
+  config that cannot be loaded as a YAML mapping, or cannot be written back
+  without the settings, now stops the migration with `migration_failed`, the
+  dry run included; before, it was copied like any other file. A workspace
   that an earlier version migrated keeps what was copied then: if the legacy
   config was tracked, look for the three settings in the workspace's
   `config.yaml` (`anvil status` prints the state directory). In the tracked
   check itself, a path that is still not absolute after the working directory
   is joined to it (on Windows, a path relative to another drive's current
-  directory) now counts as tracked.
+  directory) now counts as tracked, and a `custom_base_url` or
+  `custom_api_key_env` value that is not text (a number, a list) is refused
+  from a tracked config like a text value: the loader turned it into text.
 
 ### Added
 

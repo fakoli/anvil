@@ -1015,7 +1015,9 @@ def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
     value = data.get(key)
     if key == "llm_allow_api":
         return value is True
-    return isinstance(value, str) and value.strip() != ""
+    # Whatever the loader would turn into a setting, not only text: it takes
+    # ``custom_base_url: 5`` as "5".
+    return _str_or_none(value) is not None
 
 
 # Variables that point git at another repository, index or pathspec syntax.
@@ -1195,18 +1197,46 @@ def strip_operator_only_settings(
     operator's own configuration, so a config that a checkout tracks must not
     arrive there with its grants. *copy* is the file about to be published:
     its content is what is judged and rewritten, and *source* is where git is
-    asked. A file that cannot be read as a YAML mapping is left as it is; the
-    loader refuses it in the same way wherever it lies.
+    asked.
+
+    Raises ``OSError`` when the file cannot be read or written, and
+    ``ValueError`` when a config that is repository content cannot be loaded
+    as a YAML mapping or cannot be written back: what cannot be checked is not
+    copied. The operator's own file is never refused for its content.
     """
+    target = copy or Path(source)
+    if not target.is_file():
+        return ()  # no config file: nothing the loader could load either
+    resolved = Path(source).expanduser().resolve()
     try:
-        data = _normalize_config_aliases(_read_yaml_mapping(copy or Path(source)))
-    except (OSError, ValueError, yaml.YAMLError):
+        data = _normalize_config_aliases(_read_yaml_mapping(target))
+    except OSError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — every way YAML can fail to load
+        # Not "the loader will refuse it too": a deeply nested file fails by
+        # recursion depth, which differs from one call to the next.
+        if _is_repository_controlled(source, resolved):
+            raise ValueError(
+                f"{source} is tracked by git, or git could not say whether it "
+                "is, and it cannot be loaded as a YAML mapping "
+                f"({type(exc).__name__}), so it cannot be checked for settings "
+                "that only your own configuration may hold. Repair the file, "
+                "or move it aside and migrate without it."
+            ) from exc
         return ()
-    reduced, dropped = _drop_repository_controlled_keys(
-        data, source, Path(source).expanduser().resolve()
-    )
+    reduced, dropped = _drop_repository_controlled_keys(data, source, resolved)
     if dropped and copy is not None:
-        copy.write_bytes(yaml.safe_dump(reduced, sort_keys=False).encode())
+        try:
+            text = yaml.safe_dump(reduced, sort_keys=False)
+        except Exception as exc:  # noqa: BLE001 — a mapping that loads can still fail to dump
+            raise ValueError(
+                f"{source} is tracked by git, or git could not say whether it "
+                f"is, and sets {', '.join(dropped)}, but it could not be "
+                f"written back without them ({type(exc).__name__}). Remove "
+                "those settings from the file, or move it aside and migrate "
+                "without it."
+            ) from exc
+        copy.write_bytes(text.encode())
     return dropped
 
 

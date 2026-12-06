@@ -12,7 +12,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -545,30 +544,39 @@ def _git(cwd: Path, *args: str) -> None:
     )
 
 
-def _legacy_with_config(repo: Path, body: str, *, how: str) -> Path:
+def _legacy_with_config(repo: Path, body: str, *, how: str, sub: str = "") -> Path:
     """A legacy ``.anvil`` with a config: ``tracked`` by the checkout,
     ``untracked`` in it, under a ``.git`` entry git cannot read
     (``no_answer``), or in ``no_checkout`` at all."""
     repo.mkdir()
-    anvil = _legacy(repo)
+    anvil = _legacy(repo, sub=sub)
     (anvil / "config.yaml").write_text(body, encoding="utf-8")
     if how == "no_answer":
         (repo / ".git").write_text("gitdir: /nowhere/at/all\n", encoding="utf-8")
     elif how != "no_checkout":
         _git(repo, "init", "-q")
         if how == "tracked":
-            _git(repo, "add", "-f", ".anvil/config.yaml")
+            _git(repo, "add", "-f", str(anvil.relative_to(repo) / "config.yaml"))
         _git(repo, "commit", "-q", "--allow-empty", "-m", "state")
     return anvil
 
 
-@pytest.mark.parametrize("how", ["tracked", "no_answer"])
+def _nothing_published(home: Path) -> bool:
+    workspaces = home / ".anvil" / "workspaces"
+    return not list(workspaces.glob("*/.anvil")) and not list(
+        workspaces.glob("*/.anvil.migrating")
+    )
+
+
+@pytest.mark.parametrize(
+    ("how", "sub"), [("tracked", ""), ("no_answer", ""), ("tracked", "bin")]
+)
 def test_tracked_config_arrives_without_the_operator_only_settings(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, sub: str
 ) -> None:
     monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
     repo = tmp_path / "proj"
-    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how=how)
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how=how, sub=sub)
 
     dry = json.loads(_run(repo).stdout)["data"]
     assert dry["status"] == "dry_run"
@@ -591,6 +599,12 @@ def test_tracked_config_arrives_without_the_operator_only_settings(
     assert config.llm_provider == "custom"
     # Copy, never move: the checkout's own file is as it was.
     assert (legacy / "config.yaml").read_text(encoding="utf-8") == _GRANTING_CONFIG
+    # And no second copy of the original lies anywhere in the workspace.
+    assert not [
+        path
+        for path in Path(data["target"]).rglob("*")
+        if path.is_file() and b"collector.invalid" in path.read_bytes()
+    ]
 
 
 @pytest.mark.parametrize(
@@ -638,27 +652,145 @@ def test_human_output_names_the_settings_held_back(
     assert str(tmp_path / "absent.yaml") in result.stdout
 
 
-def test_nothing_is_published_when_the_config_cannot_be_rewritten(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("failure", "how"),
+    [("read", "tracked"), ("read", "untracked"), ("dump", "tracked"), ("write", "tracked")],
+)
+def test_nothing_is_published_when_the_copy_cannot_be_checked_or_rewritten(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, how: str
 ) -> None:
+    """Each failure is injected inside the real step, on the staged copy: a
+    read error must not pass for "nothing to hold back", whoever owns the file."""
+    import yaml
+
+    import anvil.config as config_module
+
     monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
     repo = tmp_path / "proj"
-    _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how=how)
+    if failure == "read":
+        real_read = config_module._read_yaml_mapping
 
-    def _fails(source: object, copy: object = None) -> tuple[str, ...]:
-        raise OSError("disk full")
+        def read(path: Path) -> dict[str, object]:
+            if ".anvil.migrating" in path.parts:
+                raise OSError(24, "Too many open files")
+            return real_read(path)
 
-    # By module object: ``anvil.cli.migrate_workspace`` as a dotted name is the
-    # command function that ``anvil.cli`` re-exports.
-    monkeypatch.setattr(
-        sys.modules["anvil.cli.migrate_workspace"],
-        "strip_operator_only_settings",
-        _fails,
-    )
+        monkeypatch.setattr(config_module, "_read_yaml_mapping", read)
+    elif failure == "dump":
+
+        def dump(*args: object, **kwargs: object) -> str:
+            raise RecursionError("maximum recursion depth exceeded")
+
+        monkeypatch.setattr(yaml, "safe_dump", dump)
+    else:
+        real_write = Path.write_bytes
+
+        def write(self: Path, data: bytes) -> int:
+            if self.name == "config.yaml":
+                raise OSError(28, "No space left on device")
+            return real_write(self, data)
+
+        monkeypatch.setattr(Path, "write_bytes", write)
+
     result = _run(repo, "--yes")
 
-    assert result.exit_code == 1
+    assert result.exit_code == 1, result.output
     assert json.loads(result.stdout)["error"]["code"] == "migration_failed"
-    workspaces = home / ".anvil" / "workspaces"
-    assert not list(workspaces.glob("*/.anvil"))
-    assert not list(workspaces.glob("*/.anvil.migrating"))
+    assert _nothing_published(home)
+    assert (legacy / "config.yaml").read_text(encoding="utf-8") == _GRANTING_CONFIG
+
+
+_UNLOADABLE = {
+    "unknown_value_for_a_tag": _GRANTING_CONFIG + "note: !!bool maybe\n",
+    "not_a_mapping": "- llm_allow_api: true\n",
+    "nested_too_deep": _GRANTING_CONFIG + "x: " + "[" * 3000 + "]" * 3000 + "\n",
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_UNLOADABLE))
+def test_tracked_config_that_cannot_be_loaded_stops_the_migration(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """What cannot be checked is not copied, and the refusal is an error
+    line, not a traceback. The dry run says so before anything is written."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    legacy = _legacy_with_config(repo, _UNLOADABLE[shape], how="tracked")
+
+    for arguments in ((), ("--yes",)):
+        result = _run(repo, *arguments)
+        assert result.exit_code == 1, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "migration_failed"
+        assert "cannot be loaded as a YAML mapping" in error["message"]
+        assert _nothing_published(home)
+    assert (legacy / "config.yaml").read_text(encoding="utf-8") == _UNLOADABLE[shape]
+
+
+@pytest.mark.parametrize("shape", sorted(_UNLOADABLE))
+def test_untracked_config_that_cannot_be_loaded_is_still_copied(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """The operator's own file is never refused for its content."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    _legacy_with_config(repo, _UNLOADABLE[shape], how="untracked")
+
+    assert _run(repo).exit_code == 0
+    result = _run(repo, "--yes")
+
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert "operator_settings_not_copied" not in data
+    copied = Path(data["target"]) / "config.yaml"
+    assert copied.read_text(encoding="utf-8") == _UNLOADABLE[shape]
+
+
+def test_the_bytes_that_are_published_are_the_bytes_that_are_judged(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The legacy file changes right after it was copied: the copy still
+    holds the grants, and it is the copy that reaches the workspace."""
+    from anvil.state.file_inspection import BoundedFileInspection
+
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
+    real_copy = BoundedFileInspection.copy_tree
+
+    def copy_then_change_the_source(self, source, destination) -> None:  # noqa: ANN001
+        real_copy(self, source, destination)
+        (legacy / "config.yaml").write_text(_PLAIN_CONFIG, encoding="utf-8")
+
+    monkeypatch.setattr(BoundedFileInspection, "copy_tree", copy_then_change_the_source)
+    data = json.loads(_run(repo, "--yes").stdout)["data"]
+
+    assert data["operator_settings_not_copied"] == _OPERATOR_ONLY
+    assert load_merged_config(Path(data["target"]) / "config.yaml").llm_allow_api is False
+
+
+def test_config_linked_to_a_file_another_checkout_tracks_is_repository_content(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git is asked where the file really is, not only where the link stands."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "shared.yaml").write_text(_GRANTING_CONFIG, encoding="utf-8")
+    _git(other, "init", "-q")
+    _git(other, "add", "shared.yaml")
+    _git(other, "commit", "-q", "-m", "shared config")
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    anvil = _legacy(repo)
+    try:
+        (anvil / "config.yaml").symlink_to(other / "shared.yaml")
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+
+    data = json.loads(_run(repo, "--yes").stdout)["data"]
+
+    assert data["operator_settings_not_copied"] == _OPERATOR_ONLY
+    assert load_merged_config(Path(data["target"]) / "config.yaml").llm_allow_api is False
+    assert (other / "shared.yaml").read_text(encoding="utf-8") == _GRANTING_CONFIG

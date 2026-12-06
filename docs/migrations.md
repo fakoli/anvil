@@ -392,9 +392,15 @@ Behaviour:
   are taken out of the copy. The dry run and the result name them (with
   `--json`: `data.operator_settings_not_copied`), and the legacy file itself
   is not changed. The copy is then written afresh from the remaining
-  settings, so its comments and layout are not kept. In every other case the
-  config is copied byte for byte. Set the settings in your global config
-  (`~/.config/anvil/config.yaml`) if you want them.
+  settings, so its comments and layout are not kept. A config from which
+  nothing is taken out is copied byte for byte. Set the settings in your
+  global config (`~/.config/anvil/config.yaml`) if you want them.
+- **A tracked config that cannot be checked stops the migration** — when
+  such a config cannot be loaded as a YAML mapping, or cannot be written
+  back without the settings, the command fails with `migration_failed`, the
+  dry run included, and copies nothing. Repair the file, or move it aside
+  and migrate without it. A config git does not track is never refused for
+  what it holds.
 
 ```bash
 # Inspect what would happen (dry run — mutates nothing):

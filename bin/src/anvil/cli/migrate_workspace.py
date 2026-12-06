@@ -185,7 +185,14 @@ def migrate_workspace(
     files = sum(1 for p in legacy_src.rglob("*") if p.is_file())
 
     if not yes:
-        held_back = strip_operator_only_settings(legacy_src / "config.yaml")
+        try:
+            held_back = strip_operator_only_settings(legacy_src / "config.yaml")
+        except (OSError, ValueError) as exc:
+            # What --yes would refuse is refused here too, before anything is written.
+            if json_output:
+                fail(_COMMAND, str(exc), code="migration_failed")
+            typer.echo(f"Error: migration failed: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
         _report(json_output, {
             "status": "dry_run",
             "source": _display_path(legacy_src),
@@ -236,7 +243,8 @@ def migrate_workspace(
                 legacy_src / "config.yaml", staging / "config.yaml"
             )
             os.replace(staging, target_anvil)  # atomic; target_anvil confirmed absent above
-    except (OSError, SchemaProbeFailed) as exc:
+    except (OSError, ValueError, SchemaProbeFailed) as exc:
+        # ValueError: a tracked config that could not be checked or rewritten.
         if staging_owned:
             shutil.rmtree(staging, ignore_errors=True)  # remove only this attempt's partial copy
         if json_output:

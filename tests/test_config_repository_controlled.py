@@ -75,6 +75,23 @@ def test_tracked_config_cannot_grant_api_endpoint_or_credential_name(
     assert "tracked by git" in repository_controlled_keys_hint(config)
 
 
+def test_tracked_value_that_is_not_text_is_refused_like_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loader turns any value into text, so the rule may not look at
+    text only."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    body = "custom_base_url: 5\ncustom_api_key_env: [GITHUB_TOKEN]\n"
+    config = load_merged_config(_project(tmp_path, body, tracked=True))
+
+    assert config.custom_base_url is None
+    assert config.custom_api_key_env is None
+    assert set(config.repository_controlled_keys_ignored) == {
+        "custom_base_url",
+        "custom_api_key_env",
+    }
+
+
 def test_tracked_config_does_not_build_an_api_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -617,6 +634,22 @@ def test_absolute_path_loads_when_the_working_directory_is_gone(
 
     assert config.llm_allow_api is True
     assert config.repository_controlled_keys_ignored == ()
+
+
+def test_path_that_stays_relative_counts_as_tracked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows a path relative to another drive's current directory is
+    still not absolute after the working directory is joined to it, and its
+    parents stop short of the root. Simulated: such a path cannot be written
+    on POSIX."""
+    path = tmp_path / "config.yaml"
+    path.write_text(_BASE + _GRANTS, encoding="utf-8")
+    assert _is_repository_controlled(path, path) is False
+
+    monkeypatch.setattr(Path, "is_absolute", lambda self: False)
+
+    assert _is_repository_controlled(path, path) is True
 
 
 @pytest.mark.parametrize("spelling", ["relative", "tilde"])
