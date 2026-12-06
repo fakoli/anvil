@@ -1240,6 +1240,38 @@ class TestCommands:
         assert result["ran"] == ["echo one"] and result["failed"] == []
         assert during == [signal.SIG_DFL] and after == signal.SIG_DFL
 
+    def test_signals_held_restores_remaining_handlers_on_interrupt_during_restore(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An interrupt arriving while restoring the first signal must still restore
+        every remaining held signal handler."""
+        orig_int = signal.getsignal(signal.SIGINT)
+        orig_term = signal.getsignal(signal.SIGTERM)
+        host_int: Any = lambda signum, frame: None  # noqa: E731
+        host_term: Any = lambda signum, frame: None  # noqa: E731
+        real_signal = signal.signal
+        restoring = False
+
+        def interrupting_restore(signum: int, handler: Any) -> Any:
+            prev = real_signal(signum, handler)
+            if restoring and signum == signal.SIGTERM:
+                raise KeyboardInterrupt
+            return prev
+
+        real_signal(signal.SIGINT, host_int)
+        real_signal(signal.SIGTERM, host_term)
+        try:
+            monkeypatch.setattr(setup_mod.signal, "signal", interrupting_restore)
+            with pytest.raises(KeyboardInterrupt):
+                with setup_mod._signals_held():
+                    restoring = True
+            assert signal.getsignal(signal.SIGTERM) == host_term
+            assert signal.getsignal(signal.SIGINT) == host_int
+        finally:
+            monkeypatch.undo()
+            real_signal(signal.SIGINT, orig_int)
+            real_signal(signal.SIGTERM, orig_term)
+
     @pytest.mark.skipif(os.name == "nt", reason="drives a POSIX sleep")
     def test_windows_kill_takes_the_whole_process_tree(
         self, monkeypatch: pytest.MonkeyPatch

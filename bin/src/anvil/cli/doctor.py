@@ -448,6 +448,9 @@ def _diagnose(state_dir: Path, project_root: Path | None = None) -> list[_Findin
     findings.append(state_finding)
 
     findings.append(_check_config(state_dir))
+    migrated_finding = _check_migrated_tracked_config(state_dir, project_root)
+    if migrated_finding is not None:
+        findings.append(migrated_finding)
 
     if backend is None:
         # The backend could not open (schema mismatch / corrupt db). Replay and
@@ -750,6 +753,38 @@ def _try_load_config(config_path: Path) -> Any:
         return load_config(config_path)
     except (FileNotFoundError, OSError, ValueError, yaml.YAMLError):
         return None
+
+
+def _check_migrated_tracked_config(
+    state_dir: Path, project_root: Path | None
+) -> _Finding | None:
+    """Warn if a home-workspace config shares operator-only grants with a tracked legacy config."""
+    if project_root is None:
+        return None
+    home_cfg = state_dir / "config.yaml"
+    legacy_cfg = project_root / ".anvil" / "config.yaml"
+    try:
+        from anvil.config import detect_migrated_tracked_operator_keys
+
+        overlap = detect_migrated_tracked_operator_keys(home_cfg, legacy_cfg)
+    except Exception:  # noqa: BLE001 — advisory check must never fail doctor
+        return None
+    if not overlap:
+        return None
+    keys = ", ".join(overlap)
+    return _Finding(
+        "migrated_tracked_config",
+        _WARNING,
+        f"home-workspace config sets operator-only key(s) also present in "
+        f"repository-controlled legacy config {legacy_cfg} ({keys}). "
+        "If migrated before 0.6.28, review "
+        f"{home_cfg} and remove any unintended grants.",
+        {
+            "home_config": str(home_cfg),
+            "legacy_config": str(legacy_cfg),
+            "overlapping_keys": list(overlap),
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

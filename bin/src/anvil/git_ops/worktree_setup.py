@@ -222,9 +222,8 @@ def setup_source_root(caller: Path) -> Path:
     """The checkout ``copy`` and ``link`` read from, for a command run in *caller*.
 
     The main checkout. Where the repository is known by its Git directory,
-    which holds none of the files (``git init --separate-git-dir``, or a bare
-    repository with linked worktrees), the caller's own checkout is the
-    source, as it is for a claim.
+    which holds none of the files (``git init --separate-git-dir``), the
+    caller's own checkout is the source, as it is for a claim.
     """
     canonical = canonical_git_root(caller)
     if canonical is not None and _is_work_tree_root(canonical):
@@ -439,6 +438,17 @@ def _run_command(command: str, worktree: Path) -> dict[str, Any] | None:
         }
 
 
+def _restore_signals(items: list[tuple[int, Any]]) -> None:
+    """Restore saved signal handlers one by one even if an exception arrives mid-way."""
+    if not items:
+        return
+    signum, handler = items[0]
+    try:
+        signal.signal(signum, handler)
+    finally:
+        _restore_signals(items[1:])
+
+
 @contextlib.contextmanager
 def _signals_held() -> Iterator[None]:
     """Hold SIGINT and SIGTERM back until the block is left, then raise them.
@@ -463,8 +473,7 @@ def _signals_held() -> Iterator[None]:
             previous[signum] = handler
         yield
     finally:
-        for signum, handler in previous.items():
-            signal.signal(signum, handler)
+        _restore_signals(list(reversed(list(previous.items()))))
         for signum in seen:
             signal.raise_signal(signum)
 

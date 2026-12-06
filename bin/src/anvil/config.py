@@ -1482,6 +1482,41 @@ def strip_operator_only_settings(
     return dropped
 
 
+def detect_migrated_tracked_operator_keys(
+    home_config: Path, legacy_config: Path
+) -> tuple[str, ...]:
+    """Overlapping operator-only keys between a home-workspace config and a tracked legacy config.
+
+    Used by ``anvil doctor`` to flag home workspaces that may have been migrated
+    from a repository-controlled legacy ``.anvil/config.yaml`` before 0.6.28.
+    Reads both files with bounded YAML loading and raises on I/O, parse, or
+    size/alias/nesting limit failures.
+    """
+    if not home_config.is_file() or not legacy_config.is_file():
+        return ()
+    home_resolved = home_config.resolve()
+    legacy_resolved = legacy_config.resolve()
+    if home_resolved == legacy_resolved:
+        return ()
+    home_state = (_home_dir() / ".anvil").resolve()
+    if not home_resolved.is_relative_to(home_state):
+        return ()
+    if not _is_repository_controlled(legacy_config, legacy_resolved):
+        return ()
+    legacy_data = _normalize_config_aliases(
+        _as_yaml_mapping(_read_bounded_yaml_file(legacy_resolved), legacy_resolved)
+    )
+    _, legacy_granted = _without_operator_only_keys(legacy_data)
+    if not legacy_granted:
+        return ()
+    home_data = _normalize_config_aliases(
+        _as_yaml_mapping(_read_bounded_yaml_file(home_resolved), home_resolved)
+    )
+    _, home_granted = _without_operator_only_keys(home_data)
+    legacy_set = set(legacy_granted)
+    return tuple(key for key in home_granted if key in legacy_set)
+
+
 def _with_ignored_keys(config: Config, ignored: tuple[str, ...]) -> Config:
     if not ignored:
         return config
