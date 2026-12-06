@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from anvil.config import (
+    _grants_operator_only_key,
     _is_repository_controlled,
     load_config,
     load_merged_config,
@@ -75,13 +76,14 @@ def test_tracked_config_cannot_grant_api_endpoint_or_credential_name(
     assert "tracked by git" in repository_controlled_keys_hint(config)
 
 
+@pytest.mark.parametrize("value", ["5", "0", "false", "[GITHUB_TOKEN]", "[]", "{}"])
 def test_tracked_value_that_is_not_text_is_refused_like_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     """The loader turns any value into text, so the rule may not look at
-    text only."""
+    text only, nor pass over a value that is false or empty."""
     monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
-    body = "custom_base_url: 5\ncustom_api_key_env: [GITHUB_TOKEN]\n"
+    body = f"custom_base_url: {value}\ncustom_api_key_env: {value}\n"
     config = load_merged_config(_project(tmp_path, body, tracked=True))
 
     assert config.custom_base_url is None
@@ -90,6 +92,31 @@ def test_tracked_value_that_is_not_text_is_refused_like_text(
         "custom_base_url",
         "custom_api_key_env",
     }
+
+
+@pytest.mark.parametrize("value", ['""', '"  "', "null", "~"])
+def test_tracked_value_the_loader_takes_as_unset_is_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    body = f"custom_base_url: {value}\ncustom_api_key_env: {value}\n"
+    config = load_merged_config(_project(tmp_path, body, tracked=True))
+
+    assert config.custom_base_url is None
+    assert config.repository_controlled_keys_ignored == ()
+
+
+def test_rule_does_not_write_the_value_out_as_text() -> None:
+    """In YAML one alias can stand for a list far too large to write out, so
+    asking whether a value is set must not cost what writing it would."""
+
+    class TooLargeToWrite(list):  # type: ignore[type-arg]
+        def __repr__(self) -> str:
+            raise AssertionError("the value was written out as text")
+
+    data: dict[str, object] = {"custom_base_url": TooLargeToWrite(["x"])}
+
+    assert _grants_operator_only_key(data, "custom_base_url") is True
 
 
 def test_tracked_config_does_not_build_an_api_provider(

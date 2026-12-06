@@ -597,6 +597,11 @@ def test_tracked_config_arrives_without_the_operator_only_settings(
     assert config.repository_controlled_keys_ignored == ()
     assert config.project_name == "demo"
     assert config.llm_provider == "custom"
+    # ... in the order the file gave them.
+    import yaml
+
+    copied = (Path(data["target"]) / "config.yaml").read_text(encoding="utf-8")
+    assert list(yaml.safe_load(copied)) == ["project_name", "project_id", "llm_provider"]
     # Copy, never move: the checkout's own file is as it was.
     assert (legacy / "config.yaml").read_text(encoding="utf-8") == _GRANTING_CONFIG
     # And no second copy of the original lies anywhere in the workspace.
@@ -652,6 +657,63 @@ def test_human_output_names_the_settings_held_back(
     assert str(tmp_path / "absent.yaml") in result.stdout
 
 
+def test_human_dry_run_refusal_is_an_error_line_and_exit_1(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    _legacy_with_config(repo, _UNLOADABLE["not_a_mapping"], how="tracked")
+
+    result = runner.invoke(
+        app, ["migrate-workspace", "--cwd", str(repo)], catch_exceptions=False
+    )
+
+    assert result.exit_code == 1
+    assert "Error: migration failed:" in result.stderr
+    assert "cannot be loaded as a YAML mapping" in result.stderr
+
+
+def test_dry_run_reports_a_config_it_cannot_read(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import anvil.config as config_module
+
+    def read(path: Path) -> dict[str, object]:
+        raise OSError(5, "Input/output error")
+
+    repo = tmp_path / "proj"
+    _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
+    monkeypatch.setattr(config_module, "_read_yaml_mapping", read)
+
+    result = _run(repo)
+
+    assert result.exit_code == 1, result.output
+    assert json.loads(result.stdout)["error"]["code"] == "migration_failed"
+    assert _nothing_published(home)
+
+
+def test_config_that_is_a_directory_is_copied_as_one(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing loads from a directory, so there is nothing to hold back."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    anvil = _legacy(repo)
+    (anvil / "config.yaml").mkdir()
+    (anvil / "config.yaml" / "inside.txt").write_text("kept", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".anvil/config.yaml/inside.txt")
+    _git(repo, "commit", "-q", "-m", "state")
+
+    assert _run(repo).exit_code == 0
+    data = json.loads(_run(repo, "--yes").stdout)["data"]
+
+    assert data["status"] == "migrated"
+    assert "operator_settings_not_copied" not in data
+    assert (Path(data["target"]) / "config.yaml" / "inside.txt").read_text() == "kept"
+
+
 @pytest.mark.parametrize(
     ("failure", "how"),
     [("read", "tracked"), ("read", "untracked"), ("dump", "tracked"), ("write", "tracked")],
@@ -693,6 +755,9 @@ def test_nothing_is_published_when_the_copy_cannot_be_checked_or_rewritten(
 
         monkeypatch.setattr(Path, "write_bytes", write)
 
+    # The dry run writes nothing, but it does try the dump: what --yes would
+    # refuse for that reason, it refuses too.
+    assert _run(repo).exit_code == (1 if failure == "dump" else 0)
     result = _run(repo, "--yes")
 
     assert result.exit_code == 1, result.output
@@ -747,8 +812,9 @@ def test_untracked_config_that_cannot_be_loaded_is_still_copied(
     assert copied.read_text(encoding="utf-8") == _UNLOADABLE[shape]
 
 
+@pytest.mark.parametrize("change", ["rewritten", "removed"])
 def test_the_bytes_that_are_published_are_the_bytes_that_are_judged(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     """The legacy file changes right after it was copied: the copy still
     holds the grants, and it is the copy that reaches the workspace."""
@@ -761,7 +827,10 @@ def test_the_bytes_that_are_published_are_the_bytes_that_are_judged(
 
     def copy_then_change_the_source(self, source, destination) -> None:  # noqa: ANN001
         real_copy(self, source, destination)
-        (legacy / "config.yaml").write_text(_PLAIN_CONFIG, encoding="utf-8")
+        if change == "removed":
+            (legacy / "config.yaml").unlink()
+        else:
+            (legacy / "config.yaml").write_text(_PLAIN_CONFIG, encoding="utf-8")
 
     monkeypatch.setattr(BoundedFileInspection, "copy_tree", copy_then_change_the_source)
     data = json.loads(_run(repo, "--yes").stdout)["data"]

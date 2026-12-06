@@ -1016,8 +1016,11 @@ def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
     if key == "llm_allow_api":
         return value is True
     # Whatever the loader would turn into a setting, not only text: it takes
-    # ``custom_base_url: 5`` as "5".
-    return _str_or_none(value) is not None
+    # ``custom_base_url: 5`` as "5". The value is not written out as text to
+    # find that out: one alias can stand for a list too large to write.
+    if isinstance(value, str):
+        return value.strip() != ""
+    return value is not None
 
 
 # Variables that point git at another repository, index or pathspec syntax.
@@ -1225,8 +1228,9 @@ def strip_operator_only_settings(
             ) from exc
         return ()
     reduced, dropped = _drop_repository_controlled_keys(data, source, resolved)
-    if dropped and copy is not None:
+    if dropped:
         try:
+            # Also without a copy: the dry run refuses what the migration would.
             text = yaml.safe_dump(reduced, sort_keys=False)
         except Exception as exc:  # noqa: BLE001 — a mapping that loads can still fail to dump
             raise ValueError(
@@ -1236,7 +1240,8 @@ def strip_operator_only_settings(
                 "those settings from the file, or move it aside and migrate "
                 "without it."
             ) from exc
-        copy.write_bytes(text.encode())
+        if copy is not None:
+            copy.write_bytes(text.encode())
     return dropped
 
 
