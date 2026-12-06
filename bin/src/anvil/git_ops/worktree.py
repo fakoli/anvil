@@ -805,9 +805,11 @@ def resolve_claim_plan(
         claim_start_sha = selected_sha
 
     if branch_owner is not None:
-        compatible_owner = (
-            _path_key(branch_owner.path) == _path_key(canonical_target)
-        )
+        # A checkout whose Git directory is kept apart is listed by Git
+        # under that directory: the caller's own record is its checkout.
+        compatible_owner = _path_key(branch_owner.path) == _path_key(
+            canonical_target
+        ) or (not isolated and branch_owner is caller_record)
         if not compatible_owner:
             raise ClaimPlanError(
                 "branch_checked_out_elsewhere",
@@ -856,7 +858,9 @@ def resolve_claim_plan(
                 # A checkout whose Git directory is kept apart is listed by
                 # Git under that directory, so a shared-tree target has no
                 # owner here although it exists; revalidation reads the same.
-                else "occupied" if canonical_target.exists() else "absent"
+                else "occupied"
+                if not isolated and canonical_target.exists()
+                else "absent"
             ),
         ),
     ]

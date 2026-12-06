@@ -1229,6 +1229,11 @@ class TestResolveClaimPlan:
 
         plan = resolve_claim_plan("T004D", "Separate shared", cwd=project)
         assert plan.target_path == str(project.resolve())
+        assert [
+            (item.subject, item.expected)
+            for item in plan.revalidation_preconditions
+            if item.kind == "path"
+        ] == [(str(project.resolve()), "occupied")]
         mutation = apply_claim_plan(plan, cwd=project)
 
         assert mutation.caller_checkout_changed is True
@@ -1236,6 +1241,15 @@ class TestResolveClaimPlan:
         compensate_claim_plan(mutation, cwd=project)
         assert _default_branch(project) == original_branch
         assert not _ref_exists(project, f"refs/heads/{plan.branch}")
+
+        # The branch the checkout is on belongs to the caller's own record.
+        resumed = resolve_claim_plan(
+            "T004E", "Separate shared", cwd=project, branch=original_branch
+        )
+        assert resumed.branch == original_branch
+        kept = apply_claim_plan(resumed, cwd=project)
+        assert kept.branch_created is False
+        assert _default_branch(project) == original_branch
 
     def test_git_observation_refuses_output_over_internal_cap(
         self,
