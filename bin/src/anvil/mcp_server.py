@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from anvil.bundles.manager import BundleManager
     from anvil.claims.command_proof_artifact import LoadedClaimCommandProof
     from anvil.cli._helpers import IngestedPrdSource
+    from anvil.config import Config
     from anvil.state.models import ClaimCommandProof
     from anvil.state.sqlite import SqliteBackend
 
@@ -1003,7 +1004,11 @@ def _resolve_strict_evidence(strict: bool | None, state_dir: Path) -> bool:
         return False
 
 
-def _load_merged_config_optional(state_dir: Path):  # type: ignore[no-untyped-def]
+def _load_merged_config_optional(
+    state_dir: Path,
+    *,
+    fallback_reason: str = "review tier derived from built-in defaults",
+) -> Config | None:
     """Soft-load the project config with the GLOBAL layer merged underneath.
 
     retro-opps T003 (review MUST-FIX): the CLI derives review tiers from
@@ -1027,8 +1032,8 @@ def _load_merged_config_optional(state_dir: Path):  # type: ignore[no-untyped-de
     except (FileNotFoundError, OSError, ValueError, yaml.YAMLError) as exc:
         print(
             f"Warning: config.yaml load failed "
-            f"({type(exc).__name__}: {exc}); review tier derived from "
-            "built-in defaults for this call.",
+            f"({type(exc).__name__}: {exc}); {fallback_reason} "
+            "for this call.",
             file=sys.stderr,
         )
         return None
@@ -1262,7 +1267,9 @@ def get_next_task(
 
         resolved_actor = resolve_actor(actor)
         clock = SystemClock()
-        cfg = _load_merged_config_optional(state_dir)
+        cfg = _load_merged_config_optional(
+            state_dir, fallback_reason="built-in lease defaults used"
+        )
         metrics = AcceptRateMetrics(
             backend,
             clock,
@@ -1737,7 +1744,9 @@ def renew_claim(
                 "`anvil renew` so the owner reservation is extended first."
             )
 
-        cfg = _load_merged_config_optional(state_dir)
+        cfg = _load_merged_config_optional(
+            state_dir, fallback_reason="built-in lease defaults used"
+        )
         lease_kwargs = _lease_manager_kwargs(cfg, lease_override=None)
         max_claim_age_minutes = lease_kwargs.get(
             "max_claim_age_minutes",
@@ -4431,7 +4440,7 @@ def apply_review_decision(
                 contract_verdict = evaluate_claims(
                     task,
                     latest_evidence,
-                    project_root=_Path(cwd).resolve() if cwd else _Path.cwd(),
+                    project_root=_resolve_project_dir(_Path(cwd) if cwd else None),
                 )
             except Exception:  # noqa: BLE001 — never brick apply on a gate bug
                 # Review finding: the fail-open must be LOUD on the machine
@@ -4773,6 +4782,7 @@ def create_bundle(
 ) -> BundleDetailResponse:
     """Create one planned bundle. Planning-gated; ordered task_ids are preserved."""
     from anvil.bundles.catalog import BundleCatalog, BundleCatalogError
+    from anvil.cli._helpers import canonical_prd_id
     from anvil.clock import SystemClock
     from anvil.state.models import BundleReviewPolicy, BundleThroughputBudget
 
@@ -4787,7 +4797,7 @@ def create_bundle(
                 backend, SystemClock(), actor=_require_actor(actor)
             ).create(
                 bundle_id,
-                prd_id=prd_id,
+                prd_id=canonical_prd_id(prd_id),
                 task_ids=task_ids,
                 # Preserve the exact caller spelling so BundleCatalog can pass
                 # it through to SQLite's locked NFC-collision check. The

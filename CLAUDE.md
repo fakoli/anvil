@@ -22,19 +22,22 @@ can be inferred from the code, it does not belong here.
   python3 scripts/release.py minor             # apply + auto-run the sync tests
   ```
 
-  It rewrites the three core files (`tests/test_version_sync.py` enforces them:
-  `.claude-plugin/plugin.json`, `bin/pyproject.toml`, `bin/src/anvil/__init__.py`)
-  **and** the per-harness packaging manifests
-  (`tests/test_install_manifests.py` pins them to `anvil.__version__`:
+  It rewrites the four core files (`tests/test_version_sync.py` enforces them:
+  `.claude-plugin/plugin.json`, `bin/pyproject.toml`,
+  `bin/src/anvil/__init__.py`, `bin/uv.lock`) **and** the per-harness packaging
+  manifests (`tests/test_install_manifests.py` pins them to `anvil.__version__`:
+  `plugin.json`, `packaging/antigravity/plugin.json`,
   `packaging/codex/.codex-plugin/plugin.json`,
   `packaging/codex/.agents/plugins/marketplace.json`,
   `packaging/gemini/gemini-extension.json`, and the OpenClaw manifests
   `packaging/openclaw/plugin/openclaw.plugin.json` +
-  `.../package.json`), promotes the `CHANGELOG.md` `## [Unreleased]` block, and
-  refreshes the **user-facing current-version docs**: the `README.md` badge and
-  "Beta — vX.Y.Z" lines; the `anvil X.Y.Z (schema N)` examples in
-  `docs/how-to/getting-started.md` and `docs/cli-reference.md`; the MCP
-  identity/schema-error examples in `docs/mcp.md`; and `docs/architecture.md`.
+  `.../package.json`; `packaging/pi/anvil-pi/package.json` stays at `0.1.0`
+  intentionally because it is versioned separately), promotes the `CHANGELOG.md`
+  `## [Unreleased]` block, and refreshes the **user-facing current-version
+  docs**: the `README.md` badge and "Beta — vX.Y.Z" lines; the `anvil X.Y.Z
+  (schema N)` examples in `docs/how-to/getting-started.md` and
+  `docs/cli-reference.md`; the build-identity examples in `docs/mcp.md` and
+  `bin/src/anvil/cli/describe.py`; and `docs/architecture.md`.
   `tests/test_release_helper.py` guards the dry-run file set, while
   `tests/test_version_sync.py` rejects stale current-version examples (and the
   schema number is re-synced to `state/schema.py`'s `SCHEMA_VERSION`). It leaves

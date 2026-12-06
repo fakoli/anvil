@@ -27,16 +27,20 @@ What it edits (relative to the repo root):
         bin/uv.lock
     packaging manifests (version-locked to anvil.__version__):
         plugin.json                         portable root plugin manifest
+        packaging/antigravity/plugin.json
         packaging/codex/.codex-plugin/plugin.json
         packaging/codex/.agents/plugins/marketplace.json
         packaging/gemini/gemini-extension.json
         packaging/openclaw/plugin/openclaw.plugin.json
         packaging/openclaw/plugin/package.json
+        (packaging/pi/anvil-pi/package.json stays at 0.1.0 intentionally; versioned separately)
     CHANGELOG.md         promote the [Unreleased] block to [X.Y.Z] - <date>
-    user-facing docs     README badge + "Beta" lines; the `anvil X.Y.Z (schema N)`
-                         and current-version examples in getting-started,
-                         cli-reference, and architecture — the schema number is
-                         re-synced to state/schema.py's SCHEMA_VERSION.
+    user-facing docs & version examples
+                         README badge + "Beta" lines; `anvil X.Y.Z (schema N)` in
+                         docs/how-to/getting-started.md and docs/cli-reference.md;
+                         build-identity examples in docs/mcp.md and
+                         bin/src/anvil/cli/describe.py; docs/architecture.md — the
+                         schema number is re-synced to state/schema.py's SCHEMA_VERSION.
 
 Historical snapshots (docs/archive/**, benchmarks/RESULTS.md, older CHANGELOG
 entries) are deliberately left untouched.

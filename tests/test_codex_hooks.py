@@ -686,3 +686,33 @@ def test_dispatch_handlers_stay_non_blocking_on_missing_anvil_root(
         expected_out = {"decision": "allow"} if handler == "check-claim" else {}
         assert json.loads(ag_res.stdout) == expected_out
         assert ag_res.stderr == ""
+
+
+def test_has_any_anvil_state_default_home_workspace_layout(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """``_has_any_anvil_state`` detects initialized state under HOME-workspace layout."""
+    from anvil.cli import hooks as hooks_mod
+
+    home = tmp_path / "home"
+    home.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    uninit = tmp_path / "uninit"
+    uninit.mkdir()
+
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "workspace")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("ANVIL_ROOT", raising=False)
+
+    assert hooks_mod._has_any_anvil_state(proj) is False
+
+    monkeypatch.chdir(proj)
+    init_res = runner.invoke(app, ["init", "--name", "HomeHookTest"], catch_exceptions=False)
+    assert init_res.exit_code == 0, init_res.output
+    assert not (proj / ".anvil").exists()
+
+    assert hooks_mod._has_any_anvil_state(proj) is True
+    assert hooks_mod._has_any_anvil_state(None) is True
+    assert hooks_mod._has_any_anvil_state(uninit) is False

@@ -1266,6 +1266,29 @@ class TestBundleTools:
         with pytest.raises(ToolError, match="collides"):
             _run(run())
 
+    def test_create_bundle_canonicalizes_prd_sentinel(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._seed(tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> Any:
+            async with Client(mcp) as client:
+                res = await client.call_tool(
+                    "create_bundle",
+                    {
+                        "bundle_id": "B-SENTINEL",
+                        "prd_id": "prd",
+                        "task_ids": ["T001"],
+                        "coordinator": "coordinator",
+                        "actor": "planner",
+                    },
+                )
+                return _data(res)
+
+        created = _run(run())
+        assert created["bundle"]["prd_id"] == "default"
+
     def test_existing_renew_release_tools_dispatch_bundle_ids(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3089,6 +3112,56 @@ class TestRenewClaim:
         with pytest.raises(ToolError):
             _run(run())
 
+    def test_renew_claim_subminute_extend_and_corrupt_config_warning(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Sub-minute ``extend_seconds`` is honoured and corrupt config warning does
+        not mention 'review tier'."""
+        state_dir = _init_state_dir(tmp_path)
+        (state_dir / "config.yaml").write_text("::: [broken", encoding="utf-8")
+        _add_feature(state_dir)
+        _add_task(state_dir, task_id="T001", status="claimed")
+        _add_active_claim(
+            state_dir,
+            claim_id="C001",
+            task_id="T001",
+            claimed_by="agent-x",
+            minutes_until_expiry=0,
+        )
+        conn = sqlite3.connect(str(state_dir / "state.db"))
+        now = datetime.now(UTC)
+        conn.execute(
+            "UPDATE claims SET created_at = ?, lease_expires_at = ?, last_heartbeat_at = ? WHERE id = 'C001'",
+            (
+                (now - timedelta(minutes=1)).isoformat(),
+                (now + timedelta(seconds=5)).isoformat(),
+                (now - timedelta(minutes=1)).isoformat(),
+            ),
+        )
+        conn.commit()
+        conn.close()
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> Any:
+            async with Client(mcp) as c:
+                return _data(await c.call_tool("renew_claim", {
+                    "task_id": "T001",
+                    "actor": "agent-x",
+                    "extend_seconds": 30,
+                }))
+
+        resp = _run(run())
+        err = capsys.readouterr().err
+        assert "built-in lease defaults used" in err
+        assert "review tier" not in err
+        assert resp["renewed"] is True
+        new_expiry = datetime.fromisoformat(resp["lease_expires_at"])
+        delta = (new_expiry - now).total_seconds()
+        assert 20.0 <= delta <= 45.0, f"expected ~30s extension, got {delta}"
+
     @pytest.mark.parametrize("extend_seconds", [900, 60])
     def test_heartbeat_never_shortens_long_lease(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extend_seconds: int
@@ -4405,6 +4478,77 @@ class TestNextReadyField:
         assert resp["decision"] == "accepted"
         assert resp["next_ready"] is not None
         assert resp["next_ready"]["id"] == "T002"
+
+    def test_apply_review_decision_evaluates_claim_gate_in_anvil_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With ANVIL_ROOT set and no ``cwd`` argument, ``apply_review_decision`` evaluates
+        claim-gate artifacts inside ANVIL_ROOT rather than the caller's cwd."""
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+
+        state_dir = _init_state_dir(proj)
+        _add_prd(state_dir, status="approved")
+        _add_feature(state_dir)
+        _add_task(state_dir, task_id="T001", status="needs_review")
+        _add_active_claim(
+            state_dir, claim_id="C001", task_id="T001", claimed_by="agent-x"
+        )
+        _add_evidence(
+            state_dir,
+            evidence_id="EV0001",
+            task_id="T001",
+            claim_id="C001",
+            commands_run=["echo ok"],
+            files_changed=["x.py"],
+        )
+        conn = sqlite3.connect(str(state_dir / "state.db"))
+        conn.execute(
+            "UPDATE tasks SET claims = ?, verification = ? WHERE id = 'T001'",
+            (
+                json.dumps([{"id": "candidate_measured", "subject": "gemma"}]),
+                json.dumps({
+                    "commands": ["echo ok"],
+                    "artifact_assertions": [{
+                        "artifact": "evidence-out.json",
+                        "claim": "candidate_measured",
+                        "assertions": [
+                            {"path": "status", "op": "equals", "value": "measured"}
+                        ],
+                    }],
+                }),
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+        (elsewhere / "evidence-out.json").write_text(
+            json.dumps({"status": "measured"}), encoding="utf-8"
+        )
+        (proj / "evidence-out.json").write_text(
+            json.dumps({"status": "failed"}), encoding="utf-8"
+        )
+        monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+        monkeypatch.setenv("ANVIL_ROOT", str(proj))
+        monkeypatch.chdir(elsewhere)
+
+        async def approve() -> Any:
+            async with Client(mcp) as c:
+                return _data(await c.call_tool("apply_review_decision", {
+                    "task_id": "T001",
+                    "approve": True,
+                    "reviewer": "human",
+                }))
+
+        with pytest.raises(ToolError, match="claim_unproven"):
+            _run(approve())
+
+        (proj / "evidence-out.json").write_text(
+            json.dumps({"status": "measured"}), encoding="utf-8"
+        )
+        assert _run(approve())["decision"] == "accepted"
 
 
 # ===========================================================================

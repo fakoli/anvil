@@ -272,6 +272,8 @@ Audit-stream-visible `resolution` strings produced by the sync engine:
 | `prompt_chose_local`          | `sync.pull.deferred`        | `prompt` strategy, user chose local  |
 | `prompt_chose_remote`         | `sync.pull.deferred`        | `prompt` strategy, user chose remote |
 | `prompt_skipped`              | `sync.pull.deferred`        | `prompt` strategy, user skipped  |
+| `remote_wins_pending`         | `sync.pull.deferred` / `sync.push.deferred` | pending `remote_ahead` decision (blocking `--push` and keeping mapping non-`in_sync`) |
+| `conflict_pending`            | `sync.pull.deferred` / `sync.push.deferred` | pending `conflict` decision (blocking `--push` and keeping mapping non-`in_sync`) |
 | `manual_merge_file_written`   | `sync.conflict_detected`    | `manual_merge` strategy          |
 | `local_moved_no_push`         | `sync.push.deferred`        | local-moved-only pull path       |
 

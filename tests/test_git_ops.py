@@ -3003,3 +3003,72 @@ class TestRepositoryTop:
         assert repository_top(outside / "missing") is None
         monkeypatch.setenv("PATH", str(tmp_path / "missing"))
         assert repository_top(git_repo) is None
+
+
+@pytest.mark.slow
+def test_shared_claims_only_path_occupied_guard_direct(tmp_path: Path) -> None:
+    """Direct unit test for the shared-claims-only ``occupied`` guard
+    (``not isolated and canonical_target.exists()`` in PR #341)."""
+    project = tmp_path / "repo"
+    metadata = tmp_path / "metadata"
+    project.mkdir()
+    _git(project, "init", "--separate-git-dir", str(metadata), ".")
+    _git(project, "config", "user.email", "test@example.com")
+    _git(project, "config", "user.name", "Test User")
+    (project / "README.md").write_text("initial\n", encoding="utf-8")
+    _git(project, "add", ".")
+    _git(project, "commit", "-m", "initial")
+
+    # Separate-git-dir shared-tree plan sees target_owner=None but canonical_target
+    # exists on disk, so its path precondition is "occupied" and revalidation fails
+    # if the checkout directory is missing when revalidated.
+    shared_plan = resolve_claim_plan("T341", "Shared path guard", cwd=project)
+    assert shared_plan.mode == "shared"
+    assert [
+        (p.subject, p.expected)
+        for p in shared_plan.revalidation_preconditions
+        if p.kind == "path"
+    ] == [(str(project.resolve()), "occupied")]
+
+    other_dir = tmp_path / "other-checkout"
+    other_dir.mkdir()
+    _git(other_dir, "init", "-q")
+    _git(other_dir, "config", "user.email", "test@example.com")
+    _git(other_dir, "config", "user.name", "Test User")
+    (other_dir / "README.md").write_text("other\n", encoding="utf-8")
+    _git(other_dir, "add", ".")
+    _git(other_dir, "commit", "-m", "initial")
+
+    # Inject a synthetic isolated plan pointing at a pre-existing directory not
+    # owned by any worktree: isolated claims never get the shared-only "occupied" pass.
+    occupied_dir = tmp_path / "worktrees" / "t341-shared-path-guard"
+    occupied_dir.mkdir(parents=True)
+    with pytest.raises(ClaimPlanError) as exc:
+        resolve_claim_plan(
+            "T341",
+            "shared path guard",
+            cwd=other_dir,
+            worktree=True,
+            target_path=occupied_dir,
+        )
+    assert exc.value.code == "target_path_occupied"
+
+    # Revalidating an isolated plan after creating its target directory out-of-band
+    # sees "occupied" instead of "absent" and fails with claim_plan_changed.
+    uncreated_dir = tmp_path / "worktrees" / "t341-race"
+    iso_plan = resolve_claim_plan(
+        "T341",
+        "race path guard",
+        cwd=other_dir,
+        worktree=True,
+        target_path=uncreated_dir,
+    )
+    assert [
+        (p.subject, p.expected)
+        for p in iso_plan.revalidation_preconditions
+        if p.kind == "path"
+    ] == [(str(uncreated_dir.resolve()), "absent")]
+    uncreated_dir.mkdir(parents=True)
+    with pytest.raises(ClaimPlanError) as rev_exc:
+        revalidate_claim_plan(iso_plan, cwd=other_dir)
+    assert rev_exc.value.code == "claim_plan_changed"

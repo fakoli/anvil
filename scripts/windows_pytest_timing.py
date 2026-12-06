@@ -53,9 +53,9 @@ TIMING_TEST_TARGETS = (
     "tests/test_git_ops.py",
     "tests/test_reconciliation.py",
 )
-TIMING_EXPECTED_NODE_COUNT = 221
+TIMING_EXPECTED_NODE_COUNT = 222
 TIMING_EXPECTED_NODE_IDS_SHA256 = (
-    "a5118ea055bd1014260d050b435bdbced44206d3e2c7b27752ceea15bd786267"
+    "946ad6b9e7bd182dbd3e13c3c43ae9ad57693a66b591e962c6597e50441bfb0f"
 )
 DEFENDER_STATUS_FIELDS = (
     "antivirus_enabled",

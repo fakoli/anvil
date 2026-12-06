@@ -645,6 +645,55 @@ def test_bundle_create_qualifies_bare_member_ids_for_named_prd(tmp_path) -> None
     assert json.loads(cross.output)["error"]["code"] == "bundle_error"
 
 
+def test_bundle_create_whitespace_prd_ambiguous_multi_prd_emits_json_error(tmp_path) -> None:
+    """Whitespace ``--prd`` falling back on an ambiguous multi-PRD DB emits JSON error."""
+    from datetime import UTC, datetime
+
+    from tests.conftest import append_exact_approved_prd
+
+    state_dir = _seed_cli_project(tmp_path)
+    backend = _backend(state_dir)
+    try:
+        append_exact_approved_prd(
+            backend,
+            timestamp=datetime(2026, 7, 11, 18, 0, tzinfo=UTC),
+            project_id="proj",
+            prd_id="other",
+            title="other",
+            parsed_payload={
+                "is_default": False,
+                "summary": "Other PRD.",
+                "goals": ["Other goal."],
+                "non_goals": [],
+                "requirements": [],
+                "acceptance_criteria": [],
+                "risks": [],
+                "open_questions": [],
+            },
+        )
+    finally:
+        backend.close()
+
+    res = _invoke(
+        tmp_path,
+        [
+            "bundle",
+            "create",
+            "B-AMB",
+            "release:T001",
+            "--prd",
+            "   ",
+            "--coordinator",
+            "coordinator",
+            "--json",
+        ],
+    )
+    assert res.exit_code != 0
+    envelope = json.loads(res.output)
+    assert envelope["ok"] is False
+    assert envelope["error"]["code"] == "bundle_error"
+
+
 def test_bundle_delivery_errors_match_stable_json_code(tmp_path) -> None:
     _seed_cli_project(tmp_path)
     result = _invoke(

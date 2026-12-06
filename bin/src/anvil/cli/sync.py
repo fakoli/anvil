@@ -1128,6 +1128,7 @@ def _bump_mapping_state(
 
     refreshed = SyncMapping(
         task_id=existing.task_id,
+        prd_id=existing.prd_id,
         external_system=existing.external_system,
         external_id=existing.external_id,
         external_url=existing.external_url,
@@ -1210,6 +1211,7 @@ def _apply_remote_to_local(
     # last_synced_at to now.
     refreshed = SyncMapping(
         task_id=existing.task_id,
+        prd_id=existing.prd_id,
         external_system=existing.external_system,
         external_id=existing.external_id,
         external_url=existing.external_url,
