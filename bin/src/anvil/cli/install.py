@@ -310,11 +310,14 @@ class _RepeatedKey(ValueError):
     """A JSON object names the same key more than once."""
 
 
-def _read(path: Path) -> str:
+def _read(path: Path, *, newline: str | None = None) -> str:
     """The file's text, or a ValueError that names the file: the caller reports
     it in one line, where the bare error would be a traceback or name no file."""
     try:
-        return path.read_text(encoding="utf-8")
+        if newline is None:
+            return path.read_text(encoding="utf-8")
+        with path.open("r", encoding="utf-8", newline=newline) as fh:
+            return fh.read()
     except UnicodeDecodeError as exc:
         raise ValueError(f"{path} is not UTF-8 text; anvil will not rewrite it.") from exc
     except OSError as exc:
@@ -799,10 +802,12 @@ def _merge_instruction(path: Path, content: str) -> str:
     # Our own content must be marker-free, else the wrapped block self-collides.
     if _BLOCK_BEGIN in content or _BLOCK_END in content:
         raise ValueError("anvil's instruction content contains a managed-block marker")
-    block = f"{_BLOCK_BEGIN}\n{content.strip()}\n{_BLOCK_END}\n"
     if not path.is_file():
-        return block
-    existing = _read(path)
+        return f"{_BLOCK_BEGIN}\n{content.strip()}\n{_BLOCK_END}\n"
+    existing = _read(path, newline="")
+    eol = "\r\n" if "\r\n" in existing else "\n"
+    body_text = content.strip().replace("\r\n", "\n").replace("\n", eol)
+    block = f"{_BLOCK_BEGIN}{eol}{body_text}{eol}{_BLOCK_END}{eol}"
     matches = list(_BLOCK_RE.finditer(existing))
     stray = (_BLOCK_BEGIN in existing or _BLOCK_END in existing) and not matches
     if len(matches) > 1 or stray:
@@ -812,9 +817,9 @@ def _merge_instruction(path: Path, content: str) -> str:
         )
     if matches:  # exactly one: replace it in place, byte-faithful around it
         m = matches[0]
-        return existing[: m.start()] + block.rstrip("\n") + existing[m.end() :]
-    body = existing.rstrip("\n")
-    return f"{body}\n\n{block}" if body else block
+        return existing[: m.start()] + block.removesuffix(eol) + existing[m.end() :]
+    body = existing.rstrip("\r\n")
+    return f"{body}{eol}{eol}{block}" if body else block
 
 
 def _strip_instruction(text: str) -> str | None:
@@ -1653,7 +1658,8 @@ def install(
             if instr["action"] in ("wrote", "merged"):
                 instr_dest = Path(instr["path"])
                 instr_dest.parent.mkdir(parents=True, exist_ok=True)
-                instr_dest.write_text(instr["content"], encoding="utf-8")
+                with instr_dest.open("w", encoding="utf-8", newline="") as fh:
+                    fh.write(instr["content"])
             for a in auto_writes:
                 a["dir"].mkdir(parents=True, exist_ok=True)
                 (a["dir"] / "automation.toml").write_text(a["toml"], encoding="utf-8")

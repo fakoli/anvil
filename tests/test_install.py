@@ -2199,3 +2199,25 @@ def test_pi_two_projects_remove_their_own_specs(
     assert not any("0.2.0" in c for c in cmds)
     # the other project's record survives untouched
     assert install_mod._load_manifest()["installs"].get(other_key) is not None
+
+
+@pytest.mark.parametrize("eol", [b"\n", b"\r\n"])
+def test_instruction_merge_and_rollback_preserve_line_endings(
+    sandbox: dict[str, Path], eol: bytes
+) -> None:
+    """Installing into an existing LF or CRLF instruction file (and rolling back)
+    preserves the original line-ending convention verbatim on every platform."""
+    instr = sandbox["project"] / "AGENTS.md"
+    original = b"# User rules" + eol + b"Keep line two." + eol
+    instr.write_bytes(original)
+
+    write = runner.invoke(app, ["install", "codex", "--write"], catch_exceptions=False)
+    assert write.exit_code == 0, write.stdout + write.stderr
+    after_write = instr.read_bytes()
+    assert after_write.startswith(b"# User rules" + eol + b"Keep line two." + eol + eol)
+    if eol == b"\n":
+        assert b"\r\n" not in after_write
+
+    rb = runner.invoke(app, ["install", "codex", "--rollback"], catch_exceptions=False)
+    assert rb.exit_code == 0, rb.stdout + rb.stderr
+    assert instr.read_bytes() == original
