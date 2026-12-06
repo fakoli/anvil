@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import io
 import logging
 import os
 import uuid
@@ -1015,7 +1016,12 @@ def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
     value = data.get(key)
     if key == "llm_allow_api":
         return value is True
-    return isinstance(value, str) and value.strip() != ""
+    # Whatever the loader would turn into a setting, not only text: it takes
+    # ``custom_base_url: 5`` as "5". The value is not written out as text to
+    # find that out: one alias can stand for a list too large to write.
+    if isinstance(value, str):
+        return value.strip() != ""
+    return value is not None
 
 
 # Variables that point git at another repository, index or pathspec syntax.
@@ -1153,6 +1159,11 @@ def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
         literal = Path(path).expanduser()
         if not literal.is_absolute():
             literal = Path.cwd() / literal
+        if not literal.is_absolute():
+            # Windows: a path relative to another drive's current directory.
+            # Its parents stop short of the root, so no checkout above it
+            # would be asked.
+            return True
         if any(_tracked_by_git(link) for link in _links_followed(literal)):
             return True
     except OSError:
@@ -1161,6 +1172,18 @@ def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     if resolved.is_relative_to(home_state):
         return False  # home workspace: the operator's own file, never a checkout
     return _tracked_by_git(resolved)
+
+
+def _without_operator_only_keys(
+    data: dict[str, object],
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """*data* without the operator-only settings it sets, and their names."""
+    granted = tuple(
+        key for key in _OPERATOR_ONLY_KEYS if _grants_operator_only_key(data, key)
+    )
+    if not granted:
+        return data, ()
+    return {k: v for k, v in data.items() if k not in granted}, granted
 
 
 def _drop_repository_controlled_keys(
@@ -1172,12 +1195,147 @@ def _drop_repository_controlled_keys(
     Git is consulted only when the file actually sets one of the keys, so the
     common case costs nothing.
     """
-    granted = tuple(
-        key for key in _OPERATOR_ONLY_KEYS if _grants_operator_only_key(data, key)
-    )
+    reduced, granted = _without_operator_only_keys(data)
     if not granted or not _is_repository_controlled(path, resolved):
         return data, ()
-    return {k: v for k, v in data.items() if k not in granted}, granted
+    return reduced, granted
+
+
+# The config ``anvil init`` writes is about 12 kB and three levels deep. These
+# bound what it can cost to check one that is repository content before
+# ``anvil migrate-workspace`` copies it.
+_MIGRATED_CONFIG_READ_LIMIT: Final[int] = 128 * 1024
+_MIGRATED_CONFIG_WRITE_LIMIT: Final[int] = 1024 * 1024
+_MIGRATED_CONFIG_NESTING_LIMIT: Final[int] = 32
+
+
+class _CannotCheck(ValueError):
+    """Why a config is refused by one of the limits; the text goes to the operator."""
+
+
+class _BoundedLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a YAML alias and deep nesting.
+
+    With aliases a few hundred bytes can stand for gigabytes once they are
+    merged or written out, and each open level makes every token below it
+    dearer to read. Without both, a file costs in proportion to its size.
+    """
+
+    _levels = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+        if self.check_event(yaml.AliasEvent):
+            raise _CannotCheck("it uses a YAML alias (*name)")
+        if self._levels == _MIGRATED_CONFIG_NESTING_LIMIT:
+            raise _CannotCheck(
+                f"it is nested deeper than {_MIGRATED_CONFIG_NESTING_LIMIT} levels"
+            )
+        self._levels += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._levels -= 1
+
+
+class _ExactDumper(yaml.SafeDumper):
+    """``SafeDumper`` that refuses the value types known to read back changed."""
+
+
+def _refuse_inexact(dumper: yaml.SafeDumper, data: object) -> yaml.Node:
+    # ``!!omap`` and ``!!pairs`` load as lists of tuples, and the plain dumper
+    # writes a tuple as a list. A ``!!set`` is written in the order it happens
+    # to iterate in, and read back it can iterate in another. Either way the
+    # text the loader makes of such a value changes.
+    raise _CannotCheck(
+        "it holds an !!omap, !!pairs or !!set value, which is not written back "
+        "as it was read"
+    )
+
+
+_ExactDumper.add_representer(tuple, _refuse_inexact)
+_ExactDumper.add_representer(set, _refuse_inexact)
+
+
+class _BoundedText(io.StringIO):
+    """Text buffer that refuses to grow past the write limit."""
+
+    def write(self, text: str) -> int:
+        if self.tell() + len(text) > _MIGRATED_CONFIG_WRITE_LIMIT:
+            raise _CannotCheck(
+                f"it takes more than {_MIGRATED_CONFIG_WRITE_LIMIT} characters"
+            )
+        return super().write(text)
+
+
+def strip_operator_only_settings(
+    source: str | Path, copy: Path | None = None
+) -> tuple[str, ...]:
+    """Names of the operator-only settings the project config at *source*
+    sets while being repository content; with *copy*, also take them out of it.
+
+    For ``anvil migrate-workspace``. The home workspace is trusted as the
+    operator's own configuration, so a config that a checkout tracks must not
+    arrive there with its grants. *copy* is the file about to be published:
+    its content is what is judged and rewritten, and *source* is where git is
+    asked.
+
+    Git is asked once, first. The operator's own file is not read at all:
+    nothing is ever taken out of it. One that is repository content is read up
+    to a size limit, loaded without aliases or deep nesting, and written back
+    up to a size limit, which bounds what the check can cost.
+
+    Raises ``OSError`` when such a file cannot be read or written, and
+    ``ValueError`` when it cannot be checked within those limits or cannot be
+    written back as it was read: what cannot be checked is not copied.
+    """
+    target = copy or Path(source)
+    if not target.is_file():
+        return ()  # no config file: nothing the loader could load either
+    resolved = Path(source).expanduser().resolve()
+    if not _is_repository_controlled(source, resolved):
+        return ()
+    tracked = f"{source} is tracked by git, or git could not say whether it is, and "
+    try:
+        # Text mode, as the loader reads it: what is judged here is what loads later.
+        with target.open(encoding="utf-8") as fh:
+            text = fh.read(_MIGRATED_CONFIG_READ_LIMIT + 1)
+        if len(text) > _MIGRATED_CONFIG_READ_LIMIT:
+            raise _CannotCheck(
+                f"it is larger than {_MIGRATED_CONFIG_READ_LIMIT} characters"
+            )
+        data = _normalize_config_aliases(
+            _as_yaml_mapping(yaml.load(text, Loader=_BoundedLoader), target)  # noqa: S506
+        )
+    except OSError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — every way YAML can fail to load
+        reason = (
+            str(exc)
+            if isinstance(exc, _CannotCheck)
+            else f"it cannot be loaded as a YAML mapping ({type(exc).__name__})"
+        )
+        raise ValueError(
+            f"{tracked}{reason}, so it cannot be checked for settings that only "
+            "your own configuration may hold. Change the file, or move it aside "
+            "and migrate without it."
+        ) from exc
+    # Not through the wrapper that asks git: a second answer could differ.
+    reduced, dropped = _without_operator_only_keys(data)
+    if dropped:
+        written = _BoundedText()
+        try:
+            # Also without a copy: the dry run refuses what the migration would.
+            yaml.dump(reduced, written, Dumper=_ExactDumper, sort_keys=False)
+        except Exception as exc:  # noqa: BLE001 — a mapping that loads can still fail to dump
+            reason = str(exc) if isinstance(exc, _CannotCheck) else type(exc).__name__
+            raise ValueError(
+                f"{tracked}sets {', '.join(dropped)}, but it could not be written "
+                f"back without them ({reason}). Remove those settings from the "
+                "file, or move it aside and migrate without it."
+            ) from exc
+        if copy is not None:
+            copy.write_bytes(written.getvalue().encode())
+    return dropped
 
 
 def _with_ignored_keys(config: Config, ignored: tuple[str, ...]) -> Config:
@@ -1388,7 +1546,10 @@ def _read_yaml_mapping(resolved: Path) -> dict[str, object]:
     """Parse *resolved* as YAML and return it, requiring a top-level mapping."""
     with resolved.open(encoding="utf-8") as fh:
         raw: object = yaml.safe_load(fh)
+    return _as_yaml_mapping(raw, resolved)
 
+
+def _as_yaml_mapping(raw: object, resolved: Path) -> dict[str, object]:
     # An empty file (``yaml.safe_load`` → None) is treated as an empty mapping
     # so an empty global config means "no global defaults" rather than an error.
     if raw is None:

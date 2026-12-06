@@ -49,7 +49,9 @@ git tracks, wherever the link points (the HOME workspace included, when the
 home directory is itself a repository that tracks the link); and a config for
 which Anvil gets no answer from git for a directory above the file that holds
 a `.git` entry (git is not installed, or the entry cannot be read as a
-repository). What cannot be checked is not trusted.
+repository). What cannot be checked is not trusted. `anvil migrate-workspace`
+applies the same rule when it copies a legacy in-repo `.anvil/` into the HOME
+workspace: the three settings of a tracked config are not copied.
 
 Find the active config directory from `anvil status`; it may live in the HOME
 workspace shared across worktrees rather than inside the checkout.
