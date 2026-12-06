@@ -2489,6 +2489,11 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   Interrupting that setup (Ctrl-C or `SIGTERM`) counts as a failed step: the
   throwaway worktree is removed and the exit code is 1. When `config.yaml`
   does not load, no setup is applied.
+  **Trust boundary (`--run-checks`):** A task's `Verification:` commands
+  run via the shell inside the throwaway worktree. Running
+  `anvil merge-check --run-checks` is equivalent to running that
+  repository's CI — only pass `--run-checks` on checkouts you trust or
+  inside an isolated sandbox.
 - `anvil progress <task> <phase>` — Record a structured progress phase
   (`build`, `tests`, …) as a `progress.noted` audit event; task status
   never changes and no claim is required (`--detail`, `--actor`, `--json`).
@@ -2563,6 +2568,11 @@ All five accept `--json`.
   governed create → claim → run → submit → apply transitions, then exit.
   The owning PRD must be exactly approved for its current canonical source
   before workflow task creation and at each task-claim pre-log boundary.
+  **Trust boundary (`run-workflow`):** `.anvil/workflows/<name>.yaml` is a
+  repository-committed execution spec whose step `proof` commands run via the
+  shell. Running `anvil run-workflow` is equivalent to running that
+  repository's CI — only run it on checkouts you trust or inside an isolated
+  sandbox.
 - `anvil backup` — Push `events.jsonl` (and, with `--include-db`,
   `state.db`) to the configured S3 `durable_store`.
 - `anvil restore` — Pull `events.jsonl` from S3 and replay it into

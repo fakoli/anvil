@@ -180,3 +180,10 @@ and the per-runtime wiring. For declarative loops **not** derived from a PRD,
 `anvil run-workflow <name>` loads `.anvil/workflows/<name>.yaml` and drives each
 step through the same governed transitions (create → claim → run → submit
 evidence → apply) to completion, then exits — no background process.
+
+> **Trust boundary:** Repository-defined workflow proof commands
+> (`.anvil/workflows/*.yaml` executed by `anvil run-workflow`) and task
+> `Verification:` commands executed by `anvil merge-check --run-checks` run via
+> the shell as part of the checkout under test. Running them is equivalent to
+> running that repository's CI — only run them on checkouts you trust or inside
+> an isolated sandbox.

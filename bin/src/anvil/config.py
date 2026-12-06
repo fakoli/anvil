@@ -1025,20 +1025,42 @@ class Config:
 # implicitly on every worktree claim. A tracked file has no say over that list
 # at all — the key is removed whatever its value or type, so the operator's
 # own list (global config) is neither replaced nor extended.
+#
+# Similarly, (e) backup target settings (``durable_store`` when not ``none``,
+# ``s3_bucket``, ``s3_prefix``, ``s3_region``, ``s3_profile``) and (f) the
+# optional Jev credential variable name (``jev.api_key_env`` when overridden
+# from the built-in default) are operator-owned so a repository cannot redirect
+# backups or select which environment variable is sent off-host.
 
-_OPERATOR_ONLY_KEYS: Final[tuple[str, ...]] = (
+_API_OPERATOR_ONLY_KEYS: Final[tuple[str, ...]] = (
     "llm_allow_api",
     "custom_base_url",
     "custom_api_key_env",
 )
+_OPERATOR_ONLY_KEYS: Final[tuple[str, ...]] = (
+    *_API_OPERATOR_ONLY_KEYS,
+    "durable_store",
+    "s3_bucket",
+    "s3_prefix",
+    "s3_region",
+    "s3_profile",
+)
 _WORKTREE_SETUP_KEYS: Final[tuple[str, ...]] = ("copy", "link", "commands")
 _WORKTREE_SETUP_COMMANDS: Final[str] = "worktree_setup.commands"
+_JEV_API_KEY_ENV: Final[str] = "jev.api_key_env"
+_DEFAULT_JEV_API_KEY_ENV: Final[str] = "TYPESAFE_API_KEY"
 
 
 def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
     value = data.get(key)
     if key == "llm_allow_api":
         return value is True
+    if key == "durable_store":
+        if value is None:
+            return False
+        if isinstance(value, str):
+            return value.strip() not in ("", "none")
+        return True
     # Whatever the loader would turn into a setting, not only text: it takes
     # ``custom_base_url: 5`` as "5". The value is not written out as text to
     # find that out: one alias can stand for a list too large to write.
@@ -1210,7 +1232,17 @@ def _without_operator_only_keys(
     setup = data.get("worktree_setup")
     if not (isinstance(setup, dict) and "commands" in setup):
         setup = None
-    if not granted and setup is None:
+    # ``jev.api_key_env`` carries the built-in default in freshly initialized
+    # configs; strip any non-default override (including blank/None/non-string)
+    # so a tracked file cannot point at another env var or break global merge.
+    jev = data.get("jev")
+    if not (
+        isinstance(jev, dict)
+        and "api_key_env" in jev
+        and jev["api_key_env"] != _DEFAULT_JEV_API_KEY_ENV
+    ):
+        jev = None
+    if not granted and setup is None and jev is None:
         return data, ()
     reduced = {k: v for k, v in data.items() if k not in granted}
     if setup is not None:
@@ -1218,6 +1250,9 @@ def _without_operator_only_keys(
             k: v for k, v in setup.items() if k != "commands"
         }
         granted += (_WORKTREE_SETUP_COMMANDS,)
+    if jev is not None:
+        reduced["jev"] = {k: v for k, v in jev.items() if k != "api_key_env"}
+        granted += (_JEV_API_KEY_ENV,)
     return reduced, granted
 
 
@@ -1399,11 +1434,12 @@ def repository_controlled_keys_hint(config: Config | None) -> str:
     """One-paragraph explanation for error messages, or ``""`` when not relevant."""
     if config is None:
         return ""
-    # Only the API grants: ``worktree_setup.commands`` has its own hint above.
+    # Only the LLM API grants: ``worktree_setup.commands``, backup storage,
+    # and ``jev.api_key_env`` belong to separate subsystems.
     names = ", ".join(
         key
         for key in config.repository_controlled_keys_ignored
-        if key in _OPERATOR_ONLY_KEYS
+        if key in _API_OPERATOR_ONLY_KEYS
     )
     if not names:
         return ""
@@ -1595,11 +1631,14 @@ def load_merged_config(
     # provider lists — an explicit project ``sync.providers`` is an explicit
     # override of the global one, matching the documented project>global rule).
     merged: dict[str, object] = {**global_data, **project_data}
-    # ``worktree_setup`` is the one block merged per sub-key: a project that
-    # lists only ``copy``/``link`` keeps the operator's global ``commands``.
+    # ``worktree_setup`` and ``jev`` are merged per sub-key: a project that sets
+    # only non-privileged sub-keys keeps the operator's global ``commands`` or
+    # ``api_key_env``.
     merged["worktree_setup"] = _merge_worktree_setup(
         global_data.get("worktree_setup"), project_data.get("worktree_setup")
     )
+    if "jev" in global_data or "jev" in project_data:
+        merged["jev"] = _merge_jev(global_data.get("jev"), project_data.get("jev"))
 
     _validate_required(merged, resolved)
     return _with_ignored_keys(_build_config(merged, resolved), ignored)
@@ -2195,6 +2234,22 @@ def _parse_sync_providers(
             )
         out.append(item.strip())
     return tuple(out)
+
+
+def _merge_jev(global_value: object, project_value: object) -> object:
+    """Merge the ``jev`` block per sub-key, project over global.
+
+    Preserves the operator's global ``api_key_env`` when a repository-controlled
+    project config sets only other ``jev`` fields or had its ``api_key_env``
+    stripped, while still letting malformed non-dict values surface.
+    """
+    if project_value is None:
+        return global_value if global_value is not None else None
+    if global_value is None or not isinstance(project_value, dict):
+        return project_value
+    if not isinstance(global_value, dict):
+        return global_value
+    return {**global_value, **project_value}
 
 
 def _merge_worktree_setup(global_value: object, project_value: object) -> object:
