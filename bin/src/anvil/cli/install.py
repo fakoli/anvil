@@ -901,6 +901,8 @@ def _load_manifest() -> dict[str, Any]:
         m = json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return {"installs": {}, "paths": {}}
+    if not isinstance(m, dict):
+        return {"installs": {}, "paths": {}}
     m.setdefault("installs", {})
     m.setdefault("paths", {})
     return m
@@ -1153,6 +1155,7 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
     if not entry:
         return {"harness": harness, "restored": [], "note": "nothing recorded"}
 
+    h = HARNESSES[harness]
     results: list[dict[str, Any]] = []
     for path_str in entry.get("paths", []):
         rec = manifest["paths"].get(path_str)
@@ -1165,6 +1168,23 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
         if rec["refs"]:  # another harness still wants this shared file/dir
             results.append({"path": path_str, "action": "kept (shared)"})
             continue
+        kind = rec.get("kind")
+        if kind == "config":
+            link_label, scope = "MCP config", h.mcp_scope
+        elif kind == "instruction":
+            link_label, scope = "instruction", h.instr_scope
+        elif kind == "automation":
+            link_label, scope = "automation", "home"
+        else:
+            link_label = "install"
+            scope = (
+                "project"
+                if Path(os.path.abspath(path)).is_relative_to(_project_root().resolve())
+                else "home"
+            )
+        refusal = _link_refusal(link_label, path, scope)
+        if refusal is not None:
+            raise ValueError(refusal)
         bak = Path(rec["backup"]) if rec.get("backup") else None
         client = HARNESSES[harness].mcp_client
         if (
@@ -1413,6 +1433,12 @@ def install(
         is_pi = h.native_installer == "pi"
         try:
             result = _rollback(harness, keep_install_record=is_pi)  # undo file-side footprint
+        except (ValueError, RuntimeError) as exc:
+            msg = str(exc)
+            if json_output:
+                fail(_COMMAND, msg, code="bad_request", exit_code=2)
+            typer.echo(f"Error: {msg}", err=True)
+            raise typer.Exit(code=2) from exc
         except OSError as exc:
             # The record is saved after the last path is undone, so it still stands.
             msg = (
@@ -1512,7 +1538,7 @@ def install(
 
     try:
         mcp, instr = _plan_actions(h, use_uv_run=use_uv_run, root=root)
-    except (OSError, ValueError) as e:  # marker/link/unmergeable config errors
+    except (OSError, ValueError, RuntimeError) as e:  # marker/link/loop/unmergeable config errors
         msg = str(e)
         if isinstance(e, OSError):  # e.g. the file's directory cannot be searched
             msg = f"{e.filename or 'a file'} cannot be read ({e.strerror or e})."
@@ -1597,12 +1623,19 @@ def install(
             ("instruction", instr, h.instr_scope),
         ):
             p = act.get("path")
-            if act.get("action") in ("wrote", "merged") and p:
-                msg = _link_refusal(label, Path(p), scope)
-                if msg is not None:
+            if act.get("action") in ("wrote", "merged") and isinstance(p, str) and p:
+                try:
+                    refusal = _link_refusal(label, Path(p), scope)
+                except (OSError, RuntimeError) as e:
+                    refusal = (
+                        f"{e.filename or p} cannot be read ({e.strerror or e})."
+                        if isinstance(e, OSError)
+                        else str(e)
+                    )
+                if refusal is not None:
                     if json_output:
-                        fail(_COMMAND, msg, code="bad_request", exit_code=2)
-                    typer.echo(f"Error: {msg}", err=True)
+                        fail(_COMMAND, refusal, code="bad_request", exit_code=2)
+                    typer.echo(f"Error: {refusal}", err=True)
                     raise typer.Exit(code=2)
 
         # Plan every path's PRE-anvil state and PERSIST it BEFORE writing, so a
