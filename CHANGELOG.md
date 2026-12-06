@@ -6,6 +6,8 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.28] - 2026-12-06
+
 ### Security
 
 - The check that keeps a git-tracked project `config.yaml` from granting
