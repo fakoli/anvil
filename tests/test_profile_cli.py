@@ -667,3 +667,128 @@ def test_dedicated_profile_revalidates_actual_plan_before_append(tmp_path, monke
     assert len(observed) == 1
     assert observed[0].caller_head_sha != _git(root, "rev-parse", "HEAD")
     _no_claim(state, root, before)
+
+
+def _prepared_separate_git_dir(tmp_path, monkeypatch, *, bundle=False, workspace=False):
+    from anvil.cli._helpers import _resolve_state_dir, prd_source_path
+    from anvil.verification_profiles import MANIFEST
+    from tests.test_profile_planning import _MANIFEST, _field, _markdown
+
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "workspace" if workspace else "local")
+    root = tmp_path / "repo"
+    gitdir = tmp_path / "metadata.git"
+    root.mkdir(parents=True)
+    subprocess.run(
+        ["git", "init", "--separate-git-dir", str(gitdir), "."],
+        cwd=root, check=True, capture_output=True, text=True,
+    )
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "Test User")
+    (root / "README.md").write_text("initial\n")
+    _git(root, "add", "README.md")
+    _git(root, "commit", "-m", "Initial commit")
+    root = root.resolve()
+
+    with monkeypatch.context() as context:
+        context.chdir(root)
+        _invoke(root, ["init", "--name", "Profiles"], explicit=False)
+    state = _resolve_state_dir(root)
+    config = state / "config.yaml"
+    config.write_text(config.read_text().replace("events_storage: git", "events_storage: local"))
+    (root / MANIFEST).write_text(_MANIFEST)
+    (root / "verify.py").write_text("assert True\n")
+    source = prd_source_path(state, "default")
+    source.parent.mkdir(exist_ok=True)
+    source.write_text(_markdown(_field(root)).replace(
+        "**Feature:** F001",
+        "**Feature:** F001\n**Likely files:** src/feature.txt\n"
+        "**Acceptance criteria:**\n- Verification succeeds.",
+    ))
+    _git(root, "add", "anvil-verification.toml", "verify.py")
+    _git(root, "commit", "-m", "Commit verification sources")
+    _invoke(root, ["prd", "parse", "--json"])
+    _approve(root, "default")
+    _invoke(root, ["plan", "--no-llm", "--json"])
+    _invoke(root, ["score", "--json"])
+    _invoke(root, ["review", "tasks", "--json"])
+    if bundle:
+        _invoke(root, [
+            "bundle", "create", "B1", "T001", "--prd", "default",
+            "--coordinator", "author", "--actor", "author", "--json",
+        ])
+    return root, state, gitdir.resolve()
+
+
+@pytest.mark.parametrize("workspace", [False, True])
+@pytest.mark.parametrize(
+    ("bundle", "args"),
+    [
+        (False, ["claim", "T001", "--actor", "author", "--json"]),
+        (False, ["claim", "T001", "--worktree", "--actor", "author", "--json"]),
+        (True, ["claim", "B1", "--bundle", "--actor", "author", "--json"]),
+        (True, ["claim", "B1", "--bundle", "--worktree", "--actor", "author", "--json"]),
+        (True, ["bundle", "claim", "B1", "--actor", "author", "--json"]),
+        (True, ["bundle", "claim", "B1", "--shared-tree", "--actor", "author", "--json"]),
+    ],
+)
+def test_profile_claim_succeeds_with_separate_git_dir(
+    tmp_path, monkeypatch, workspace, bundle, args,
+):
+    """Issue #343: all six profiled claim routes succeed when git uses --separate-git-dir."""
+    root, state, gitdir = _prepared_separate_git_dir(
+        tmp_path, monkeypatch, bundle=bundle, workspace=workspace,
+    )
+    result = _invoke(root, args)
+    claim = json.loads(result.output)["data"]["claim"]
+    assert claim["git_metadata"]["canonical_root"] == str(gitdir)
+
+    if not bundle:
+        _invoke(root, [
+            "submit", "T001", "--commands", "pytest -q", "--commands", "python verify.py full",
+            "--files-changed", "src/feature.txt", "--actor", "author", "--json",
+        ])
+        _invoke(root, [
+            "apply", "T001", "--approve", "--no-strict", "--reviewer", "reviewer", "--json",
+        ])
+        backend = _open_backend(state, project_root=root)
+        try:
+            assert backend.get_task("T001").status.value == "done"
+        finally:
+            backend.close()
+
+
+def test_profile_claim_refuses_foreign_separate_git_dir(tmp_path, monkeypatch):
+    """A canonical_root pointing to a different repository's gitdir is still refused."""
+    root, state, _ = _prepared_separate_git_dir(tmp_path / "main", monkeypatch, workspace=True)
+    foreign_root = (tmp_path / "foreign-repo").resolve()
+    foreign_gitdir = (tmp_path / "foreign.git").resolve()
+    foreign_root.mkdir(parents=True)
+    subprocess.run(
+        ["git", "init", "--separate-git-dir", str(foreign_gitdir), "."],
+        cwd=foreign_root, check=True, capture_output=True, text=True,
+    )
+    before = (state / "events.jsonl").read_bytes()
+    drafts = []
+
+    def capture(self, draft, **kwargs):
+        drafts.append(draft)
+        raise RuntimeError("captured before append")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SqliteBackend, "append", capture)
+        res = runner.invoke(
+            app,
+            ["claim", "T001", "--actor", "author", "--json", "--cwd", str(root)],
+            catch_exceptions=True,
+        )
+        assert res.exit_code != 0
+    assert len(drafts) == 1
+    draft = drafts[0]
+    draft.payload_json["git_metadata"]["canonical_root"] = str(foreign_gitdir)
+    backend = _open_backend(state, project_root=root)
+    try:
+        with pytest.raises(EventRejected, match="verification profile refused: identity_unavailable"):
+            backend.append(draft)
+    finally:
+        backend.close()
+    _no_claim(state, root, before)

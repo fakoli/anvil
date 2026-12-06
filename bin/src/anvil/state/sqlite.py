@@ -6964,11 +6964,20 @@ class SqliteBackend:
                     raise EventRejected(refusal)
                 selected = inspect_local_repository(self._project_root, project_id=project.id)
                 actual = inspect_local_repository(target, project_id=project.id)
-                recorded = inspect_local_repository(canonical, project_id=project.id)
+                canonical_resolved = canonical.resolve(strict=True)
+                if canonical_resolved == selected.common_dir:
+                    # A repository initialized with --separate-git-dir records
+                    # its separate Git directory as canonical_root, which is
+                    # not itself a worktree.
+                    recorded_common_dir = canonical_resolved
+                else:
+                    recorded_common_dir = inspect_local_repository(
+                        canonical, project_id=project.id
+                    ).common_dir
                 if (
                     actual.root != target.resolve(strict=True)
                     or actual.common_dir != selected.common_dir
-                    or recorded.common_dir != selected.common_dir
+                    or recorded_common_dir != selected.common_dir
                     or (action in {"claim.created", "bundle.claimed"}
                         and actual.head_oid != baseline)
                     or (context is not None and actual.repository_id != context.repository_id)
