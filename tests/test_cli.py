@@ -7502,11 +7502,12 @@ class TestNextCommand:
         assert "ci-drain.sh:" in proc.stderr
         assert not claimed_log.exists()
 
+    @pytest.mark.parametrize("next_json_exit", [0, 3])
     def test_ci_drain_exits_nonzero_when_governor_withholds_work(
-        self, tmp_path: Path
+        self, tmp_path: Path, next_json_exit: int
     ) -> None:
         """Governor withholding (task: null + offer_throttled/withheld_reason) must
-        not be masked as a clean queue drain (#305)."""
+        not be masked as a clean queue drain even when `anvil next --json` exits 3 (#305)."""
         import shutil
         import subprocess
 
@@ -7527,7 +7528,7 @@ class TestNextCommand:
             "#!/bin/sh\n"
             'if [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
             '    printf \'%s\\n\' \'{"ok":true,"command":"next","data":{"task":null,"withheld_reason":"actor_below_floor","governor":{"offer_throttled":true}}}\'\n'
-            "    exit 0\n"
+            f"    exit {next_json_exit}\n"
             "fi\n"
             'echo "unexpected stub call: $*" >&2\n'
             "exit 99\n",

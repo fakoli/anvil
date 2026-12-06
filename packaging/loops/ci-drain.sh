@@ -140,15 +140,17 @@ require_proofs() {
 refused=""   # the task whose claim was refused on the previous pass, if any
 while true; do
 	# 1. Inspect and claim the recommended task (single-winner lease + file-conflict check).
-	if next_out="$(anvil next --json)"; then
-		:
-	else
-		rc=$?
-		[ "$rc" -eq 3 ] && break   # empty queue -> clean stop (success)
+	rc=0
+	next_out="$(anvil next --json)" || rc=$?
+	if [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
 		exit "$rc"                 # real error -> propagate, do NOT mask as drained
+	fi
+	if [ "$rc" -eq 3 ] && [ -z "$next_out" ]; then
+		break                      # empty queue with no JSON payload -> clean stop
 	fi
 	task="$(printf '%s' "$next_out" | next_task_id)"
 	[ -n "$task" ] || break
+	[ "$rc" -eq 0 ] || break
 	# Concurrency: another drainer may have claimed this task between `next` and
 	# here. Skip to the next task instead of aborting the whole loop (`set -e`
 	# would otherwise exit on a lost lease). `next` won't re-recommend a task

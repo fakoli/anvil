@@ -137,10 +137,11 @@
     `sync provider` it means one or more tasks parked awaiting
     `manual_merge` resolution (not reachable today: no mapping can be set to
     `manual_merge`); a handful of other commands (`mcp-config`,
-    `install`, `deps`, the native-harness gates) reuse `2` for their own
-    bad-request / block outcomes — see each command's own Exit codes. `deps`
-    exits `2` for a bad request only in human mode; with `--json` the same
-    `bad_request` refusal exits `1`.
+    `install`, `deps`, `next --bundle` with task-only filters, the native-harness
+    gates) reuse `2` for their own bad-request / block outcomes — see each
+    command's own Exit codes. `deps` exits `2` for a bad request in both human
+    and `--json` modes (the JSON `error.code` is `bad_request`, or
+    `actor_invalid` when `--actor` is rejected).
 
 ### Global-config layer { #global-config-layer }
 
@@ -909,8 +910,8 @@ recommendation. Reaps any stale claims (expired leases) before recommending.
   (human mode); or, with `--json` and no `--prd` scoping, the
   `{"task": null}` envelope is emitted — an empty queue is not an error here.
 - `2` — `--bundle` was combined with a task-only filter (`--type`,
-  `--max-blast`, `--max-review-risk`). With `--json` the same refusal exits 1
-  with code `invalid_bundle_filter`.
+  `--max-blast`, `--max-review-risk`), in both human and `--json` modes (with
+  `--json`, error code `invalid_bundle_filter`).
 - `3` — with `-q`/`--quiet`: prints nothing and exits 3 whenever the queue is
   empty (the loop-seam signal). Also returned when `--prd` scopes the
   candidate pool and that PRD has no claimable task (both human and `--json`
@@ -1451,9 +1452,10 @@ completion uses `bundle_not_ready`, and `bundle claim` can also return `actor_mi
 
 ### `anvil bundle create` { #bundle-create }
 
-`anvil bundle create B001 release:T001 release:T002 --prd release --coordinator lead`
-creates a planned bundle with ordered member tasks. Member ids in a named PRD
-must be qualified (`<prd>:T001`); `--prd` does not qualify a bare id. Policy flags are `--max-tasks` (12),
+`anvil bundle create B001 T001 T002 --prd release --coordinator lead`
+creates a planned bundle with ordered member tasks; `--prd` qualifies bare
+member ids in that named PRD, while cross-PRD members still require `<prd>:T001`.
+Policy flags are `--max-tasks` (12),
 `--max-serial-stages` (6), `--max-reviews` (3), `--max-rereviews` (1), and repeatable
 `--required-angle`.
 
