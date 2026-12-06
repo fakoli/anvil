@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import io
 import logging
 import os
 import uuid
@@ -1190,6 +1191,41 @@ def _drop_repository_controlled_keys(
     return {k: v for k, v in data.items() if k not in granted}, granted
 
 
+# The config ``anvil init`` writes is about 12 kB. These bound what it can cost
+# to check one that is repository content before ``anvil migrate-workspace``
+# copies it.
+_MIGRATED_CONFIG_READ_LIMIT: Final[int] = 128 * 1024
+_MIGRATED_CONFIG_WRITE_LIMIT: Final[int] = 1024 * 1024
+
+
+class _CannotCheck(ValueError):
+    """Why a config is refused before it is loaded; the text goes to the operator."""
+
+
+class _NoAliasLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a YAML alias.
+
+    With aliases a few hundred bytes can stand for gigabytes once they are
+    merged or written out. Without them a file costs in proportion to its size.
+    """
+
+    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+        if self.check_event(yaml.AliasEvent):
+            raise _CannotCheck("it uses a YAML alias (*name)")
+        return super().compose_node(parent, index)
+
+
+class _BoundedText(io.StringIO):
+    """Text buffer that refuses to grow past the write limit."""
+
+    def write(self, text: str) -> int:
+        if self.tell() + len(text) > _MIGRATED_CONFIG_WRITE_LIMIT:
+            raise _CannotCheck(
+                f"it takes more than {_MIGRATED_CONFIG_WRITE_LIMIT} characters"
+            )
+        return super().write(text)
+
+
 def strip_operator_only_settings(
     source: str | Path, copy: Path | None = None
 ) -> tuple[str, ...]:
@@ -1202,46 +1238,61 @@ def strip_operator_only_settings(
     its content is what is judged and rewritten, and *source* is where git is
     asked.
 
-    Raises ``OSError`` when the file cannot be read or written, and
-    ``ValueError`` when a config that is repository content cannot be loaded
-    as a YAML mapping or cannot be written back: what cannot be checked is not
-    copied. The operator's own file is never refused for its content.
+    Git is asked first. The operator's own file is not read at all: nothing is
+    ever taken out of it. One that is repository content is read up to a size
+    limit, loaded without aliases and written back up to a size limit, so that
+    what a checkout holds cannot decide how long this takes.
+
+    Raises ``OSError`` when such a file cannot be read or written, and
+    ``ValueError`` when it cannot be checked or written back within those
+    bounds: what cannot be checked is not copied.
     """
     target = copy or Path(source)
     if not target.is_file():
         return ()  # no config file: nothing the loader could load either
     resolved = Path(source).expanduser().resolve()
+    if not _is_repository_controlled(source, resolved):
+        return ()
+    tracked = f"{source} is tracked by git, or git could not say whether it is, and "
     try:
-        data = _normalize_config_aliases(_read_yaml_mapping(target))
+        # Text mode, as the loader reads it: what is judged here is what loads later.
+        with target.open(encoding="utf-8") as fh:
+            text = fh.read(_MIGRATED_CONFIG_READ_LIMIT + 1)
+        if len(text) > _MIGRATED_CONFIG_READ_LIMIT:
+            raise _CannotCheck(
+                f"it is larger than {_MIGRATED_CONFIG_READ_LIMIT} characters"
+            )
+        data = _normalize_config_aliases(
+            _as_yaml_mapping(yaml.load(text, Loader=_NoAliasLoader), target)  # noqa: S506
+        )
     except OSError:
         raise
     except Exception as exc:  # noqa: BLE001 — every way YAML can fail to load
-        # Not "the loader will refuse it too": a deeply nested file fails by
-        # recursion depth, which differs from one call to the next.
-        if _is_repository_controlled(source, resolved):
-            raise ValueError(
-                f"{source} is tracked by git, or git could not say whether it "
-                "is, and it cannot be loaded as a YAML mapping "
-                f"({type(exc).__name__}), so it cannot be checked for settings "
-                "that only your own configuration may hold. Repair the file, "
-                "or move it aside and migrate without it."
-            ) from exc
-        return ()
+        reason = (
+            str(exc)
+            if isinstance(exc, _CannotCheck)
+            else f"it cannot be loaded as a YAML mapping ({type(exc).__name__})"
+        )
+        raise ValueError(
+            f"{tracked}{reason}, so it cannot be checked for settings that only "
+            "your own configuration may hold. Change the file, or move it aside "
+            "and migrate without it."
+        ) from exc
     reduced, dropped = _drop_repository_controlled_keys(data, source, resolved)
     if dropped:
+        written = _BoundedText()
         try:
             # Also without a copy: the dry run refuses what the migration would.
-            text = yaml.safe_dump(reduced, sort_keys=False)
+            yaml.safe_dump(reduced, written, sort_keys=False)
         except Exception as exc:  # noqa: BLE001 — a mapping that loads can still fail to dump
+            reason = str(exc) if isinstance(exc, _CannotCheck) else type(exc).__name__
             raise ValueError(
-                f"{source} is tracked by git, or git could not say whether it "
-                f"is, and sets {', '.join(dropped)}, but it could not be "
-                f"written back without them ({type(exc).__name__}). Remove "
-                "those settings from the file, or move it aside and migrate "
-                "without it."
+                f"{tracked}sets {', '.join(dropped)}, but it could not be written "
+                f"back without them ({reason}). Remove those settings from the "
+                "file, or move it aside and migrate without it."
             ) from exc
         if copy is not None:
-            copy.write_bytes(text.encode())
+            copy.write_bytes(written.getvalue().encode())
     return dropped
 
 
@@ -1453,7 +1504,10 @@ def _read_yaml_mapping(resolved: Path) -> dict[str, object]:
     """Parse *resolved* as YAML and return it, requiring a top-level mapping."""
     with resolved.open(encoding="utf-8") as fh:
         raw: object = yaml.safe_load(fh)
+    return _as_yaml_mapping(raw, resolved)
 
+
+def _as_yaml_mapping(raw: object, resolved: Path) -> dict[str, object]:
     # An empty file (``yaml.safe_load`` → None) is treated as an empty mapping
     # so an empty global config means "no global defaults" rather than an error.
     if raw is None:

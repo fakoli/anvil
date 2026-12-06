@@ -42,10 +42,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   one git gives no answer about, is now written without those settings. The
   dry run and the result name them (with `--json` in
   `data.operator_settings_not_copied`), and the legacy file is left as it is.
-  A config git does not track is copied byte for byte as before. A tracked
-  config that cannot be loaded as a YAML mapping, or cannot be written back
-  without the settings, now stops the migration with `migration_failed`, the
-  dry run included; before, it was copied like any other file. A workspace
+  A config git does not track is not read and is copied byte for byte as
+  before. A tracked config that cannot be checked now stops the migration
+  with `migration_failed`, the dry run included; before, it was copied like
+  any other file. That is one larger than 131072 characters, one that uses a
+  YAML alias (`*name`), one that cannot be loaded as a YAML mapping, and one
+  that cannot be written back without the settings. A workspace
   that an earlier version migrated keeps what was copied then: if the legacy
   config was tracked, look for the three settings in the workspace's
   `config.yaml` (`anvil status` prints the state directory). In the tracked

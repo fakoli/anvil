@@ -395,12 +395,14 @@ Behaviour:
   settings, so its comments and layout are not kept. A config from which
   nothing is taken out is copied byte for byte. Set the settings in your
   global config (`~/.config/anvil/config.yaml`) if you want them.
-- **A tracked config that cannot be checked stops the migration** — when
-  such a config cannot be loaded as a YAML mapping, or cannot be written
-  back without the settings, the command fails with `migration_failed`, the
-  dry run included, and copies nothing. Repair the file, or move it aside
-  and migrate without it. A config git does not track is never refused for
-  what it holds.
+- **A tracked config that cannot be checked stops the migration** — the
+  check works within fixed limits. When such a config is larger than 131072
+  characters, uses a YAML alias (`*name`), cannot be loaded as a YAML
+  mapping, or cannot be written back without the settings (or takes more
+  than 1048576 characters when it is), the command fails with
+  `migration_failed`, the dry run included, and copies nothing. Change
+  the file, or move it aside and migrate without it. A config git does not
+  track is not read at all: it is copied as it is, whatever it holds.
 
 ```bash
 # Inspect what would happen (dry run — mutates nothing):

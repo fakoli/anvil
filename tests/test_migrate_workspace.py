@@ -676,14 +676,9 @@ def test_human_dry_run_refusal_is_an_error_line_and_exit_1(
 def test_dry_run_reports_a_config_it_cannot_read(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import anvil.config as config_module
-
-    def read(path: Path) -> dict[str, object]:
-        raise OSError(5, "Input/output error")
-
     repo = tmp_path / "proj"
-    _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
-    monkeypatch.setattr(config_module, "_read_yaml_mapping", read)
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
+    _fail_to_open(monkeypatch, lambda path: path == legacy / "config.yaml")
 
     result = _run(repo)
 
@@ -714,31 +709,34 @@ def test_config_that_is_a_directory_is_copied_as_one(
     assert (Path(data["target"]) / "config.yaml" / "inside.txt").read_text() == "kept"
 
 
-@pytest.mark.parametrize(
-    ("failure", "how"),
-    [("read", "tracked"), ("read", "untracked"), ("dump", "tracked"), ("write", "tracked")],
-)
+def _fail_to_open(monkeypatch: pytest.MonkeyPatch, which) -> None:  # noqa: ANN001
+    real_open = Path.open
+
+    def failing_open(self: Path, *args: object, **kwargs: object):  # noqa: ANN202
+        if which(self):
+            raise OSError(24, "Too many open files")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", failing_open)
+
+
+def _staged_config(path: Path) -> bool:
+    return path.name == "config.yaml" and ".anvil.migrating" in path.parts
+
+
+@pytest.mark.parametrize("failure", ["read", "dump", "write"])
 def test_nothing_is_published_when_the_copy_cannot_be_checked_or_rewritten(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, how: str
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """Each failure is injected inside the real step, on the staged copy: a
-    read error must not pass for "nothing to hold back", whoever owns the file."""
+    read error must not pass for "nothing to hold back"."""
     import yaml
-
-    import anvil.config as config_module
 
     monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
     repo = tmp_path / "proj"
-    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how=how)
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
     if failure == "read":
-        real_read = config_module._read_yaml_mapping
-
-        def read(path: Path) -> dict[str, object]:
-            if ".anvil.migrating" in path.parts:
-                raise OSError(24, "Too many open files")
-            return real_read(path)
-
-        monkeypatch.setattr(config_module, "_read_yaml_mapping", read)
+        _fail_to_open(monkeypatch, _staged_config)
     elif failure == "dump":
 
         def dump(*args: object, **kwargs: object) -> str:
@@ -766,10 +764,91 @@ def test_nothing_is_published_when_the_copy_cannot_be_checked_or_rewritten(
     assert (legacy / "config.yaml").read_text(encoding="utf-8") == _GRANTING_CONFIG
 
 
+def test_config_git_does_not_track_is_not_read(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is ever taken out of the operator's own file, so what it
+    holds, and whether it can be read back, decides nothing."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how="untracked")
+    with monkeypatch.context() as patched:
+        _fail_to_open(patched, lambda path: path.name == "config.yaml")
+        assert _run(repo).exit_code == 0
+        data = json.loads(_run(repo, "--yes").stdout)["data"]
+
+    assert data["status"] == "migrated"
+    assert (Path(data["target"]) / "config.yaml").read_bytes() == (
+        legacy / "config.yaml"
+    ).read_bytes()
+
+
+def test_tracked_config_is_not_written_back_past_the_limit(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import anvil.config as config_module
+
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    monkeypatch.setattr(config_module, "_MIGRATED_CONFIG_WRITE_LIMIT", 40)
+    repo = tmp_path / "proj"
+    _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
+
+    for arguments in ((), ("--yes",)):
+        result = _run(repo, *arguments)
+        assert result.exit_code == 1, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "migration_failed"
+        assert "could not be written back" in error["message"]
+        assert "more than 40 characters" in error["message"]
+        assert "llm_allow_api, custom_base_url, custom_api_key_env" in error["message"]
+        assert _nothing_published(home)
+
+
+def test_tracked_config_is_read_only_up_to_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However large the file is, one more character than the limit is all
+    that is asked of it."""
+    from anvil.config import _MIGRATED_CONFIG_READ_LIMIT, strip_operator_only_settings
+
+    repo = tmp_path / "proj"
+    legacy = _legacy_with_config(repo, _UNLOADABLE["larger_than_the_limit"], how="tracked")
+    asked: list[int] = []
+    real_open = Path.open
+
+    def recording_open(self: Path, *args: object, **kwargs: object):  # noqa: ANN202
+        handle = real_open(self, *args, **kwargs)
+        real_read = handle.read
+
+        def read(size: int = -1):  # noqa: ANN202
+            asked.append(size)
+            return real_read(size)
+
+        handle.read = read  # type: ignore[method-assign]
+        return handle
+
+    monkeypatch.setattr(Path, "open", recording_open)
+    with pytest.raises(ValueError, match="larger than 131072 characters"):
+        strip_operator_only_settings(legacy / "config.yaml")
+
+    assert asked == [_MIGRATED_CONFIG_READ_LIMIT + 1]
+
+
+# Each cannot be checked at a cost that its size bounds. The last three load
+# with the plain loader: one alias can stand for far more than the file holds.
 _UNLOADABLE = {
     "unknown_value_for_a_tag": _GRANTING_CONFIG + "note: !!bool maybe\n",
     "not_a_mapping": "- llm_allow_api: true\n",
+    "list_of_pairs": "- [llm_allow_api, true]\n",
     "nested_too_deep": _GRANTING_CONFIG + "x: " + "[" * 3000 + "]" * 3000 + "\n",
+    "alias": _GRANTING_CONFIG + "one: &text some text\ntwo: [*text, *text]\n",
+    "merge_of_an_alias": _GRANTING_CONFIG + "base: &base {a: 1}\nother: {<<: *base}\n",
+    "larger_than_the_limit": _GRANTING_CONFIG + "# " + "x" * 140_000 + "\n",
+}
+_WHY_NOT_CHECKED = {
+    "alias": "it uses a YAML alias",
+    "merge_of_an_alias": "it uses a YAML alias",
+    "larger_than_the_limit": "it is larger than 131072 characters",
 }
 
 
@@ -788,7 +867,11 @@ def test_tracked_config_that_cannot_be_loaded_stops_the_migration(
         assert result.exit_code == 1, result.output
         error = json.loads(result.stdout)["error"]
         assert error["code"] == "migration_failed"
-        assert "cannot be loaded as a YAML mapping" in error["message"]
+        assert "cannot be checked" in error["message"]
+        assert (
+            _WHY_NOT_CHECKED.get(shape, "it cannot be loaded as a YAML mapping")
+            in error["message"]
+        )
         assert _nothing_published(home)
     assert (legacy / "config.yaml").read_text(encoding="utf-8") == _UNLOADABLE[shape]
 
