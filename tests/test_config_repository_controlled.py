@@ -619,6 +619,39 @@ def test_absolute_path_loads_when_the_working_directory_is_gone(
     assert config.repository_controlled_keys_ignored == ()
 
 
+@pytest.mark.parametrize("spelling", ["relative", "tilde"])
+def test_tracked_link_is_found_from_a_relative_or_home_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """The walk starts from the working directory for a relative path and
+    from the home directory for ``~``; started anywhere else it meets no link."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    try:
+        (repo / ".anvil").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".anvil")
+    _git(repo, "commit", "-q", "-m", "state")
+    monkeypatch.chdir(repo)
+    if spelling == "tilde":
+        # The checkout is the home directory: ``~/.anvil`` is its tracked link.
+        monkeypatch.setenv("HOME", str(repo))
+        monkeypatch.setenv("USERPROFILE", str(repo))
+        monkeypatch.setattr(Path, "home", lambda: repo)
+        monkeypatch.chdir(tmp_path)
+        path = "~/.anvil/config.yaml"
+    else:
+        path = ".anvil/config.yaml"
+
+    _assert_grants_dropped(load_merged_config(path))
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs '*' in a file name")
 def test_untracked_config_below_a_pattern_named_directory_keeps_working(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

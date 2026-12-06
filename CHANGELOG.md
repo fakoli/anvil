@@ -34,6 +34,21 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   itself a repository that tracks the link. One known case goes the other
   way: in a checkout owned by another user the config is now honoured, where
   git's ownership refusal used to make it count as tracked.
+- `anvil migrate-workspace` copied a git-tracked legacy `.anvil/config.yaml`
+  into the home workspace unchanged, and a config there counts as the
+  operator's own: after the migration its `llm_allow_api: true`,
+  `custom_base_url` and `custom_api_key_env` were honoured, although the same
+  file was refused them in the checkout. The copy of a tracked config, or of
+  one git gives no answer about, is now written without those settings. The
+  dry run and the result name them (with `--json` in
+  `data.operator_settings_not_copied`), and the legacy file is left as it is.
+  A config git does not track is copied byte for byte as before. A workspace
+  that an earlier version migrated keeps what was copied then: if the legacy
+  config was tracked, look for the three settings in the workspace's
+  `config.yaml` (`anvil status` prints the state directory). In the tracked
+  check itself, a path that is still not absolute after the working directory
+  is joined to it (on Windows, a path relative to another drive's current
+  directory) now counts as tracked.
 
 ### Added
 

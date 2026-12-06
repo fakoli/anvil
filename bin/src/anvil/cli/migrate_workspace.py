@@ -52,6 +52,7 @@ from anvil.cli._helpers import (
     write_workspace_owner,
 )
 from anvil.cli._json import JSON_OPTION, emit_success, fail
+from anvil.config import global_config_path, strip_operator_only_settings
 from anvil.state.backend import SchemaProbeFailed
 from anvil.state.file_inspection import BoundedFileInspection
 from anvil.state.sqlite import (
@@ -184,16 +185,19 @@ def migrate_workspace(
     files = sum(1 for p in legacy_src.rglob("*") if p.is_file())
 
     if not yes:
+        held_back = strip_operator_only_settings(legacy_src / "config.yaml")
         _report(json_output, {
             "status": "dry_run",
             "source": _display_path(legacy_src),
             "target": _display_path(target_anvil),
             "applied": False,
             "files": files,
+            **_held_back_report(held_back),
             "message": (
                 f"Would copy {files} file(s) from {_display_path(legacy_src)} → "
                 f"{_display_path(target_anvil)}. "
                 f"Dry run — nothing written. Re-run with --yes to apply."
+                + _held_back_note(held_back, "would not be copied")
             ),
         })
         return
@@ -226,6 +230,11 @@ def migrate_workspace(
             _require_current_state_lock(database, contention_error_type=SchemaProbeFailed)
             _require_no_event_recovery(database)
             _require_no_event_recovery(staging / "state.db")
+            # The target is trusted as the operator's own configuration: what
+            # the checkout tracks goes there without the operator-only settings.
+            held_back = strip_operator_only_settings(
+                legacy_src / "config.yaml", staging / "config.yaml"
+            )
             os.replace(staging, target_anvil)  # atomic; target_anvil confirmed absent above
     except (OSError, SchemaProbeFailed) as exc:
         if staging_owned:
@@ -241,12 +250,31 @@ def migrate_workspace(
         "target": _display_path(target_anvil),
         "applied": True,
         "files": files,
+        **_held_back_report(held_back),
         "message": (
             f"Migrated {files} file(s) from {_display_path(legacy_src)} → "
             f"{_display_path(target_anvil)}. The legacy directory was left in "
             "place as a fallback."
+            + _held_back_note(held_back, "were not copied")
         ),
     })
+
+
+def _held_back_report(names: tuple[str, ...]) -> dict[str, Any]:
+    return {"operator_settings_not_copied": list(names)} if names else {}
+
+
+def _held_back_note(names: tuple[str, ...], what: str) -> str:
+    """Say which settings of a tracked config stay behind, or ``""``."""
+    if not names:
+        return ""
+    return (
+        " Note: the project's config.yaml is tracked by git, or git could not "
+        f"say whether it is, so its {', '.join(names)} setting(s) {what}: the "
+        "home workspace counts as your own configuration, and a repository "
+        f"must not be able to set these for you. Set them in {global_config_path()} "
+        "if you want them."
+    )
 
 
 def _emit_report(json_output: bool, data: dict[str, Any]) -> None:

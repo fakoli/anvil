@@ -384,6 +384,17 @@ Behaviour:
   the target, so an interrupted copy never leaves a half-populated workspace.
 - **Whole-tree** — copies all of `.anvil/` (`state.db` plus `-wal`/`-shm`
   sidecars, `events.jsonl`, config, prd, `packets/`, `.evidence-buffer/`).
+- **A tracked config leaves the operator-only settings behind** — the HOME
+  workspace counts as your own configuration, so a repository you cloned must
+  not be able to place settings there that it may not set in the checkout.
+  When the legacy `config.yaml` is tracked by git, or git gives no answer
+  about it, `llm_allow_api: true`, `custom_base_url` and `custom_api_key_env`
+  are taken out of the copy. The dry run and the result name them (with
+  `--json`: `data.operator_settings_not_copied`), and the legacy file itself
+  is not changed. The copy is then written afresh from the remaining
+  settings, so its comments and layout are not kept. In every other case the
+  config is copied byte for byte. Set the settings in your global config
+  (`~/.config/anvil/config.yaml`) if you want them.
 
 ```bash
 # Inspect what would happen (dry run — mutates nothing):

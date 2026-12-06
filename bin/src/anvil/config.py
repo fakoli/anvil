@@ -1153,6 +1153,11 @@ def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
         literal = Path(path).expanduser()
         if not literal.is_absolute():
             literal = Path.cwd() / literal
+        if not literal.is_absolute():
+            # Windows: a path relative to another drive's current directory.
+            # Its parents stop short of the root, so no checkout above it
+            # would be asked.
+            return True
         if any(_tracked_by_git(link) for link in _links_followed(literal)):
             return True
     except OSError:
@@ -1178,6 +1183,31 @@ def _drop_repository_controlled_keys(
     if not granted or not _is_repository_controlled(path, resolved):
         return data, ()
     return {k: v for k, v in data.items() if k not in granted}, granted
+
+
+def strip_operator_only_settings(
+    source: str | Path, copy: Path | None = None
+) -> tuple[str, ...]:
+    """Names of the operator-only settings the project config at *source*
+    sets while being repository content; with *copy*, also take them out of it.
+
+    For ``anvil migrate-workspace``. The home workspace is trusted as the
+    operator's own configuration, so a config that a checkout tracks must not
+    arrive there with its grants. *copy* is the file about to be published:
+    its content is what is judged and rewritten, and *source* is where git is
+    asked. A file that cannot be read as a YAML mapping is left as it is; the
+    loader refuses it in the same way wherever it lies.
+    """
+    try:
+        data = _normalize_config_aliases(_read_yaml_mapping(copy or Path(source)))
+    except (OSError, ValueError, yaml.YAMLError):
+        return ()
+    reduced, dropped = _drop_repository_controlled_keys(
+        data, source, Path(source).expanduser().resolve()
+    )
+    if dropped and copy is not None:
+        copy.write_bytes(yaml.safe_dump(reduced, sort_keys=False).encode())
+    return dropped
 
 
 def _with_ignored_keys(config: Config, ignored: tuple[str, ...]) -> Config:
