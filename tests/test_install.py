@@ -1164,6 +1164,104 @@ def test_dry_run_allows_in_project_and_home_symlinks(sandbox: dict[str, Path]) -
     assert '"other"' in res_home.stdout
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links require POSIX semantics")
+@pytest.mark.parametrize("write_flag", [False, True])
+@pytest.mark.parametrize("json_flag", [False, True])
+def test_symlinked_parent_dir_outside_project_is_refused(
+    sandbox: dict[str, Path], write_flag: bool, json_flag: bool
+) -> None:
+    """A symlinked parent directory (e.g. ``.vscode -> outside``) must be refused
+    in both dry-run and ``--write``, leaving outside files untouched."""
+    outside_dir = sandbox["home"] / "outside-vscode"
+    outside_dir.mkdir()
+    outside_cfg = outside_dir / "mcp.json"
+    outside_cfg.write_text('{"servers": {"other": {"command": "x"}}}\n', encoding="utf-8")
+    (sandbox["project"] / ".vscode").symlink_to(outside_dir)
+
+    args = [
+        "install",
+        "copilot",
+        *(["--write"] if write_flag else []),
+        *(["--json"] if json_flag else []),
+    ]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2
+    out = result.stdout if json_flag else result.stderr
+    assert "outside the project" in out
+    assert outside_cfg.read_text(encoding="utf-8") == '{"servers": {"other": {"command": "x"}}}\n'
+
+
+@pytest.mark.parametrize("write_flag", [False, True])
+@pytest.mark.parametrize("json_flag", [False, True])
+def test_symlink_loop_runtime_error_exits_2_without_traceback(
+    sandbox: dict[str, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    write_flag: bool,
+    json_flag: bool,
+) -> None:
+    """Platforms raising RuntimeError on symlink loops return exit 2 with bad_request."""
+    orig_plan = install_mod._plan_actions
+
+    def _boom_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "opencode.json":
+            raise RuntimeError(f"Symlink loop from {self}")
+        return orig_resolve(self, strict=strict)
+
+    orig_resolve = Path.resolve
+    if write_flag:
+        # Let _plan_actions pass, then inject the RuntimeError on the write-phase check.
+        def _plan_once(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+            res = orig_plan(*args, **kwargs)
+            monkeypatch.setattr(Path, "resolve", _boom_resolve)
+            return res
+
+        monkeypatch.setattr(install_mod, "_plan_actions", _plan_once)
+    else:
+        monkeypatch.setattr(Path, "resolve", _boom_resolve)
+
+    args = [
+        "install",
+        "opencode",
+        *(["--write"] if write_flag else []),
+        *(["--json"] if json_flag else []),
+    ]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2
+    if json_flag:
+        env = json.loads(result.stdout)
+        assert env["ok"] is False
+        assert env["error"]["code"] == "bad_request"
+        assert "Symlink loop" in env["error"]["message"]
+    else:
+        assert "Symlink loop" in result.stderr
+    assert "Traceback" not in (result.stdout + result.stderr)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links require POSIX semantics")
+@pytest.mark.parametrize("json_flag", [False, True])
+def test_rollback_refuses_symlink_escaping_project_and_preserves_target(
+    sandbox: dict[str, Path], json_flag: bool
+) -> None:
+    """``--rollback`` refuses before modifying a recorded path replaced by an external symlink."""
+    first = runner.invoke(app, ["install", "copilot", "--write"], catch_exceptions=False)
+    assert first.exit_code == 0, first.output
+
+    cfg = sandbox["project"] / ".vscode" / "mcp.json"
+    cfg.unlink()
+    outside = sandbox["home"] / "outside-target.json"
+    outside.write_text('{"keep": true}\n', encoding="utf-8")
+    cfg.symlink_to(outside)
+
+    args = ["install", "copilot", "--rollback", *(["--json"] if json_flag else [])]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 2
+    assert outside.read_text(encoding="utf-8") == '{"keep": true}\n'
+    out = result.stdout if json_flag else result.stderr
+    assert "outside the project" in out
+    # Manifest entry preserved so a corrected rollback can still run later.
+    assert install_mod._install_key("copilot") in install_mod._load_manifest()["installs"]
+
+
 def test_instruction_file_new_is_marked_block(sandbox: dict[str, Path]) -> None:
     """A fresh instruction file holds the AGENTS.md content inside anvil markers."""
     result = runner.invoke(
