@@ -6,16 +6,64 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
-## [0.6.28] - 2026-12-05
+## [0.6.28] - 2026-12-06
+
+### Security
+
+- The check that keeps a git-tracked project `config.yaml` from granting
+  `llm_allow_api`, `custom_base_url` or `custom_api_key_env` could be made to
+  answer "not tracked" for a tracked file: by files committed beside the
+  config that pass for a repository of their own, by a tracked config whose
+  name differs only in case on a case-insensitive volume, by a committed link
+  standing in for the state directory, when `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_INDEX_FILE` or `GIT_OBJECT_DIRECTORY` was set in the environment (as
+  git itself sets them inside its hooks), or when git was not installed or
+  could not read the checkout's `.git` entry. The check now names each
+  enclosing checkout explicitly instead of letting git search for one, matches
+  the path literally and without regard to case, ignores those variables,
+  asks about every symbolic link followed on the way to the file, and takes
+  only exit status 1 together with git's "did not match" message for that
+  path as "not tracked". The check errs towards "tracked", so for a config
+  that git does not track the answer changes in some cases. Those known: it
+  counts as tracked when git gives no such answer for a directory above it
+  that holds a `.git` entry (git is not installed, or the entry cannot be
+  read as a repository); the note printed with a refused API call says so.
+  It counts as tracked when a checkout tracks a path that differs from its
+  own only in case, or files below such a path, on any volume. It counts as
+  tracked when a link followed on the way to it is tracked, or stands where
+  a checkout tracks files (files below the link's own path are tracked);
+  that includes a config in the home workspace when the home directory is
+  itself a repository that tracks the link. One known case goes the other
+  way: in a checkout owned by another user the config is now honoured, where
+  git's ownership refusal used to make it count as tracked.
+- `anvil migrate-workspace` copied a git-tracked legacy `.anvil/config.yaml`
+  into the home workspace unchanged, and a config there counts as the
+  operator's own: after the migration its `llm_allow_api: true`,
+  `custom_base_url` and `custom_api_key_env` were honoured, although the same
+  file was refused them in the checkout. The copy of a tracked config, or of
+  one git gives no answer about, is now written without those settings. The
+  dry run and the result name them (with `--json` in
+  `data.operator_settings_not_copied`), and the legacy file is left as it is.
+  A config git does not track is not read and is copied byte for byte as
+  before. A tracked config that cannot be checked now stops the migration
+  with `migration_failed`, the dry run included; before, it was copied like
+  any other file. That is one larger than 131072 characters, one nested
+  deeper than 32 levels, one that uses a YAML alias (`*name`), one that
+  cannot be loaded as a YAML mapping, and, when settings have to be taken
+  out, one that holds a non-empty `!!omap` or `!!pairs` value or a `!!set`
+  (the value types found to read back changed) or cannot be written back at
+  all. A workspace
+  that an earlier version migrated keeps what was copied then: if the legacy
+  config was tracked, look for the three settings in the workspace's
+  `config.yaml` (`anvil status` prints the state directory). In the tracked
+  check itself, a path that is still not absolute after the working directory
+  is joined to it (on Windows, a path relative to another drive's current
+  directory) now counts as tracked, and a `custom_base_url` or
+  `custom_api_key_env` value that is not text (a number, a list) is refused
+  from a tracked config like a text value: the loader turned it into text.
 
 ### Added
 
-- `anvil install antigravity` installs anvil as a native Antigravity plugin. It
-  runs `agy plugin install` on the `packaging/antigravity` bundle (MCP server,
-  skills, subagents, rules, and hooks) from a local checkout, or from the
-  directory named by `ANVIL_ANTIGRAVITY_PLUGIN`; `--rollback` runs
-  `agy plugin uninstall anvil`. Without `--write` it prints the command only.
-- `anvil-state` is installed as a second name for the `anvil` command.
 - `anvil merge-check <task>` now also probes the task's branch against the
   branch recorded on every other active claim, once per distinct branch. Two
   branches that are each clean against the base but conflict with each other
@@ -61,6 +109,29 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   report is advisory and nothing is stored: it never changes an exit code or a
   review decision, and it covers committed changes only. `submit` does not
   fetch.
+- `worktree_setup` config block: after `anvil claim` creates a worktree it
+  copies untracked files from the main checkout (`copy`), links directories
+  of the main checkout (`link`) and runs setup commands in the new worktree
+  (`commands`), so the worktree is usable straight away. `merge-check --run-checks` applies the same setup to its
+  throwaway worktree. A failed step never fails the claim; it is reported as
+  a warning and in a `worktree_setup` record, and so is a `copy` or `link`
+  entry that was refused. Ctrl-C or a `SIGTERM` during setup still reports
+  the held claim before exiting `130` or `143`. `commands` is ignored in a
+  git-tracked project config, and every copied or linked path must be
+  git-ignored in the worktree and resolve inside the main checkout. Setup is
+  applied only to a worktree the claim itself creates: a reused worktree and
+  one created by `anvil run` get a record that says setup was skipped.
+  `anvil migrate-workspace` leaves the `commands` of a tracked config behind
+  and reports `worktree_setup.commands` among the settings it did not copy.
+  Like the other settings it holds back, that means the copy is written from
+  the parsed values (comments and layout are not kept), and a tracked config
+  that cannot be checked or written back stops the migration. Until now a
+  tracked config whose only such setting was `commands` was copied byte for
+  byte.
+  A workspace that an earlier version migrated keeps the config that was
+  copied then, and a `worktree_setup` block in it counts as your own: if the
+  legacy config was tracked, look at the workspace's `config.yaml` before
+  claiming with a worktree (`anvil status` prints the state directory).
 
 ### Changed
 
@@ -72,11 +143,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   the `packet.txt` it retains holds the JSON alone. The pi extension's packet
   tool, which shows stdout, adds the notice after the packet, so the path of
   the written file stays in view when a long packet is cut.
-- The project is now presented as **Anvil State** in the documentation, plugin
-  manifests, plugin listings, and the CLI help text. Nothing a client depends on
-  moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
-  import package, the MCP server id, the state directory, and the environment
-  variables are unchanged.
 - The reference and how-to documentation was audited against the current
   engine, command by command, and corrected. The larger corrections: the task
   lifecycle (a task stays `claimed` until `submit`; nothing moves it to
@@ -87,19 +153,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   numbers from the retired 1.x numbering are gone from the living docs, except
   `docs/migrations.md`, where they are kept and labelled `legacy` to date each
   schema step.
-- Every command that opens project state is faster. The isolated schema-probe
-  worker no longer imports the Pydantic models and the SQLite backend: its
-  byte-level readers moved to `anvil.state._schema_file_reader`, and
-  `anvil.state` loads `models` and `transitions` on first access. Worker start
-  drops from about 320 ms to about 30 ms (`anvil status`: 0.68 s to 0.49 s on
-  the reference machine).
-- Read-only Git probes return when Git exits; they no longer sleep a fixed
-  10 ms per call. A claim runs dozens of these probes.
-- The full test suite runs in about 40% of its previous time (259 s to 100 s
-  at 16 workers on Python 3.11). The marker-selection test now collects one
-  small module per pytest process and asserts set membership, so its totals no
-  longer need updating when tests are added; one duplicate deadline case that
-  waited out the same ten-second minimum twice is gone.
 - Documentation and help text follow three recent fixes. The `--prune-force`
   help (CLI and the MCP `plan_tasks` tool), the CLI and MCP references and the
   `prd` and `plan` skills say that a task with any claim, evidence or bundle
@@ -120,6 +173,14 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil claim` without `--worktree` was refused in a repository whose Git
+  directory is kept outside the checkout (`git init --separate-git-dir`),
+  although nothing had changed: with `claim_plan_changed` ("Git claim
+  preconditions changed after planning"), or, when `--branch` named the
+  branch the checkout is on, with `branch_checked_out_elsewhere`. Git lists
+  such a checkout under its Git directory, so the plan did not take the
+  checkout for the caller's own. `anvil claim --worktree` already worked
+  there.
 - `anvil install <harness> --rollback` ended in a `UnicodeDecodeError`
   traceback when the instruction file (`AGENTS.md`, for example) held bytes
   that are not UTF-8. When anvil's block is still intact in such a file,
@@ -320,10 +381,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   is likewise no longer reported as an `orphan_branch` while one of the
   left-out checkouts is on it, since git cannot delete a branch that is
   checked out.
-- Deleting an enrolled standalone clone no longer blocks unrelated claims. The
-  root registry now loads a historical record whose checkout and Git common
-  directory are both gone; existing checkouts and unfinished reservations keep
-  strict validation.
 - `anvil bundle release` run a second time, or on a coordinator claim whose
   lease had expired, printed "Released bundle claim" although it released
   nothing. It now prints the state the claim is in (released, stale or
@@ -341,18 +398,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   outside the repository, so the agent stopped on a healthy project. The prompt
   now checks with `anvil status` and takes the state directory from its
   `Path:` line.
-- The drain-loop template `packaging/loops/ci-drain.sh` no longer spins on a
-  task whose claim keeps being refused, checks command proofs with
-  `anvil evidence-preflight` before `submit`, reads the task id from the right
-  JSON field, fails closed on a malformed envelope, and falls back to the
-  interpreter `uv` manages when `python3` is missing.
-- Concurrent `append()` calls from threads sharing one backend no longer fail
-  with `sqlite3.InterfaceError: bad parameter or other API misuse`. The
-  root-set authorization and invalidation-custody reads that `append()` makes
-  ahead of its lock ran unserialized on the shared connection; they now hold
-  the in-process lock. Python 3.14 surfaced the overlap in about one of seven
-  concurrent evidence submissions. Backend read methods called directly from
-  several threads still need `claim_operation_lock`.
 - Command help and MCP tool descriptions were corrected where they no longer
   matched what the commands do (actor and strict-evidence precedence, where
   `apply --reject` leaves a task, what `--fix` does on a sync conflict, when
@@ -468,7 +513,7 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   same advice, and a refused planning batch now carries the reason the
   rejected operation gave.
 
-## [0.6.27] - 2026-11-16
+## [0.6.27] - 2026-12-05
 
 ### Security
 
@@ -529,11 +574,57 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   authors, treats review text as data, and binds its merge step to checks on the
   exact head commit.
 
+### Added
+
+- `anvil install antigravity` installs anvil as a native Antigravity plugin. It
+  runs `agy plugin install` on the `packaging/antigravity` bundle (MCP server,
+  skills, subagents, rules, and hooks) from a local checkout, or from the
+  directory named by `ANVIL_ANTIGRAVITY_PLUGIN`; `--rollback` runs
+  `agy plugin uninstall anvil`. Without `--write` it prints the command only.
+- `anvil-state` is installed as a second name for the `anvil` command.
+
 ### Changed
 
+- The project is now presented as **Anvil State** in the documentation, plugin
+  manifests, plugin listings, and the CLI help text. Nothing a client depends on
+  moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
+  import package, the MCP server id, the state directory, and the environment
+  variables are unchanged.
+- Every command that opens project state is faster. The isolated schema-probe
+  worker no longer imports the Pydantic models and the SQLite backend: its
+  byte-level readers moved to `anvil.state._schema_file_reader`, and
+  `anvil.state` loads `models` and `transitions` on first access. Worker start
+  drops from about 320 ms to about 30 ms (`anvil status`: 0.68 s to 0.49 s on
+  the reference machine).
+- Read-only Git probes return when Git exits; they no longer sleep a fixed
+  10 ms per call. A claim runs dozens of these probes.
+- The full test suite runs in about 40% of its previous time (259 s to 100 s
+  at 16 workers on Python 3.11). The marker-selection test now collects one
+  small module per pytest process and asserts set membership, so its totals no
+  longer need updating when tests are added; one duplicate deadline case that
+  waited out the same ten-second minimum twice is gone.
 - Tests and docs no longer contain machine-specific paths or personal
   infrastructure names; the pi extension tests locate the harness next to the
   `node` on `PATH` (or `PI_INSTALL_DIR`).
+
+### Fixed
+
+- Deleting an enrolled standalone clone no longer blocks unrelated claims. The
+  root registry now loads a historical record whose checkout and Git common
+  directory are both gone; existing checkouts and unfinished reservations keep
+  strict validation.
+- The drain-loop template `packaging/loops/ci-drain.sh` no longer spins on a
+  task whose claim keeps being refused, checks command proofs with
+  `anvil evidence-preflight` before `submit`, reads the task id from the right
+  JSON field, fails closed on a malformed envelope, and falls back to the
+  interpreter `uv` manages when `python3` is missing.
+- Concurrent `append()` calls from threads sharing one backend no longer fail
+  with `sqlite3.InterfaceError: bad parameter or other API misuse`. The
+  root-set authorization and invalidation-custody reads that `append()` makes
+  ahead of its lock ran unserialized on the shared connection; they now hold
+  the in-process lock. Python 3.14 surfaced the overlap in about one of seven
+  concurrent evidence submissions. Backend read methods called directly from
+  several threads still need `claim_operation_lock`.
 
 ## [0.6.26] - 2026-11-13
 

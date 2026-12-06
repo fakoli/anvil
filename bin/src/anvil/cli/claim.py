@@ -59,6 +59,99 @@ def _refuse_actor_mismatch(
     typer.echo(f"Error: {message}", err=True)
     raise typer.Exit(code=1)
 
+
+def _worktree_setup_after_claim(
+    cfg: Any,
+    tracker: Any,
+    state_dir: Path,
+    warnings: list[str],
+    *,
+    claim_id: str,
+    json_output: bool,
+    from_run: bool = False,
+) -> dict[str, Any] | None:
+    """Bootstrap the worktree this claim just created (``worktree_setup``).
+
+    Call only after the claim is durable, the claim lock is released and state
+    is closed: a rolled-back claim then never ran a setup step, rollback stays
+    exactly as it was, and a slow install does not block other claims. A
+    failed step never fails the claim; it is returned in the record and warned
+    about, as is a refused ``copy`` or ``link`` entry: in *warnings* with
+    *json_output*, on stderr without.
+
+    Setup is applied only to a worktree this call created. A reused worktree,
+    and one created for ``anvil run`` (*from_run*: that caller waits two
+    minutes at most for the claim, a setup command may take ten), get a record
+    that says setup was skipped. ``None`` (nothing configured, or not a
+    worktree claim) means the output carries no ``worktree_setup`` at all.
+    """
+    plan = tracker.plan
+    if (
+        plan.mode != "isolated"
+        or plan.target_path is None
+        or plan.worktree_placement_root is None
+    ):
+        return None
+    from anvil.config import worktree_setup_commands_hint
+    from anvil.git_ops.worktree_setup import MISSING_SOURCE, apply_worktree_setup
+
+    skip_reason = None
+    if from_run:
+        skip_reason = (
+            "setup is not applied to worktrees created by `anvil run`; prepare "
+            "this worktree by hand if the task needs it"
+        )
+    elif not tracker.worktree_created:
+        skip_reason = "the worktree already existed; setup was not run again"
+    steps = cfg.worktree_setup if cfg is not None else None
+    if skip_reason is None and steps and (steps.copy or steps.link or steps.commands):
+        # Before the first step: whatever happens to a long install, the
+        # operator has already been told that the claim exists.
+        typer.echo(
+            f"Worktree setup starting for claim {claim_id} in {plan.target_path} "
+            "(the claim is already held).",
+            err=True,
+        )
+    setup = apply_worktree_setup(
+        cfg,
+        main_root=Path(plan.worktree_placement_root),
+        worktree=Path(plan.target_path),
+        state_dir=state_dir,
+        skip_reason=skip_reason,
+    )
+    if setup is None or skip_reason is not None:
+        return setup
+    # A refused entry leaves the worktree without something it was meant to
+    # get; only a source that is simply not there is an expected, quiet skip.
+    notes = [
+        f"worktree setup did not {item['step']} `{item['entry']}`: {item['reason']}"
+        for item in setup["skipped"]
+        if item["step"] in ("copy", "link") and item["reason"] != MISSING_SOURCE
+    ]
+    notes += [
+        f"worktree setup failed: `{item['command']}` ({item['status']}). The "
+        f"claim is held and the worktree is left in place at {plan.target_path}; "
+        "finish its setup before starting work."
+        for item in setup["failed"]
+    ]
+    hint = worktree_setup_commands_hint(cfg)
+    if hint:
+        notes.append(hint)
+    for note in notes:
+        warnings.append(note)
+        if not json_output:
+            typer.echo(f"Warning: {note}", err=True)
+    return setup
+
+
+def _exit_if_setup_interrupted(setup: dict[str, Any] | None) -> None:
+    """Once the held claim was reported: exit 130 after Ctrl-C, 143 after SIGTERM."""
+    for item in setup["failed"] if setup is not None else ():
+        code = {"interrupted": 130, "terminated": 143}.get(item["status"])
+        if code is not None:
+            raise typer.Exit(code=code)
+
+
 # ---------------------------------------------------------------------------
 # claim subcommand
 # ---------------------------------------------------------------------------
@@ -153,6 +246,11 @@ def claim(
     ``{"ok": false, ...}`` envelope with a non-zero exit; non-fatal
     dependency/cross-PRD/branch/worktree warnings are collected into
     ``warnings`` instead of being printed to stderr.
+
+    When ``worktree_setup`` is configured and this claim uses a worktree,
+    ``data`` also carries a ``worktree_setup`` record (copied, linked, ran,
+    skipped, failed). Setup runs only for a worktree this claim creates, and
+    a failed setup step never fails the claim.
     """
 
     if (execution_source is not None and execution_scope is None) or (
@@ -173,6 +271,7 @@ def claim(
         resolve_claim_plan,
         revalidate_claim_plan,
     )
+    from anvil.git_ops.worktree_setup import worktree_setup_lines
 
     resolved_actor = resolve_actor(actor)
     # Git ops run in the user's PROJECT dir, not the state base dir: in the
@@ -399,6 +498,18 @@ def claim(
                     fail("claim", str(exc), code="bundle_claim_error")
                 typer.echo(f"Error: {exc}", err=True)
                 raise typer.Exit(code=1) from exc
+            # The bundle claim is durable and the claim lock is released. Close
+            # state before setup too: a long install must not hold the ledger
+            # open (close() is idempotent; the finally below repeats it).
+            backend.close()
+            worktree_setup = _worktree_setup_after_claim(
+                cfg,
+                mutation_tracker,
+                state_dir,
+                warnings,
+                claim_id=bundle_result.claim.id,
+                json_output=json_output,
+            )
             if json_output:
                 emit_success(
                     "claim",
@@ -414,8 +525,14 @@ def claim(
                         "continuation": bundle_continuation_data(
                             task_id, bundle_result.claim.claimed_by
                         ),
+                        **(
+                            {"worktree_setup": worktree_setup}
+                            if worktree_setup is not None
+                            else {}
+                        ),
                     },
                 )
+                _exit_if_setup_interrupted(worktree_setup)
                 return
             typer.echo(
                 f"Claimed bundle '{task_id}' as "
@@ -424,10 +541,13 @@ def claim(
             )
             typer.echo(f"  Branch: {bundle_result.claim.branch or '-'}")
             typer.echo(f"  Worktree: {bundle_result.claim.worktree_path or '-'}")
+            for line in worktree_setup_lines(worktree_setup):
+                typer.echo(line)
             for line in bundle_continuation_lines(
                 task_id, bundle_result.claim.claimed_by
             ):
                 typer.echo(line)
+            _exit_if_setup_interrupted(worktree_setup)
             return
 
         # Gate: task must exist.
@@ -726,6 +846,16 @@ def claim(
             "Progress attestation unavailable: this project is not an accessible "
             "Git repository; legacy file-change renewal remains available."
         )
+    # The claim is durable, the claim lock is released and state is closed.
+    worktree_setup = _worktree_setup_after_claim(
+        cfg,
+        mutation_tracker,
+        state_dir,
+        warnings,
+        claim_id=claim_obj.id,
+        json_output=json_output,
+        from_run=execution_scope is not None,
+    )
 
     if json_output:
         emit_success(
@@ -747,8 +877,14 @@ def claim(
                     ),
                     generation=claim_obj.generation,
                 ),
+                **(
+                    {"worktree_setup": worktree_setup}
+                    if worktree_setup is not None
+                    else {}
+                ),
             },
         )
+        _exit_if_setup_interrupted(worktree_setup)
         return
 
     # Confirmation output.
@@ -759,6 +895,8 @@ def claim(
         typer.echo(f"  Branch:      {reported_branch}")
     if worktree_path:
         typer.echo(f"  Worktree:    {worktree_path}")
+    for line in worktree_setup_lines(worktree_setup):
+        typer.echo(line)
     if claim_obj.attestation_context is None:
         typer.echo(
             "Warning: progress attestation is unavailable because this project "
@@ -786,6 +924,7 @@ def claim(
         )
     else:
         typer.echo("Use the structured JSON/MCP renew argv to extend this lease.")
+    _exit_if_setup_interrupted(worktree_setup)
 
 
 # ---------------------------------------------------------------------------

@@ -42,7 +42,16 @@ where they go, or name the environment variable sent as the credential. Set
 those three in your global config (`~/.config/anvil/config.yaml`) or the
 environment (`CUSTOM_LLM_BASE_URL`, `CUSTOM_LLM_API_KEY`) instead. An untracked
 project config (the default — `.anvil/` is gitignored) and the HOME workspace
-config are unaffected, and a committed `llm_allow_api: false` still restricts.
+config are unaffected, apart from the cases below, and a committed
+`llm_allow_api: false` still restricts. The check errs towards refusal. Among
+the cases treated as tracked: a config reached through a symbolic link that
+git tracks, wherever the link points (the HOME workspace included, when the
+home directory is itself a repository that tracks the link); and a config for
+which Anvil gets no answer from git for a directory above the file that holds
+a `.git` entry (git is not installed, or the entry cannot be read as a
+repository). What cannot be checked is not trusted. `anvil migrate-workspace`
+applies the same rule when it copies a legacy in-repo `.anvil/` into the HOME
+workspace: the three settings of a tracked config are not copied.
 
 Find the active config directory from `anvil status`; it may live in the HOME
 workspace shared across worktrees rather than inside the checkout.

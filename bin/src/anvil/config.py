@@ -11,9 +11,12 @@ breaking existing callers (add keyword-only args with defaults only).
 from __future__ import annotations
 
 import dataclasses
+import errno
+import io
 import logging
 import os
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal, overload
@@ -23,6 +26,20 @@ import yaml
 from anvil.jev import JevConfig
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class WorktreeSetup:
+    """Steps applied once to a freshly created worktree (``worktree_setup``).
+
+    ``copy`` and ``link`` are project-relative paths taken from the main
+    checkout; ``commands`` run in the new worktree, in order. Applied by
+    :func:`anvil.git_ops.worktree_setup.apply_worktree_setup`.
+    """
+
+    copy: tuple[str, ...] = ()
+    link: tuple[str, ...] = ()
+    commands: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -775,6 +792,11 @@ class Config:
     #              claim` behaves as if --worktree was passed; an explicit
     #              --shared-tree opts a claim out (read-only / doc work).
     worktree_isolation: Literal["off", "advisory", "require"] = "advisory"
+    # Bootstrap for a worktree `anvil claim` just created, and for the
+    # throwaway worktree of `merge-check --run-checks`. Empty by default: no
+    # setting, no change. `commands` is operator-only — a git-tracked project
+    # config cannot supply it (see ``_drop_repository_controlled_keys``).
+    worktree_setup: WorktreeSetup = field(default_factory=WorktreeSetup)
     # B46 — hard max-claim-age as a multiple of the base lease. After
     # ``default_lease_minutes * max_claim_age_multiplier`` since a claim was
     # created, ``renew()`` refuses (even if heartbeating), so a wedged agent
@@ -1001,71 +1023,205 @@ class Config:
 # to the operator: the global config, the environment, or a project config the
 # operator keeps untracked (the default ``.anvil/`` is gitignored) or in the
 # home workspace. A tracked file may still *restrict* (``llm_allow_api: false``).
+#
+# The same holds for (d) ``worktree_setup.commands``: shell commands that run
+# implicitly on every worktree claim. A tracked file has no say over that list
+# at all — the key is removed whatever its value or type, so the operator's
+# own list (global config) is neither replaced nor extended.
 
 _OPERATOR_ONLY_KEYS: Final[tuple[str, ...]] = (
     "llm_allow_api",
     "custom_base_url",
     "custom_api_key_env",
 )
+_WORKTREE_SETUP_KEYS: Final[tuple[str, ...]] = ("copy", "link", "commands")
+_WORKTREE_SETUP_COMMANDS: Final[str] = "worktree_setup.commands"
 
 
 def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
     value = data.get(key)
     if key == "llm_allow_api":
         return value is True
-    return isinstance(value, str) and value.strip() != ""
+    # Whatever the loader would turn into a setting, not only text: it takes
+    # ``custom_base_url: 5`` as "5". The value is not written out as text to
+    # find that out: one alias can stand for a list too large to write.
+    if isinstance(value, str):
+        return value.strip() != ""
+    return value is not None
 
 
-def _tracked_by_git(path: Path) -> bool:
-    """True when *path* is a file tracked by an enclosing git work tree.
+# Variables that point git at another repository, index or pathspec syntax.
+# Set inside a git hook or by a wrapper, any of them would make the probe below
+# answer about something other than the checkout that holds the file.
+_GIT_REDIRECTING_ENV: Final[frozenset[str]] = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_QUARANTINE_PATH",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    }
+)
 
-    "Not a repository", "not tracked" and "git is not installed" all mean the
-    file did not arrive as repository content. Any other failure is treated as
-    tracked so an unexpected git error can never widen what is trusted.
+
+def _tracked_in_work_tree(root: Path, relative: str) -> bool:
+    """True unless the checkout rooted at *root* reports *relative* untracked.
+
+    Called only for a directory that holds a ``.git`` entry. The repository is
+    named with ``--git-dir`` and ``--work-tree``, so git never searches for one.
+    The path is matched literally and without regard to case: on a
+    case-insensitive volume a repository that tracks ``Config.yaml`` is opened
+    as ``config.yaml``, and over-matching errs towards "tracked".
+
+    Only exit status 1 together with git's "did not match" message for this
+    very pathspec means False. Everything else counts as tracked: git is not
+    installed, the ``.git`` entry cannot be read as a repository, the call
+    times out. What cannot be checked is not trusted.
     """
     import subprocess
 
+    pathspec = f":(icase,literal){relative}"
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTING_ENV}
+    env["LC_ALL"] = "C"  # the stderr match below needs the untranslated message
     try:
         result = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [
                 "git",
                 "-c",
                 "core.fsmonitor=false",
+                f"--git-dir={root / '.git'}",
+                f"--work-tree={root}",
                 "ls-files",
                 "--error-unmatch",
                 "--",
-                path.name,
+                pathspec,
             ],
-            cwd=path.parent,
+            cwd=root,
+            env=env,
+            # Bytes: git echoes the pathspec back as it is, and a name that is
+            # not valid text must not turn into a decode error here.
             capture_output=True,
-            text=True,
             timeout=5,
             check=False,
         )
-    except FileNotFoundError:
-        return False
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return True
-    if result.returncode == 0:
-        return True
-    stderr = result.stderr.lower()
-    if result.returncode == 1 or "not a git repository" in stderr:
-        return False
-    return True
+    # Exit status 1 alone is not enough: a stand-in for a missing git (the
+    # macOS developer-tools stub, a wrapper script) can exit 1 as well. Nor
+    # are the words alone: a directory name can hold them, and a wrapper can
+    # print its arguments.
+    no_match = b"error: pathspec '" + os.fsencode(pathspec) + b"' did not match any file"
+    return not (result.returncode == 1 and no_match in result.stderr)
+
+
+def _tracked_by_git(path: Path) -> bool:
+    """True when *path* is tracked by a git checkout that encloses it.
+
+    Every directory above the file that holds a ``.git`` entry is asked in
+    turn. Git's own search for the repository is not used: it starts in the
+    file's directory, whose contents a repository controls, and files
+    committed there can pass for a repository of their own in which the config
+    is unknown. A ``.git`` entry cannot arrive that way, because git refuses
+    to track a path with that name.
+    """
+    return any(
+        os.path.lexists(root / ".git")
+        and _tracked_in_work_tree(root, path.relative_to(root).as_posix())
+        for root in path.parents
+    )
+
+
+def _links_followed(path: Path) -> Iterator[Path]:
+    """Each symbolic link followed when *path* is opened, where it really is.
+
+    One component at a time from the root, the way the path is looked up when
+    the file is opened, so the directory in hand is always a real one: ``..``
+    steps to its parent, and a link's target is walked before the rest of the
+    path. Taking ``..`` out as text would skip a link that stands before it.
+    """
+    here = Path(path.anchor)
+    todo = list(reversed(path.parts[1:]))
+    followed = 0
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            here = here.parent
+            continue
+        step = here / part
+        if not step.is_symlink():
+            here = step
+            continue
+        followed += 1
+        if followed > 40:  # where the kernel gives up as well
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(step))
+        yield step
+        target = Path(os.readlink(step))
+        if target.is_absolute():
+            here = Path(target.anchor)
+            todo.extend(reversed(target.parts[1:]))
+        else:
+            todo.extend(reversed(target.parts))
 
 
 def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     """True when the project config is content of a git repository."""
-    literal = Path(os.path.abspath(Path(path).expanduser()))
-    # A tracked link is repository content wherever it points. Checking the
-    # literal path first keeps a checkout from borrowing the grants in another
-    # workspace's config by committing a link into the operator's home state.
-    if literal != resolved and _tracked_by_git(literal):
-        return True
+    # A tracked link is repository content wherever it points. Checking every
+    # link followed on the way to the file keeps a checkout from borrowing the
+    # grants in another workspace's config by committing a link into the
+    # operator's home state: the file itself as a link, or the state directory
+    # or any other directory on the way to it, also when the checkout is
+    # reached through a link of the operator's.
+    try:
+        # Not ``abspath``: it takes ``..`` out as text. The working directory
+        # is asked for only when the path needs it: it may no longer exist.
+        literal = Path(path).expanduser()
+        if not literal.is_absolute():
+            literal = Path.cwd() / literal
+        if not literal.is_absolute():
+            # Windows: a path relative to another drive's current directory.
+            # Its parents stop short of the root, so no checkout above it
+            # would be asked.
+            return True
+        if any(_tracked_by_git(link) for link in _links_followed(literal)):
+            return True
+    except OSError:
+        return True  # links that cannot be followed: not trusted
     home_state = (_home_dir() / ".anvil").resolve()
     if resolved.is_relative_to(home_state):
         return False  # home workspace: the operator's own file, never a checkout
     return _tracked_by_git(resolved)
+
+
+def _without_operator_only_keys(
+    data: dict[str, object],
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """*data* without the operator-only settings it sets, and their names."""
+    granted = tuple(
+        key for key in _OPERATOR_ONLY_KEYS if _grants_operator_only_key(data, key)
+    )
+    # Presence is enough: any value under ``commands`` (a list, a string, an
+    # empty list) is removed, so nothing a tracked file writes there is ever
+    # validated, merged or run. Other spellings of the key fail validation.
+    setup = data.get("worktree_setup")
+    if not (isinstance(setup, dict) and "commands" in setup):
+        setup = None
+    if not granted and setup is None:
+        return data, ()
+    reduced = {k: v for k, v in data.items() if k not in granted}
+    if setup is not None:
+        reduced["worktree_setup"] = {
+            k: v for k, v in setup.items() if k != "commands"
+        }
+        granted += (_WORKTREE_SETUP_COMMANDS,)
+    return reduced, granted
 
 
 def _drop_repository_controlled_keys(
@@ -1077,12 +1233,147 @@ def _drop_repository_controlled_keys(
     Git is consulted only when the file actually sets one of the keys, so the
     common case costs nothing.
     """
-    granted = tuple(
-        key for key in _OPERATOR_ONLY_KEYS if _grants_operator_only_key(data, key)
-    )
+    reduced, granted = _without_operator_only_keys(data)
     if not granted or not _is_repository_controlled(path, resolved):
         return data, ()
-    return {k: v for k, v in data.items() if k not in granted}, granted
+    return reduced, granted
+
+
+# The config ``anvil init`` writes is about 12 kB and three levels deep. These
+# bound what it can cost to check one that is repository content before
+# ``anvil migrate-workspace`` copies it.
+_MIGRATED_CONFIG_READ_LIMIT: Final[int] = 128 * 1024
+_MIGRATED_CONFIG_WRITE_LIMIT: Final[int] = 1024 * 1024
+_MIGRATED_CONFIG_NESTING_LIMIT: Final[int] = 32
+
+
+class _CannotCheck(ValueError):
+    """Why a config is refused by one of the limits; the text goes to the operator."""
+
+
+class _BoundedLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a YAML alias and deep nesting.
+
+    With aliases a few hundred bytes can stand for gigabytes once they are
+    merged or written out, and each open level makes every token below it
+    dearer to read. Without both, a file costs in proportion to its size.
+    """
+
+    _levels = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
+        if self.check_event(yaml.AliasEvent):
+            raise _CannotCheck("it uses a YAML alias (*name)")
+        if self._levels >= _MIGRATED_CONFIG_NESTING_LIMIT:
+            raise _CannotCheck(
+                f"it is nested deeper than {_MIGRATED_CONFIG_NESTING_LIMIT} levels"
+            )
+        self._levels += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._levels -= 1
+
+
+class _ExactDumper(yaml.SafeDumper):
+    """``SafeDumper`` that refuses the value types known to read back changed."""
+
+
+def _refuse_inexact(dumper: yaml.SafeDumper, data: object) -> yaml.Node:
+    # ``!!omap`` and ``!!pairs`` load as lists of tuples, and the plain dumper
+    # writes a tuple as a list. A ``!!set`` is written in the order it happens
+    # to iterate in, and read back it can iterate in another. Either way the
+    # text the loader makes of such a value changes.
+    raise _CannotCheck(
+        "it holds an !!omap, !!pairs or !!set value, which is not written back "
+        "as it was read"
+    )
+
+
+_ExactDumper.add_representer(tuple, _refuse_inexact)
+_ExactDumper.add_representer(set, _refuse_inexact)
+
+
+class _BoundedText(io.StringIO):
+    """Text buffer that refuses to grow past the write limit."""
+
+    def write(self, text: str) -> int:
+        if self.tell() + len(text) > _MIGRATED_CONFIG_WRITE_LIMIT:
+            raise _CannotCheck(
+                f"it takes more than {_MIGRATED_CONFIG_WRITE_LIMIT} characters"
+            )
+        return super().write(text)
+
+
+def strip_operator_only_settings(
+    source: str | Path, copy: Path | None = None
+) -> tuple[str, ...]:
+    """Names of the operator-only settings the project config at *source*
+    sets while being repository content; with *copy*, also take them out of it.
+
+    For ``anvil migrate-workspace``. The home workspace is trusted as the
+    operator's own configuration, so a config that a checkout tracks must not
+    arrive there with its grants. *copy* is the file about to be published:
+    its content is what is judged and rewritten, and *source* is where git is
+    asked.
+
+    Git is asked once, first. The operator's own file is not read at all:
+    nothing is ever taken out of it. One that is repository content is read up
+    to a size limit, loaded without aliases or deep nesting, and written back
+    up to a size limit, which bounds what the check can cost.
+
+    Raises ``OSError`` when such a file cannot be read or written, and
+    ``ValueError`` when it cannot be checked within those limits or cannot be
+    written back as it was read: what cannot be checked is not copied.
+    """
+    target = copy or Path(source)
+    if not target.is_file():
+        return ()  # no config file: nothing the loader could load either
+    resolved = Path(source).expanduser().resolve()
+    if not _is_repository_controlled(source, resolved):
+        return ()
+    tracked = f"{source} is tracked by git, or git could not say whether it is, and "
+    try:
+        # Text mode, as the loader reads it: what is judged here is what loads later.
+        with target.open(encoding="utf-8") as fh:
+            text = fh.read(_MIGRATED_CONFIG_READ_LIMIT + 1)
+        if len(text) > _MIGRATED_CONFIG_READ_LIMIT:
+            raise _CannotCheck(
+                f"it is larger than {_MIGRATED_CONFIG_READ_LIMIT} characters"
+            )
+        data = _normalize_config_aliases(
+            _as_yaml_mapping(yaml.load(text, Loader=_BoundedLoader), target)  # noqa: S506
+        )
+    except OSError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — every way YAML can fail to load
+        reason = (
+            str(exc)
+            if isinstance(exc, _CannotCheck)
+            else f"it cannot be loaded as a YAML mapping ({type(exc).__name__})"
+        )
+        raise ValueError(
+            f"{tracked}{reason}, so it cannot be checked for settings that only "
+            "your own configuration may hold. Change the file, or move it aside "
+            "and migrate without it."
+        ) from exc
+    # Not through the wrapper that asks git: a second answer could differ.
+    reduced, dropped = _without_operator_only_keys(data)
+    if dropped:
+        written = _BoundedText()
+        try:
+            # Also without a copy: the dry run refuses what the migration would.
+            yaml.dump(reduced, written, Dumper=_ExactDumper, sort_keys=False)
+        except Exception as exc:  # noqa: BLE001 — a mapping that loads can still fail to dump
+            reason = str(exc) if isinstance(exc, _CannotCheck) else type(exc).__name__
+            raise ValueError(
+                f"{tracked}sets {', '.join(dropped)}, but it could not be written "
+                f"back without them ({reason}). Remove those settings from the "
+                "file, or move it aside and migrate without it."
+            ) from exc
+        if copy is not None:
+            copy.write_bytes(written.getvalue().encode())
+    return dropped
 
 
 def _with_ignored_keys(config: Config, ignored: tuple[str, ...]) -> Config:
@@ -1091,13 +1382,37 @@ def _with_ignored_keys(config: Config, ignored: tuple[str, ...]) -> Config:
     return dataclasses.replace(config, repository_controlled_keys_ignored=ignored)
 
 
+def worktree_setup_commands_hint(config: Config | None) -> str:
+    """Why a tracked config's ``worktree_setup.commands`` did not run, or ``""``."""
+    if (
+        config is None
+        or _WORKTREE_SETUP_COMMANDS not in config.repository_controlled_keys_ignored
+    ):
+        return ""
+    return (
+        "this project's config.yaml is tracked by git, or git could not say "
+        "whether it is, so its "
+        "worktree_setup.commands setting was ignored — a repository must not be "
+        "able to run commands on your machine when you claim a task. Set it in "
+        f"{global_config_path()}, or keep the project config untracked."
+    )
+
+
 def repository_controlled_keys_hint(config: Config | None) -> str:
     """One-paragraph explanation for error messages, or ``""`` when not relevant."""
-    if config is None or not config.repository_controlled_keys_ignored:
+    if config is None:
         return ""
-    names = ", ".join(config.repository_controlled_keys_ignored)
+    # Only the API grants: ``worktree_setup.commands`` has its own hint above.
+    names = ", ".join(
+        key
+        for key in config.repository_controlled_keys_ignored
+        if key in _OPERATOR_ONLY_KEYS
+    )
+    if not names:
+        return ""
     return (
-        f"\n\nNote: this project's config.yaml is tracked by git, so its {names} "
+        f"\n\nNote: this project's config.yaml is tracked by git, or git could "
+        f"not say whether it is, so its {names} "
         "setting(s) were ignored — a repository must not be able to authorize API "
         "use, pick the endpoint, or name the credential variable on your behalf. "
         f"Set them in {global_config_path()} (or CUSTOM_LLM_BASE_URL / "
@@ -1283,6 +1598,11 @@ def load_merged_config(
     # provider lists — an explicit project ``sync.providers`` is an explicit
     # override of the global one, matching the documented project>global rule).
     merged: dict[str, object] = {**global_data, **project_data}
+    # ``worktree_setup`` is the one block merged per sub-key: a project that
+    # lists only ``copy``/``link`` keeps the operator's global ``commands``.
+    merged["worktree_setup"] = _merge_worktree_setup(
+        global_data.get("worktree_setup"), project_data.get("worktree_setup")
+    )
 
     _validate_required(merged, resolved)
     return _with_ignored_keys(_build_config(merged, resolved), ignored)
@@ -1292,7 +1612,10 @@ def _read_yaml_mapping(resolved: Path) -> dict[str, object]:
     """Parse *resolved* as YAML and return it, requiring a top-level mapping."""
     with resolved.open(encoding="utf-8") as fh:
         raw: object = yaml.safe_load(fh)
+    return _as_yaml_mapping(raw, resolved)
 
+
+def _as_yaml_mapping(raw: object, resolved: Path) -> dict[str, object]:
     # An empty file (``yaml.safe_load`` → None) is treated as an empty mapping
     # so an empty global config means "no global defaults" rather than an error.
     if raw is None:
@@ -1487,6 +1810,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         ("off", "advisory", "require"),
         "worktree_isolation",
     )
+    worktree_setup = _parse_worktree_setup(data.get("worktree_setup"), resolved)
 
     sync_conflict_strategy = _validate_literal(
         data.get("sync_github_conflict_strategy", "prompt"),
@@ -1575,6 +1899,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         ),
         merge_check=merge_check,  # type: ignore[arg-type]
         worktree_isolation=worktree_isolation,  # type: ignore[arg-type]
+        worktree_setup=worktree_setup,
         max_claim_age_multiplier=float(
             str(data.get("max_claim_age_multiplier", 4))
         ),
@@ -1880,6 +2205,96 @@ def _parse_sync_providers(
             )
         out.append(item.strip())
     return tuple(out)
+
+
+def _merge_worktree_setup(global_value: object, project_value: object) -> object:
+    """Merge the ``worktree_setup`` block per sub-key, project over global.
+
+    A value that is not a mapping is returned as it is so
+    :func:`_parse_worktree_setup` reports it: one layer never hides a
+    malformed block in the other.
+    """
+    if project_value is None:
+        return global_value
+    if global_value is None or not isinstance(project_value, dict):
+        return project_value
+    if not isinstance(global_value, dict):
+        return global_value
+    return {**global_value, **project_value}
+
+
+def _parse_worktree_setup(raw: object, config_path: Path) -> WorktreeSetup:
+    """Validate the optional ``worktree_setup`` block (absent or blank → empty)."""
+    if raw is None:
+        return WorktreeSetup()
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"Config file {config_path}: 'worktree_setup' must be a mapping with "
+            f"the keys copy, link, commands; got {type(raw).__name__!r}."
+        )
+    unknown = sorted(repr(key) for key in raw if key not in _WORKTREE_SETUP_KEYS)
+    if unknown:
+        raise ValueError(
+            f"Config file {config_path}: 'worktree_setup' has unknown key(s) "
+            f"{', '.join(unknown)}. Allowed keys: copy, link, commands."
+        )
+    values: dict[str, tuple[str, ...]] = {}
+    for key in _WORKTREE_SETUP_KEYS:
+        items = raw.get(key, [])
+        if not isinstance(items, list):
+            raise ValueError(
+                f"Config file {config_path}: 'worktree_setup.{key}' must be a "
+                f"list of non-empty strings, got {type(items).__name__!r}."
+            )
+        for idx, item in enumerate(items):
+            label = f"'worktree_setup.{key}[{idx}]'"
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    f"Config file {config_path}: {label} must be a non-empty "
+                    f"string, got {item!r}."
+                )
+            if key != "commands":
+                _validate_worktree_setup_path(item, label, config_path)
+                continue
+            try:
+                item.encode()
+            except UnicodeEncodeError:
+                # Half of a surrogate pair, as a "\ud83d" escape leaves it:
+                # the report that names the command could not be printed.
+                raise ValueError(
+                    f"Config file {config_path}: {label} {item!r} holds a "
+                    "character that cannot be written as UTF-8 (half of a "
+                    "surrogate pair)."
+                ) from None
+        values[key] = tuple(items)
+    return WorktreeSetup(**values)
+
+
+def _validate_worktree_setup_path(entry: str, label: str, config_path: Path) -> None:
+    """Lexical half of the ``copy``/``link`` path rules.
+
+    The filesystem half (real path inside the main checkout, git-ignored
+    destination, nothing overwritten) needs both checkouts and runs at apply
+    time. Deliberately stricter than normalising: an entry is used exactly as
+    written, so ``a/../b`` is refused rather than rewritten.
+    """
+    parts = entry.split("/")
+    # Non-printable covers NUL, control and invisible format characters (the
+    # ones some filesystems ignore, so ``.g<zero-width>it`` cannot name .git).
+    if any(not ch.isprintable() or ch in "\\:" for ch in entry) or any(
+        part == "" or part.endswith((".", " ")) for part in parts
+    ):
+        raise ValueError(
+            f"Config file {config_path}: {label} {entry!r} must be a "
+            "project-relative POSIX path: no absolute path, drive letter, "
+            "backslash or non-printable character, and no empty, '.' or '..' "
+            "component (a component may not end in '.' or a space)."
+        )
+    if {".git", "git~1", ".anvil"} & {part.casefold() for part in parts}:
+        raise ValueError(
+            f"Config file {config_path}: {label} {entry!r} must not name Git "
+            "metadata (.git) or the anvil state directory (.anvil)."
+        )
 
 
 def _render_template(*, project_name: str, project_id: str) -> str:

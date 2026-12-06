@@ -30,6 +30,10 @@ changed since the base. Such changes can merge textually and still clash, so
 they are listed for a look by hand. A file that is the same on both branch
 tips is left out: it came from history the two branches share, not from two
 changes. A heuristic, and advisory like the rest.
+
+A project's ``worktree_setup`` is applied to the throwaway worktree before the
+checks. A failed setup step skips the checks and exits 1; projects without
+the setting see no difference.
 """
 
 from __future__ import annotations
@@ -405,13 +409,18 @@ def _run_merged_tree_checks(
     *,
     repo_root: Path,
     worktree_path: Path,
-) -> tuple[list[dict[str, object]], str | None]:
+    setup: Callable[[Path], dict[str, Any] | None] | None = None,
+) -> tuple[list[dict[str, object]], str | None, dict[str, Any] | None]:
     """Check out *commit_oid* into a throwaway worktree and run *commands*.
 
     The worktree is removed in a ``finally`` even when a command fails or
     times out. Commands run with ``shell=True`` — they are the task's own
     committed ``verification.commands``, the same trust boundary as a
     workflow proof or CI step (see run_workflow.py) — from the worktree root.
+
+    *setup* (the project's ``worktree_setup``) is applied to the new worktree
+    first and its record returned third. When a setup step failed the checks
+    are not run: their result in a half-prepared tree would mean nothing.
     """
     worktree_path.parent.mkdir(parents=True, exist_ok=True)
     added = _git(
@@ -424,10 +433,13 @@ def _run_merged_tree_checks(
             if added is None
             else (added.stderr.strip() or f"exit {added.returncode}")
         )
-        return [], f"could not create merged-tree worktree: {detail}"
+        return [], f"could not create merged-tree worktree: {detail}", None
 
     checks: list[dict[str, object]] = []
     try:
+        setup_result = setup(worktree_path) if setup is not None else None
+        if setup_result is not None and setup_result["failed"]:
+            return checks, "worktree setup failed; checks skipped", setup_result
         for command in commands:
             try:
                 result = subprocess.run(  # noqa: S602 — committed task commands
@@ -446,7 +458,7 @@ def _run_merged_tree_checks(
             checks.append(
                 {"command": command, "exit_code": exit_code, "detail": detail}
             )
-        return checks, None
+        return checks, None, setup_result
     finally:
         _git(
             ["worktree", "remove", "--force", str(worktree_path)], repo_root
@@ -573,6 +585,8 @@ def merge_check(
 
     checks: list[dict[str, object]] = []
     checks_error: str | None = None
+    # Stays None (and out of every output) unless `worktree_setup` is configured.
+    setup_result: dict[str, Any] | None = None
     if run_checks:
         if report.has_conflicts:
             checks_error = "merged tree conflicts; checks skipped"
@@ -603,12 +617,37 @@ def merge_check(
                         dir=tmp_root,
                     )
                 )
+                # The verification commands need what a claim worktree gets:
+                # the same `worktree_setup`, sourced from the main checkout.
+                import yaml
+
+                from anvil.config import Config, load_merged_config
+                from anvil.git_ops.worktree_setup import (
+                    apply_worktree_setup,
+                    setup_source_root,
+                )
+
+                cfg: Config | None
                 try:
-                    checks, checks_error = _run_merged_tree_checks(
+                    cfg = load_merged_config(state_dir / "config.yaml")
+                except (OSError, ValueError, yaml.YAMLError):
+                    # A config that does not load means no setup, and no
+                    # warning: this command read no config before the setting
+                    # existed, and the commands that do read it already warn.
+                    cfg = None
+                main_root = setup_source_root(project_root)
+                try:
+                    checks, checks_error, setup_result = _run_merged_tree_checks(
                         verification_commands,
                         commit_oid,
                         repo_root=project_root,
                         worktree_path=run_dir / "wt",
+                        setup=lambda worktree: apply_worktree_setup(
+                            cfg,
+                            main_root=main_root,
+                            worktree=worktree,
+                            state_dir=state_dir,
+                        ),
                     )
                 finally:
                     shutil.rmtree(run_dir, ignore_errors=True)
@@ -616,12 +655,16 @@ def merge_check(
     failed_checks = [
         c for c in checks if c["exit_code"] != 0 or c["exit_code"] is None
     ]
+    # A failed setup step is never a pass: the checks did not run.
+    failed_setup = setup_result["failed"] if setup_result is not None else []
     stale = bool(report.behind_count)
     conflicted = report.has_conflicts is True
-    ok = not stale and not conflicted and not failed_checks
+    ok = not stale and not conflicted and not failed_checks and not failed_setup
 
     if json_output:
         data = _json_data(task_id, branch, report, checks, checks_error, siblings)
+        if setup_result is not None:
+            data["worktree_setup"] = setup_result
         data["ok"] = ok
         if ok:
             emit_success(_COMMAND, data)
@@ -633,6 +676,8 @@ def merge_check(
                 parts.append("merged tree has textual conflicts")
             if failed_checks:
                 parts.append(f"{len(failed_checks)} merged-tree check(s) failed")
+            if failed_setup:
+                parts.append("worktree setup failed; merged-tree checks did not run")
             # fail_with, not fail: a CI consumer gating on this command needs
             # the structured report (behind_count, checks, ...) on the FAILURE
             # path — which is the path this command exists to report.
@@ -661,6 +706,11 @@ def merge_check(
     )
     typer.echo(f"  Conflicts: {conflict_label}")
     if run_checks:
+        if setup_result is not None:
+            from anvil.git_ops.worktree_setup import worktree_setup_lines
+
+            for line in worktree_setup_lines(setup_result):
+                typer.echo(line)
         if checks_error:
             typer.echo(f"  Checks:    {checks_error}")
         for check in checks:
@@ -718,4 +768,10 @@ def merge_check(
             typer.echo(
                 f"Result: CHECK FAILED — $ {check['command']}", err=True
             )
+    for item in failed_setup:
+        typer.echo(
+            f"Result: SETUP FAILED — {item['command']} ({item['status']}); "
+            "merged-tree checks did not run.",
+            err=True,
+        )
     raise typer.Exit(code=1)
