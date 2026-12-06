@@ -622,8 +622,10 @@ def merge_check(
                 import yaml
 
                 from anvil.config import Config, load_merged_config
-                from anvil.git_ops import canonical_git_root
-                from anvil.git_ops.worktree_setup import apply_worktree_setup
+                from anvil.git_ops.worktree_setup import (
+                    apply_worktree_setup,
+                    setup_source_root,
+                )
 
                 cfg: Config | None
                 try:
@@ -633,7 +635,7 @@ def merge_check(
                     # warning: this command read no config before the setting
                     # existed, and the commands that do read it already warn.
                     cfg = None
-                main_root = canonical_git_root(project_root) or project_root
+                main_root = setup_source_root(project_root)
                 try:
                     checks, checks_error, setup_result = _run_merged_tree_checks(
                         verification_commands,

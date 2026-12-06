@@ -742,6 +742,20 @@ class TestCopyAndLink:
         assert "Git metadata" in _reasons(result)[".env.local"]
         assert not os.path.lexists(worktree / ".env.local")
 
+    def test_git_directory_under_another_name_in_the_checkout_is_metadata_too(
+        self, repo: Path
+    ) -> None:
+        _git(repo, "init", "-q", "--separate-git-dir", str(repo / "gitdata"))
+        worktree = _worktree(repo)
+
+        result = _setup(repo, worktree, copy=["gitdata/config"], link=["gitdata"])
+
+        assert result["copied"] == [] and result["linked"] == []
+        reasons = _reasons(result)
+        assert "Git metadata" in reasons["gitdata/config"]
+        assert "Git metadata" in reasons["gitdata"]
+        assert not os.path.lexists(worktree / "gitdata")
+
     def test_source_inside_the_state_directory_is_refused(
         self, repo: Path, tmp_path: Path
     ) -> None:
@@ -1046,6 +1060,82 @@ class TestCommands:
                 "reason": "not run: setup was interrupted",
             }
         ]
+
+    @pytest.mark.skipif(os.name == "nt", reason="sends POSIX signals")
+    @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+    def test_signal_that_lands_while_the_command_is_being_started_still_kills_it(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, signum: signal.Signals
+    ) -> None:
+        """The command can be running before ``Popen`` has handed its process
+        back. A signal raised there would lose the only reference to it."""
+        started: list[subprocess.Popen[bytes]] = []
+
+        class SignalledOnTheWayBack(subprocess.Popen):  # type: ignore[type-arg]
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, **kwargs)
+                started.append(self)
+                signal.raise_signal(signum)
+
+        worktree = _worktree(repo)
+        with monkeypatch.context() as patch:
+            patch.setattr(setup_mod.subprocess, "Popen", SignalledOnTheWayBack)
+            result = _setup(repo, worktree, commands=["sleep 30"])
+
+        (process,) = started
+        assert process.returncode == -signal.SIGKILL
+        (failure,) = result["failed"]
+        assert failure["status"] == (
+            "terminated" if signum == signal.SIGTERM else "interrupted"
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="sends POSIX signals")
+    @pytest.mark.parametrize("name", ["INT", "TERM"])
+    def test_signal_the_host_ignores_is_still_ignored_by_the_command(
+        self, repo: Path, name: str
+    ) -> None:
+        """Holding a signal back must not turn an inherited "ignore" into
+        the default action for the command that is started meanwhile."""
+        signum = getattr(signal, f"SIG{name}")
+        before = signal.signal(signum, signal.SIG_IGN)
+        worktree = _worktree(repo)
+        command = f"kill -{name} $$; echo survived>> setup.log"
+        try:
+            result = _setup(repo, worktree, commands=[command])
+        finally:
+            signal.signal(signum, before)
+
+        assert result["ran"] == [command] and result["failed"] == []
+        assert (worktree / "setup.log").read_text(encoding="utf-8") == "survived\n"
+
+    @pytest.mark.skipif(os.name == "nt", reason="sends POSIX signals")
+    def test_second_interrupt_does_not_stop_the_kill(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Ctrl-C pressed twice: the second one arrives while the first is
+        being cleaned up, and the command still has to go."""
+        started: list[subprocess.Popen[bytes]] = []
+        kill = setup_mod._kill  # noqa: SLF001
+
+        class Interrupted(subprocess.Popen):  # type: ignore[type-arg]
+            def wait(self, timeout: float | None = None) -> int:
+                if timeout is not None:  # the bounded wait in _run_command
+                    started.append(self)
+                    raise KeyboardInterrupt
+                return super().wait(timeout)
+
+        def interrupted_again(process: subprocess.Popen[bytes]) -> None:
+            signal.raise_signal(signal.SIGINT)
+            kill(process)
+
+        worktree = _worktree(repo)
+        with monkeypatch.context() as patch:
+            patch.setattr(setup_mod.subprocess, "Popen", Interrupted)
+            patch.setattr(setup_mod, "_kill", interrupted_again)
+            result = _setup(repo, worktree, commands=["sleep 30"])
+
+        (process,) = started
+        assert process.returncode == -signal.SIGKILL
+        assert [item["status"] for item in result["failed"]] == ["interrupted"]
 
     @pytest.mark.skipif(os.name == "nt", reason="SIGTERM is not delivered on Windows")
     def test_sigterm_is_handled_only_while_setup_runs(
@@ -2078,6 +2168,26 @@ class TestMergeCheck:
         assert _throwaway_leftovers(project) == []
         assert (project / "node_modules" / "item.txt").exists()
         assert (project / ".env").exists()
+
+    def test_checkout_whose_git_directory_is_kept_apart_is_still_the_source(
+        self, planned_project: Path, tmp_path: Path
+    ) -> None:
+        """Such a repository is known by its Git directory, which holds no
+        files to copy: the sources are the checkout's, as for a claim."""
+        project = planned_project
+        _git(project, "init", "-q", "--separate-git-dir", str(tmp_path / "meta"))
+        _append_config(project, "worktree_setup:\n  copy: ['.env']\n")
+        claimed = runner.invoke(
+            app, ["claim", "T001", "--worktree", "--actor", "mc", "--json"]
+        )
+        assert claimed.exit_code == 0, claimed.output
+        assert json.loads(claimed.stdout)["data"]["worktree_setup"]["copied"] == [".env"]
+
+        result = runner.invoke(app, ["merge-check", "T001", "--run-checks", "--json"])
+
+        assert result.exit_code == 0, result.output
+        setup = json.loads(result.stdout)["data"]["worktree_setup"]
+        assert setup["copied"] == [".env"] and setup["skipped"] == []
 
     def test_setup_failure_is_visible_and_never_a_pass(
         self, planned_project: Path

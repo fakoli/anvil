@@ -31,15 +31,21 @@ import stat
 import subprocess
 import tempfile
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, Any
 
 from anvil.config import Config, worktree_setup_commands_hint
 from anvil.git_ops.branch import _GIT_TIMEOUT_SECONDS
-from anvil.git_ops.worktree import _run_git
+from anvil.git_ops.worktree import _git_common_dir, _run_git, canonical_git_root
 from anvil.redaction import redact_secrets
 
-__all__ = ["MISSING_SOURCE", "apply_worktree_setup", "worktree_setup_lines"]
+__all__ = [
+    "MISSING_SOURCE",
+    "apply_worktree_setup",
+    "setup_source_root",
+    "worktree_setup_lines",
+]
 
 # ponytail: one fixed ceiling per setup command (10 minutes, the same budget
 # merge-check gives a verification command). Add a `worktree_setup` timeout
@@ -212,6 +218,23 @@ def worktree_setup_lines(result: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def setup_source_root(caller: Path) -> Path:
+    """The checkout ``copy`` and ``link`` read from, for a command run in *caller*.
+
+    The main checkout. Where the repository is known by its Git directory,
+    which holds none of the files (``git init --separate-git-dir``, or a bare
+    repository with linked worktrees), the caller's own checkout is the
+    source, as it is for a claim.
+    """
+    canonical = canonical_git_root(caller)
+    if canonical is not None and _is_work_tree_root(canonical):
+        return canonical
+    top = _run_git(["rev-parse", "--show-toplevel"], caller)
+    if top is not None and top.returncode == 0 and top.stdout.strip():
+        return Path(top.stdout.strip())
+    return canonical or caller
+
+
 def _is_work_tree_root(main_root: Path) -> bool:
     """True when *main_root* is the top level of a Git work tree (not a git dir)."""
     top = _run_git(["rev-parse", "--show-toplevel"], main_root)
@@ -292,7 +315,12 @@ def _place(
         return "source resolves outside the main checkout"
     # Neither inside the protected directories nor a directory holding one
     # (a link to the checkout root would expose both through the worktree).
-    protected = [main_root / ".git", *([state_dir] if state_dir is not None else [])]
+    # The Git directory is asked for as well: it can sit in the checkout
+    # under another name (``git init --separate-git-dir``).
+    protected = [
+        main_root / ".git",
+        *(item for item in (_git_common_dir(main_root), state_dir) if item is not None),
+    ]
     if any(_within(real, item) or _within(item, real) for item in protected):
         return (
             "source resolves to, or contains, Git metadata or the anvil state "
@@ -372,27 +400,36 @@ def _run_command(command: str, worktree: Path) -> dict[str, Any] | None:
     as ``{"status", "exit_code", "output"}``.
     """
     with tempfile.TemporaryFile() as spool:
-        try:
-            process = subprocess.Popen(  # noqa: S602 — operator-only commands
-                command,
-                shell=True,
-                cwd=str(worktree),
-                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-                stdin=subprocess.DEVNULL,
-                stdout=spool,
-                stderr=subprocess.STDOUT,
-                start_new_session=not _WINDOWS,
-            )
-        except (OSError, ValueError) as exc:
-            return {"status": "could not start", "exit_code": None, "output": str(exc)}
+        process: subprocess.Popen[bytes] | None = None
         exit_code: int | None = None
         try:
+            # The command can be running before Popen has handed its process
+            # back: an interrupt raised in there would lose the only reference
+            # to it. It is raised on leaving the block instead.
+            with _signals_held():
+                process = subprocess.Popen(  # noqa: S602 — operator-only commands
+                    command,
+                    shell=True,
+                    cwd=str(worktree),
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                    stdin=subprocess.DEVNULL,
+                    stdout=spool,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=not _WINDOWS,
+                )
             exit_code = process.wait(timeout=SETUP_COMMAND_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
             pass
+        except (OSError, ValueError) as exc:
+            if process is None:
+                return {"status": "could not start", "exit_code": None, "output": str(exc)}
+            raise
         finally:
-            if process.poll() is None:  # timeout, or an interrupt on its way up
-                _kill(process)
+            # timeout, or an interrupt on its way up; a second interrupt
+            # waits until the kill is done.
+            if process is not None and process.poll() is None:
+                with _signals_held():
+                    _kill(process)
         if exit_code == 0:
             return None
         return {
@@ -400,6 +437,36 @@ def _run_command(command: str, worktree: Path) -> dict[str, Any] | None:
             "exit_code": exit_code,
             "output": _output_excerpt(spool),
         }
+
+
+@contextlib.contextmanager
+def _signals_held() -> Iterator[None]:
+    """Hold SIGINT and SIGTERM back until the block is left, then raise them.
+
+    Main thread only: Python runs signal handlers nowhere else, and only
+    there can one be installed.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    seen: list[int] = []
+    previous: dict[int, Any] = {}
+    try:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            handler = signal.getsignal(signum)
+            # None: installed by something other than Python. An ignored
+            # signal raises nothing, and a handler in its place would turn
+            # "ignore" into the default action for a command started now.
+            if handler is None or handler == signal.SIG_IGN:
+                continue
+            signal.signal(signum, lambda number, _frame: seen.append(number))
+            previous[signum] = handler
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        for signum in seen:
+            signal.raise_signal(signum)
 
 
 def _kill(process: subprocess.Popen[bytes]) -> None:

@@ -120,6 +120,11 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   one created by `anvil run` get a record that says setup was skipped.
   `anvil migrate-workspace` leaves the `commands` of a tracked config behind
   and reports `worktree_setup.commands` among the settings it did not copy.
+  Like the other settings it holds back, that means the copy is written from
+  the parsed values (comments and layout are not kept), and a tracked config
+  that cannot be checked or written back stops the migration. Until now a
+  tracked config whose only such setting was `commands` was copied byte for
+  byte.
   A workspace that an earlier version migrated keeps the config that was
   copied then, and a `worktree_setup` block in it counts as your own: if the
   legacy config was tracked, look at the workspace's `config.yaml` before

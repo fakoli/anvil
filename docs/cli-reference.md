@@ -1132,7 +1132,9 @@ Trust rules:
   block is fixed.
 - **Sources stay inside the main checkout.** A missing source is skipped. A
   source whose real path (symbolic links resolved) lies outside the main
-  checkout, or in Git metadata or the anvil state directory, is refused.
+  checkout, or in Git metadata (`.git`, or the Git directory wherever
+  `git init --separate-git-dir` put it) or the anvil state directory, is
+  refused.
   `copy` takes regular files only and keeps the file mode; use `link` for a
   directory.
 - **Destinations must be absent and git-ignored.** The destination is the
@@ -1171,9 +1173,8 @@ Limits:
   a session of its own, and a timeout or an interruption kills that process
   group. A process that has left the group (started with `setsid`, or a
   daemon that detaches itself) is not reached and keeps running. For the same
-  reason a kill of anvil that cannot be caught, or one aimed at anvil's own
-  process group, leaves the running command behind, and nothing enforces its
-  timeout any more.
+  reason a kill of anvil that cannot be caught leaves the running command
+  behind, and nothing enforces its timeout any more.
 - **Root-set claims get no setup.** `anvil roots claim` creates worktrees
   too; `worktree_setup` is not applied to them.
 - Where symbolic links cannot be created (Windows without the privilege), a
