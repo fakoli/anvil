@@ -29,6 +29,20 @@ logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
+class WorktreeSetup:
+    """Steps applied once to a freshly created worktree (``worktree_setup``).
+
+    ``copy`` and ``link`` are project-relative paths taken from the main
+    checkout; ``commands`` run in the new worktree, in order. Applied by
+    :func:`anvil.git_ops.worktree_setup.apply_worktree_setup`.
+    """
+
+    copy: tuple[str, ...] = ()
+    link: tuple[str, ...] = ()
+    commands: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class ExecutionAdapter:
     """Private owner wrapper around the exact portable adapter registration."""
 
@@ -778,6 +792,11 @@ class Config:
     #              claim` behaves as if --worktree was passed; an explicit
     #              --shared-tree opts a claim out (read-only / doc work).
     worktree_isolation: Literal["off", "advisory", "require"] = "advisory"
+    # Bootstrap for a worktree `anvil claim` just created, and for the
+    # throwaway worktree of `merge-check --run-checks`. Empty by default: no
+    # setting, no change. `commands` is operator-only — a git-tracked project
+    # config cannot supply it (see ``_drop_repository_controlled_keys``).
+    worktree_setup: WorktreeSetup = field(default_factory=WorktreeSetup)
     # B46 — hard max-claim-age as a multiple of the base lease. After
     # ``default_lease_minutes * max_claim_age_multiplier`` since a claim was
     # created, ``renew()`` refuses (even if heartbeating), so a wedged agent
@@ -1004,12 +1023,19 @@ class Config:
 # to the operator: the global config, the environment, or a project config the
 # operator keeps untracked (the default ``.anvil/`` is gitignored) or in the
 # home workspace. A tracked file may still *restrict* (``llm_allow_api: false``).
+#
+# The same holds for (d) ``worktree_setup.commands``: shell commands that run
+# implicitly on every worktree claim. A tracked file has no say over that list
+# at all — the key is removed whatever its value or type, so the operator's
+# own list (global config) is neither replaced nor extended.
 
 _OPERATOR_ONLY_KEYS: Final[tuple[str, ...]] = (
     "llm_allow_api",
     "custom_base_url",
     "custom_api_key_env",
 )
+_WORKTREE_SETUP_KEYS: Final[tuple[str, ...]] = ("copy", "link", "commands")
+_WORKTREE_SETUP_COMMANDS: Final[str] = "worktree_setup.commands"
 
 
 def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
@@ -1181,9 +1207,21 @@ def _without_operator_only_keys(
     granted = tuple(
         key for key in _OPERATOR_ONLY_KEYS if _grants_operator_only_key(data, key)
     )
-    if not granted:
+    # Presence is enough: any value under ``commands`` (a list, a string, an
+    # empty list) is removed, so nothing a tracked file writes there is ever
+    # validated, merged or run. Other spellings of the key fail validation.
+    setup = data.get("worktree_setup")
+    if not (isinstance(setup, dict) and "commands" in setup):
+        setup = None
+    if not granted and setup is None:
         return data, ()
-    return {k: v for k, v in data.items() if k not in granted}, granted
+    reduced = {k: v for k, v in data.items() if k not in granted}
+    if setup is not None:
+        reduced["worktree_setup"] = {
+            k: v for k, v in setup.items() if k != "commands"
+        }
+        granted += (_WORKTREE_SETUP_COMMANDS,)
+    return reduced, granted
 
 
 def _drop_repository_controlled_keys(
@@ -1344,11 +1382,34 @@ def _with_ignored_keys(config: Config, ignored: tuple[str, ...]) -> Config:
     return dataclasses.replace(config, repository_controlled_keys_ignored=ignored)
 
 
+def worktree_setup_commands_hint(config: Config | None) -> str:
+    """Why a tracked config's ``worktree_setup.commands`` did not run, or ``""``."""
+    if (
+        config is None
+        or _WORKTREE_SETUP_COMMANDS not in config.repository_controlled_keys_ignored
+    ):
+        return ""
+    return (
+        "this project's config.yaml is tracked by git, or git could not say "
+        "whether it is, so its "
+        "worktree_setup.commands setting was ignored — a repository must not be "
+        "able to run commands on your machine when you claim a task. Set it in "
+        f"{global_config_path()}, or keep the project config untracked."
+    )
+
+
 def repository_controlled_keys_hint(config: Config | None) -> str:
     """One-paragraph explanation for error messages, or ``""`` when not relevant."""
-    if config is None or not config.repository_controlled_keys_ignored:
+    if config is None:
         return ""
-    names = ", ".join(config.repository_controlled_keys_ignored)
+    # Only the API grants: ``worktree_setup.commands`` has its own hint above.
+    names = ", ".join(
+        key
+        for key in config.repository_controlled_keys_ignored
+        if key in _OPERATOR_ONLY_KEYS
+    )
+    if not names:
+        return ""
     return (
         f"\n\nNote: this project's config.yaml is tracked by git, or git could "
         f"not say whether it is, so its {names} "
@@ -1537,6 +1598,11 @@ def load_merged_config(
     # provider lists — an explicit project ``sync.providers`` is an explicit
     # override of the global one, matching the documented project>global rule).
     merged: dict[str, object] = {**global_data, **project_data}
+    # ``worktree_setup`` is the one block merged per sub-key: a project that
+    # lists only ``copy``/``link`` keeps the operator's global ``commands``.
+    merged["worktree_setup"] = _merge_worktree_setup(
+        global_data.get("worktree_setup"), project_data.get("worktree_setup")
+    )
 
     _validate_required(merged, resolved)
     return _with_ignored_keys(_build_config(merged, resolved), ignored)
@@ -1744,6 +1810,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         ("off", "advisory", "require"),
         "worktree_isolation",
     )
+    worktree_setup = _parse_worktree_setup(data.get("worktree_setup"), resolved)
 
     sync_conflict_strategy = _validate_literal(
         data.get("sync_github_conflict_strategy", "prompt"),
@@ -1832,6 +1899,7 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         ),
         merge_check=merge_check,  # type: ignore[arg-type]
         worktree_isolation=worktree_isolation,  # type: ignore[arg-type]
+        worktree_setup=worktree_setup,
         max_claim_age_multiplier=float(
             str(data.get("max_claim_age_multiplier", 4))
         ),
@@ -2137,6 +2205,96 @@ def _parse_sync_providers(
             )
         out.append(item.strip())
     return tuple(out)
+
+
+def _merge_worktree_setup(global_value: object, project_value: object) -> object:
+    """Merge the ``worktree_setup`` block per sub-key, project over global.
+
+    A value that is not a mapping is returned as it is so
+    :func:`_parse_worktree_setup` reports it: one layer never hides a
+    malformed block in the other.
+    """
+    if project_value is None:
+        return global_value
+    if global_value is None or not isinstance(project_value, dict):
+        return project_value
+    if not isinstance(global_value, dict):
+        return global_value
+    return {**global_value, **project_value}
+
+
+def _parse_worktree_setup(raw: object, config_path: Path) -> WorktreeSetup:
+    """Validate the optional ``worktree_setup`` block (absent or blank → empty)."""
+    if raw is None:
+        return WorktreeSetup()
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"Config file {config_path}: 'worktree_setup' must be a mapping with "
+            f"the keys copy, link, commands; got {type(raw).__name__!r}."
+        )
+    unknown = sorted(repr(key) for key in raw if key not in _WORKTREE_SETUP_KEYS)
+    if unknown:
+        raise ValueError(
+            f"Config file {config_path}: 'worktree_setup' has unknown key(s) "
+            f"{', '.join(unknown)}. Allowed keys: copy, link, commands."
+        )
+    values: dict[str, tuple[str, ...]] = {}
+    for key in _WORKTREE_SETUP_KEYS:
+        items = raw.get(key, [])
+        if not isinstance(items, list):
+            raise ValueError(
+                f"Config file {config_path}: 'worktree_setup.{key}' must be a "
+                f"list of non-empty strings, got {type(items).__name__!r}."
+            )
+        for idx, item in enumerate(items):
+            label = f"'worktree_setup.{key}[{idx}]'"
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError(
+                    f"Config file {config_path}: {label} must be a non-empty "
+                    f"string, got {item!r}."
+                )
+            if key != "commands":
+                _validate_worktree_setup_path(item, label, config_path)
+                continue
+            try:
+                item.encode()
+            except UnicodeEncodeError:
+                # Half of a surrogate pair, as a "\ud83d" escape leaves it:
+                # the report that names the command could not be printed.
+                raise ValueError(
+                    f"Config file {config_path}: {label} {item!r} holds a "
+                    "character that cannot be written as UTF-8 (half of a "
+                    "surrogate pair)."
+                ) from None
+        values[key] = tuple(items)
+    return WorktreeSetup(**values)
+
+
+def _validate_worktree_setup_path(entry: str, label: str, config_path: Path) -> None:
+    """Lexical half of the ``copy``/``link`` path rules.
+
+    The filesystem half (real path inside the main checkout, git-ignored
+    destination, nothing overwritten) needs both checkouts and runs at apply
+    time. Deliberately stricter than normalising: an entry is used exactly as
+    written, so ``a/../b`` is refused rather than rewritten.
+    """
+    parts = entry.split("/")
+    # Non-printable covers NUL, control and invisible format characters (the
+    # ones some filesystems ignore, so ``.g<zero-width>it`` cannot name .git).
+    if any(not ch.isprintable() or ch in "\\:" for ch in entry) or any(
+        part == "" or part.endswith((".", " ")) for part in parts
+    ):
+        raise ValueError(
+            f"Config file {config_path}: {label} {entry!r} must be a "
+            "project-relative POSIX path: no absolute path, drive letter, "
+            "backslash or non-printable character, and no empty, '.' or '..' "
+            "component (a component may not end in '.' or a space)."
+        )
+    if {".git", "git~1", ".anvil"} & {part.casefold() for part in parts}:
+        raise ValueError(
+            f"Config file {config_path}: {label} {entry!r} must not name Git "
+            "metadata (.git) or the anvil state directory (.anvil)."
+        )
 
 
 def _render_template(*, project_name: str, project_id: str) -> str:

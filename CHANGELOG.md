@@ -107,6 +107,29 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   report is advisory and nothing is stored: it never changes an exit code or a
   review decision, and it covers committed changes only. `submit` does not
   fetch.
+- `worktree_setup` config block: after `anvil claim` creates a worktree it
+  copies untracked files from the main checkout (`copy`), links directories
+  of the main checkout (`link`) and runs setup commands in the new worktree
+  (`commands`), so the worktree is usable straight away. `merge-check --run-checks` applies the same setup to its
+  throwaway worktree. A failed step never fails the claim; it is reported as
+  a warning and in a `worktree_setup` record, and so is a `copy` or `link`
+  entry that was refused. Ctrl-C or a `SIGTERM` during setup still reports
+  the held claim before exiting `130` or `143`. `commands` is ignored in a
+  git-tracked project config, and every copied or linked path must be
+  git-ignored in the worktree and resolve inside the main checkout. Setup is
+  applied only to a worktree the claim itself creates: a reused worktree and
+  one created by `anvil run` get a record that says setup was skipped.
+  `anvil migrate-workspace` leaves the `commands` of a tracked config behind
+  and reports `worktree_setup.commands` among the settings it did not copy.
+  Like the other settings it holds back, that means the copy is written from
+  the parsed values (comments and layout are not kept), and a tracked config
+  that cannot be checked or written back stops the migration. Until now a
+  tracked config whose only such setting was `commands` was copied byte for
+  byte.
+  A workspace that an earlier version migrated keeps the config that was
+  copied then, and a `worktree_setup` block in it counts as your own: if the
+  legacy config was tracked, look at the workspace's `config.yaml` before
+  claiming with a worktree (`anvil status` prints the state directory).
 
 ### Changed
 

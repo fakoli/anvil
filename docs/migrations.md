@@ -388,8 +388,9 @@ Behaviour:
   workspace counts as your own configuration, so a repository you cloned must
   not be able to place settings there that it may not set in the checkout.
   When the legacy `config.yaml` is tracked by git, or git gives no answer
-  about it, `llm_allow_api: true`, `custom_base_url` and `custom_api_key_env`
-  are taken out of the copy. The dry run and the result name them (with
+  about it, `llm_allow_api: true`, `custom_base_url`, `custom_api_key_env`
+  and the `commands` list of a `worktree_setup` block are taken out of the
+  copy. The dry run and the result name them (with
   `--json`: `data.operator_settings_not_copied`), and the legacy file itself
   is not changed. The copy is then written afresh from the remaining
   settings, so its comments and layout are not kept. A config from which

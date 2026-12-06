@@ -103,6 +103,30 @@ Run `anvil renew C9F3A2104 --actor alice` to extend the lease before it expires.
 | `--lease <minutes>` | Lease duration for this claim, overriding `default_lease_minutes` from project/global `config.yaml` (precedence: this flag > project config > global config > built-in default of `240`). |
 | `--branch <name>` | Attach the claim to an existing or caller-named branch instead of the generated `agent/<task_id>-<slug>` name. The branch is checked out if it exists, created otherwise, and the name is recorded on the claim. |
 
+### Preparing a new worktree
+
+A fresh worktree holds tracked files only, so it has no `.env` and no installed dependencies. Add `worktree_setup` to `config.yaml` to prepare each worktree a claim creates. Pick one of two ways to get dependencies into it.
+
+Share what the main checkout already has installed:
+
+```yaml
+worktree_setup:
+  copy: [".env", ".env.local"]     # files copied from the main checkout
+  link: ["node_modules"]           # symlinks pointing at the main checkout
+```
+
+Or install into the worktree itself:
+
+```yaml
+worktree_setup:
+  copy:     [".env", ".env.local"]
+  commands: ["npm ci"]             # run in the new worktree, in order
+```
+
+Do not combine the two for the same directory. A linked directory **is** the main checkout's directory, not a copy: a command that rewrites what is inside it does so for the main checkout and for every other worktree linked to it (`npm ci` in the worktree empties the main checkout's `node_modules` before it installs; removing the link itself, as `rm -rf node_modules` does, leaves that directory alone). Do not link a virtualenv either: a linked virtualenv with an editable install runs the main checkout's source, not the worktree's.
+
+Setup runs after the claim is recorded, and the lease clock keeps running while it does, so keep setup well under the lease. A step that fails or times out does not fail the claim: you keep the lease and the worktree, and the claim output lists what was copied, linked, run, skipped and failed. Every `copy` and `link` destination must be git-ignored in the worktree, so those two never add a diff or an untracked file to the task branch. What a command writes is not checked: keep it git-ignored as well, or it shows up as untracked work. `commands` only runs from your global config or an untracked project config; a `config.yaml` tracked by git cannot run commands on your machine. Setup is applied only to a worktree the claim itself creates: not to a reused worktree, not to worktrees created by `anvil run`, and not to `anvil roots claim`. The full rules and limits are under [`anvil claim`](../cli-reference.md#claim).
+
 ### What the claim records
 
 The `Claim` row carries `expected_files` (copied from `task.likely_files`), `claimed_by`, `lease_expires_at` (now + default lease), `last_heartbeat_at`, and `status="active"`. Git-backed claims also carry a monotonic generation and immutable attestation context for external progress. The `expected_files` list is what the shell-free `hook dispatch check-claim` PreToolUse path uses to warn when an Edit/Write targets another actor's recorded scope; `check-claim.sh` is the retained legacy wrapper.

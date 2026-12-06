@@ -1114,3 +1114,26 @@ def test_config_linked_to_a_file_another_checkout_tracks_is_repository_content(
     assert data["operator_settings_not_copied"] == _OPERATOR_ONLY
     assert load_merged_config(Path(data["target"]) / "config.yaml").llm_allow_api is False
     assert (other / "shared.yaml").read_text(encoding="utf-8") == _GRANTING_CONFIG
+
+
+
+
+def test_tracked_config_does_not_bring_its_setup_commands(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``worktree_setup.commands`` run on the operator's machine, so a config
+    the checkout tracks arrives in the home workspace without them."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    body = _PLAIN_CONFIG + 'worktree_setup:\n  copy: [".env"]\n  commands: ["touch ran"]\n'
+    _legacy_with_config(repo, body, how="tracked")
+
+    dry = json.loads(_run(repo).stdout)["data"]
+    assert dry["operator_settings_not_copied"] == ["worktree_setup.commands"]
+
+    data = json.loads(_run(repo, "--yes").stdout)["data"]
+    assert data["operator_settings_not_copied"] == ["worktree_setup.commands"]
+    config = load_merged_config(Path(data["target"]) / "config.yaml")
+    assert config.worktree_setup.commands == ()
+    assert config.worktree_setup.copy == (".env",)
+    assert config.repository_controlled_keys_ignored == ()
