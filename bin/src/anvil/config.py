@@ -280,8 +280,8 @@ def execution_file_bytes(
 def execution_config_mapping(raw: bytes) -> dict[str, object]:
     """Parse owner configuration without exposing private YAML in an error."""
     try:
-        value = yaml.safe_load(raw)
-    except yaml.YAMLError:
+        value = parse_bounded_yaml(raw)
+    except (yaml.YAMLError, _CannotCheck):
         raise ValueError("Global execution configuration contains invalid YAML") from None
     if value is None:
         return {}
@@ -354,8 +354,8 @@ def write_execution_adapter_config(
     # through duplicate YAML keys would conceal the old owner's configuration.
     preserve_bytes = "execution_adapter" not in existing
     try:
-        preserve_bytes = preserve_bytes and yaml.safe_load(appended) == candidate
-    except yaml.YAMLError:
+        preserve_bytes = preserve_bytes and parse_bounded_yaml(appended) == candidate
+    except (yaml.YAMLError, _CannotCheck):
         preserve_bytes = False
     raw = appended if preserve_bytes else yaml.safe_dump(candidate, sort_keys=False).encode()
     if execution_config_mapping(raw) != candidate:
@@ -1337,6 +1337,22 @@ class _BoundedText(io.StringIO):
         return super().write(text)
 
 
+def parse_bounded_yaml(content: str | bytes) -> object:
+    """Parse YAML *content* using :class:`_BoundedLoader` without aliases or deep nesting."""
+    return yaml.load(content, Loader=_BoundedLoader)  # noqa: S506
+
+
+def _read_bounded_yaml_file(
+    target: Path, *, read_limit: int = _MIGRATED_CONFIG_READ_LIMIT
+) -> object:
+    """Read UTF-8 text from *target* up to *read_limit* characters and parse bounded YAML."""
+    with target.open(encoding="utf-8") as fh:
+        text = fh.read(read_limit + 1)
+    if len(text) > read_limit:
+        raise _CannotCheck(f"it is larger than {read_limit} characters")
+    return parse_bounded_yaml(text)
+
+
 def strip_operator_only_settings(
     source: str | Path, copy: Path | None = None
 ) -> tuple[str, ...]:
@@ -1367,14 +1383,8 @@ def strip_operator_only_settings(
     tracked = f"{source} is tracked by git, or git could not say whether it is, and "
     try:
         # Text mode, as the loader reads it: what is judged here is what loads later.
-        with target.open(encoding="utf-8") as fh:
-            text = fh.read(_MIGRATED_CONFIG_READ_LIMIT + 1)
-        if len(text) > _MIGRATED_CONFIG_READ_LIMIT:
-            raise _CannotCheck(
-                f"it is larger than {_MIGRATED_CONFIG_READ_LIMIT} characters"
-            )
         data = _normalize_config_aliases(
-            _as_yaml_mapping(yaml.load(text, Loader=_BoundedLoader), target)  # noqa: S506
+            _as_yaml_mapping(_read_bounded_yaml_file(target), target)
         )
     except OSError:
         raise
@@ -1646,8 +1656,10 @@ def load_merged_config(
 
 def _read_yaml_mapping(resolved: Path) -> dict[str, object]:
     """Parse *resolved* as YAML and return it, requiring a top-level mapping."""
-    with resolved.open(encoding="utf-8") as fh:
-        raw: object = yaml.safe_load(fh)
+    try:
+        raw: object = _read_bounded_yaml_file(resolved)
+    except _CannotCheck as exc:
+        raise ValueError(f"Config file {resolved} could not be loaded: {exc}.") from exc
     return _as_yaml_mapping(raw, resolved)
 
 
@@ -2036,9 +2048,8 @@ def read_events_storage(path: str | Path) -> Literal["local", "git"]:
     if not resolved.exists():
         return "local"
     try:
-        with resolved.open(encoding="utf-8") as fh:
-            raw: object = yaml.safe_load(fh)
-    except (OSError, yaml.YAMLError) as exc:
+        raw: object = _read_bounded_yaml_file(resolved)
+    except (OSError, yaml.YAMLError, _CannotCheck) as exc:
         logger.warning(
             "read_events_storage: cannot parse %s (%s: %s); "
             "assuming events_storage: local",

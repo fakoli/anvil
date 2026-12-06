@@ -937,3 +937,50 @@ def test_global_backup_and_jev_key_survive_tracked_project_override(
         "s3_profile",
         "jev.api_key_env",
     }
+
+
+def test_config_readers_enforce_size_alias_merge_and_nesting_bounds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All config YAML readers enforce size, alias, merge-key, and nesting bounds."""
+    from anvil.cli.jev import _save_settings
+    from anvil.config import (
+        _MIGRATED_CONFIG_NESTING_LIMIT,
+        _MIGRATED_CONFIG_READ_LIMIT,
+        execution_config_mapping,
+    )
+    from anvil.jev import JevConfig
+
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+
+    base = "project_name: Bounded\nproject_id: bounded-1\n"
+    oversize_body = base + ("#" * (_MIGRATED_CONFIG_READ_LIMIT + 1))
+    alias_body = base + "a: &x 1\nb: *x\n"
+    merge_body = base + "a: &x\n  k: 1\nb:\n  <<: *x\n"
+    depth = _MIGRATED_CONFIG_NESTING_LIMIT + 1
+    deep_mapping = base + "deep:\n" + "".join("  " * i + "k:\n" for i in range(1, depth)) + ("  " * depth) + "1\n"
+    deep_alias = base + "a: &a 1\nx: " + ("{k: " * _MIGRATED_CONFIG_NESTING_LIMIT) + "*a" + ("}" * _MIGRATED_CONFIG_NESTING_LIMIT) + "\n"
+
+    for name, body in (
+        ("oversize", oversize_body),
+        ("alias", alias_body),
+        ("merge", merge_body),
+        ("deep_mapping", deep_mapping),
+        ("deep_alias", deep_alias),
+    ):
+        cfg_path = _project(tmp_path / name, body, tracked=False)
+        with pytest.raises(ValueError):
+            load_config(cfg_path)
+        with pytest.raises(ValueError):
+            load_merged_config(cfg_path)
+        with pytest.raises(ValueError):
+            _save_settings(cfg_path, JevConfig())
+
+    for small_bad in (alias_body, merge_body, deep_mapping, deep_alias):
+        with pytest.raises(ValueError, match="invalid YAML"):
+            execution_config_mapping(small_bad.encode("utf-8"))
+
+    valid_path = _project(tmp_path / "valid", base, tracked=False)
+    assert load_config(valid_path).project_name == "Bounded"
+    assert load_merged_config(valid_path).project_name == "Bounded"
+    assert execution_config_mapping(base.encode("utf-8"))["project_name"] == "Bounded"
