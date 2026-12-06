@@ -43,6 +43,10 @@ those three in your global config (`~/.config/anvil/config.yaml`) or the
 environment (`CUSTOM_LLM_BASE_URL`, `CUSTOM_LLM_API_KEY`) instead. An untracked
 project config (the default — `.anvil/` is gitignored) and the HOME workspace
 config are unaffected, and a committed `llm_allow_api: false` still restricts.
+Where Anvil gets no answer from git for a directory above the file that holds
+a `.git` entry (git is not installed, or the entry cannot be read as a
+repository), the file is treated as tracked: what cannot be checked is not
+trusted.
 
 Find the active config directory from `anvil status`; it may live in the HOME
 workspace shared across worktrees rather than inside the checkout.

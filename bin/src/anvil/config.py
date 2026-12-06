@@ -11,9 +11,11 @@ breaking existing callers (add keyword-only args with defaults only).
 from __future__ import annotations
 
 import dataclasses
+import errno
 import logging
 import os
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal, overload
@@ -1067,18 +1069,22 @@ _GIT_REDIRECTING_ENV: Final[frozenset[str]] = frozenset(
 def _tracked_in_work_tree(root: Path, relative: str) -> bool:
     """True unless the checkout rooted at *root* reports *relative* untracked.
 
-    The repository is named with ``--git-dir`` and ``--work-tree``, so git never
-    searches for one. The path is matched literally and without regard to
-    case: on a case-insensitive volume a repository that tracks
-    ``Config.yaml`` is opened as ``config.yaml``, and over-matching errs
-    towards "tracked". "No match", a ``.git`` entry that is not a repository
-    and "git is not installed" mean False. Any other failure is treated as
-    tracked so an unexpected git error can never widen what is trusted.
+    Called only for a directory that holds a ``.git`` entry. The repository is
+    named with ``--git-dir`` and ``--work-tree``, so git never searches for one.
+    The path is matched literally and without regard to case: on a
+    case-insensitive volume a repository that tracks ``Config.yaml`` is opened
+    as ``config.yaml``, and over-matching errs towards "tracked".
+
+    Only exit status 1 together with git's "did not match" message for this
+    very pathspec means False. Everything else counts as tracked: git is not
+    installed, the ``.git`` entry cannot be read as a repository, the call
+    times out. What cannot be checked is not trusted.
     """
     import subprocess
 
+    pathspec = f":(icase,literal){relative}"
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTING_ENV}
-    env["LC_ALL"] = "C"  # the stderr match below needs untranslated messages
+    env["LC_ALL"] = "C"  # the stderr match below needs the untranslated message
     try:
         result = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [
@@ -1090,26 +1096,24 @@ def _tracked_in_work_tree(root: Path, relative: str) -> bool:
                 "ls-files",
                 "--error-unmatch",
                 "--",
-                f":(icase,literal){relative}",
+                pathspec,
             ],
             cwd=root,
             env=env,
+            # Bytes: git echoes the pathspec back as it is, and a name that is
+            # not valid text must not turn into a decode error here.
             capture_output=True,
-            text=True,
-            # Git echoes the pathspec back as raw bytes; a name that is not
-            # valid text must not turn into a decode error here.
-            errors="surrogateescape",
             timeout=5,
             check=False,
         )
-    except FileNotFoundError:
-        return False
     except (OSError, subprocess.SubprocessError, ValueError):
         return True
-    if result.returncode == 0:
-        return True
-    stderr = result.stderr.lower()
-    return not (result.returncode == 1 or "not a git repository" in stderr)
+    # Exit status 1 alone is not enough: a stand-in for a missing git (the
+    # macOS developer-tools stub, a wrapper script) can exit 1 as well. Nor
+    # are the words alone: a directory name can hold them, and a wrapper can
+    # print its arguments.
+    no_match = b"error: pathspec '" + os.fsencode(pathspec) + b"' did not match any file"
+    return not (result.returncode == 1 and no_match in result.stderr)
 
 
 def _tracked_by_git(path: Path) -> bool:
@@ -1129,19 +1133,39 @@ def _tracked_by_git(path: Path) -> bool:
     )
 
 
+def _links_followed(path: Path) -> Iterator[Path]:
+    """Each symbolic link followed when *path* is opened, where it really is.
+
+    The topmost link is taken first, so nothing above it is a link and its
+    parent is a real directory. The path then continues at the link's target,
+    which may hold links of its own.
+    """
+    for _ in range(40):  # as many links as the kernel follows in one lookup
+        link = next(
+            (p for p in reversed((path, *path.parents)) if p.is_symlink()), None
+        )
+        if link is None:
+            return
+        yield link
+        target = os.path.normpath(link.parent / os.readlink(link))
+        path = Path(target) / path.relative_to(link)
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+
+
 def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     """True when the project config is content of a git repository."""
     literal = Path(os.path.abspath(Path(path).expanduser()))
-    # A tracked link is repository content wherever it points. Checking the
-    # literal path first keeps a checkout from borrowing the grants in another
-    # workspace's config by committing a link into the operator's home state:
-    # the file itself as a link, or the state directory or any other
-    # directory on the way to it.
-    if literal != resolved and any(
-        link.is_symlink() and _tracked_by_git(link)
-        for link in (literal, *literal.parents)
-    ):
-        return True
+    # A tracked link is repository content wherever it points. Checking every
+    # link followed on the way to the file keeps a checkout from borrowing the
+    # grants in another workspace's config by committing a link into the
+    # operator's home state: the file itself as a link, or the state directory
+    # or any other directory on the way to it, also when the checkout is
+    # reached through a link of the operator's.
+    try:
+        if any(_tracked_by_git(link) for link in _links_followed(literal)):
+            return True
+    except OSError:
+        return True  # links that cannot be followed: not trusted
     home_state = (_home_dir() / ".anvil").resolve()
     if resolved.is_relative_to(home_state):
         return False  # home workspace: the operator's own file, never a checkout
@@ -1213,7 +1237,8 @@ def repository_controlled_keys_hint(config: Config | None) -> str:
     if not names:
         return ""
     return (
-        f"\n\nNote: this project's config.yaml is tracked by git, so its {names} "
+        f"\n\nNote: this project's config.yaml is tracked by git, or git could "
+        f"not say whether it is, so its {names} "
         "setting(s) were ignored — a repository must not be able to authorize API "
         "use, pick the endpoint, or name the credential variable on your behalf. "
         f"Set them in {global_config_path()} (or CUSTOM_LLM_BASE_URL / "
