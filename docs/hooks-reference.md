@@ -80,10 +80,12 @@ Each default manifest command receives the Claude Code/Codex hook payload as
 JSON on stdin. The dispatcher parses it and calls `anvil hook ...`, which
 resolves project state from the payload's `cwd` — the HOME workspace by default,
 or the in-repo layout when `ANVIL_STATE_LAYOUT=local` is set. A payload `cwd`
-(Claude Code always sends one) takes precedence over `ANVIL_ROOT`, and every
-dispatcher except `detect-state` first requires `<cwd>/.anvil`,
-`<cwd>/bin/.anvil`, or `~/.anvil/workspaces` to exist, so state that lives only
-under `ANVIL_ROOT` is not seen. The hooks do not assume an in-repo `./.anvil`.
+(Claude Code always sends one) takes precedence over `ANVIL_ROOT`; when the
+payload has no `cwd`, every dispatcher (`detect-state`, `check-claim`,
+`record-file-change`, `capture-evidence`, and `heartbeat`) falls back to
+`ANVIL_ROOT` and then the current working directory, using the same state-root
+resolution and home-workspace mapping. The hooks do not assume an in-repo
+`./.anvil`.
 
 ---
 
