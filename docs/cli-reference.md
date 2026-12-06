@@ -2485,8 +2485,12 @@ for schemas, privacy, provenance, and explicit enable/disable workflows.
   commits that both changed it, are still listed. The surface list is
   fixed, not configurable. Like the conflict list, it never changes the exit code.
   A configured `worktree_setup` (see [`anvil claim`](#claim)) is applied to
-  the throwaway worktree before the checks; a failed setup step skips the
-  checks and exits 1, and the record is reported as `worktree_setup`.
+  the throwaway worktree before the checks; in a repository initialized with
+  `git init --separate-git-dir`, running `anvil merge-check --run-checks` inside
+  a claim worktree reads `worktree_setup` `copy` and `link` sources from that
+  claim worktree (and symlinks resolving outside that source root are skipped).
+  A failed setup step skips the checks and exits 1, and the record is reported
+  as `worktree_setup`.
   Interrupting that setup (Ctrl-C or `SIGTERM`) counts as a failed step: the
   throwaway worktree is removed and the exit code is 1. When `config.yaml`
   does not load, no setup is applied.
