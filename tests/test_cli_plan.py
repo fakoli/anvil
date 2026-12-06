@@ -924,17 +924,21 @@ class TestBatchDepsValidation:
         assert "ANVIL_PRD" in result.output
 
     def test_batch_deps_no_edges_errors(self, tmp_path: Path) -> None:
-        """`deps` with neither --add nor --remove is a usage error."""
+        """`deps` with neither --add nor --remove exits 2 in human and JSON modes."""
         _seed_dep_tasks(tmp_path, [("T001", [])])
+        human = _invoke_cmd(tmp_path, ["deps"])
+        assert human.exit_code == 2
         result = _invoke_cmd(tmp_path, ["deps", "--json"])
-        assert result.exit_code != 0
+        assert result.exit_code == 2
         assert json.loads(result.output)["error"]["code"] == "bad_request"
 
     def test_batch_deps_malformed_spec_errors(self, tmp_path: Path) -> None:
-        """A spec missing the SOURCE:TARGET separator is rejected."""
+        """A spec missing the SOURCE:TARGET separator exits 2 in human and JSON modes."""
         _seed_dep_tasks(tmp_path, [("T001", []), ("T002", [])])
+        human = _invoke_cmd(tmp_path, ["deps", "--add", "T002T001"])
+        assert human.exit_code == 2
         result = _invoke_cmd(tmp_path, ["deps", "--add", "T002T001", "--json"])
-        assert result.exit_code != 0
+        assert result.exit_code == 2
         assert json.loads(result.output)["error"]["code"] == "bad_request"
 
     def test_batch_deps_arrow_separator_accepted(self, tmp_path: Path) -> None:
@@ -997,7 +1001,7 @@ class TestBatchDepsValidation:
 
         result = _invoke_cmd(tmp_path, args)
 
-        assert result.exit_code == (1 if json_output else 2)
+        assert result.exit_code == 2
         assert events_path.read_bytes() == events_before
         assert _deps_of(tmp_path, "T001") == []
         assert _deps_of(tmp_path, "T002") == []
@@ -1058,7 +1062,7 @@ class TestBatchDepsValidation:
 
         result = _invoke_cmd(tmp_path, args)
 
-        assert result.exit_code == (1 if json_output else 2)
+        assert result.exit_code == 2
         assert events_path.read_bytes() == events_before
         for task_id in ("T001", "T002", "T003"):
             assert _deps_of(tmp_path, task_id) == []
@@ -1129,7 +1133,7 @@ class TestBatchDepsValidation:
 
         result = _invoke_cmd(tmp_path, args)
 
-        assert result.exit_code == (1 if json_output else human_exit)
+        assert result.exit_code == human_exit
         assert marker not in result.output
         assert len(result.output.encode("utf-8")) <= 4096
         assert events_path.read_bytes() == events_before
@@ -1174,7 +1178,7 @@ class TestBatchDepsValidation:
 
         result = _invoke_cmd(tmp_path, args)
 
-        assert result.exit_code == 1
+        assert result.exit_code == 2
         assert json.loads(result.output) == {
             "ok": False,
             "command": "deps",

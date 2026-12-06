@@ -763,7 +763,10 @@ def test_timing_workload_is_only_the_git_fixture_contract() -> None:
 
 
 def test_timing_collection_contract_rejects_count_source_or_identity_drift() -> None:
-    nodes = [f"tests/test_git_ops.py::test_{number}" for number in range(167)]
+    nodes = [
+        f"tests/test_git_ops.py::test_{number}"
+        for number in range(timing.TIMING_EXPECTED_NODE_COUNT)
+    ]
     sources = sorted(timing.TIMING_TEST_TARGETS)
 
     with pytest.raises(RuntimeError, match="timing_collection_contract_mismatch"):
@@ -791,3 +794,32 @@ def test_windows_ci_runs_timing_harness_mechanics_separately() -> None:
     partitions = (ROOT / ".github/workflows/python-tests.yml").read_text(encoding="utf-8")
     assert "--anvil-test-shard ${{ matrix.shard }}/4" in partitions
     assert "-n 4 --dist worksteal" in partitions
+
+
+def test_timing_collection_constants_match_live_collection(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    completed = subprocess.run(
+        (
+            sys.executable,
+            "-m",
+            "pytest",
+            *timing.TIMING_TEST_TARGETS,
+            "--collect-only",
+            "-q",
+            "-n",
+            "0",
+        ),
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+        env=env,
+    )
+    nodes = [
+        line.strip().replace("\\", "/")
+        for line in completed.stdout.splitlines()
+        if "::" in line and not line.startswith(("=", " "))
+    ]
+    sources = sorted({node.split("::", 1)[0] for node in nodes})
+    timing._validate_timing_collection(nodes, sources)

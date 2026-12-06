@@ -1458,7 +1458,7 @@ def next(  # noqa: A001
             "and cannot be combined with --bundle."
         )
         if json_output:
-            fail("next", message, code="invalid_bundle_filter")
+            fail("next", message, code="invalid_bundle_filter", exit_code=2)
         typer.echo(f"Error: {message}", err=True)
         raise typer.Exit(code=2)
 

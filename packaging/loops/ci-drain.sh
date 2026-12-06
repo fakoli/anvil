@@ -4,10 +4,12 @@
 # Documented skeleton. The loop CONDITION is the seam; the loop BODY is the
 # governed per-task flow. Adapt the body to your harness, keep the condition.
 #
-# THE SEAM — `anvil next -q`:
-#   exit 0  a task is ready (the loop runs the body)
-#   exit 3  the queue is empty (the loop stops cleanly; this is success)
-#   exit !0 (other) a real error (state dir missing, backend broken) — PROPAGATED
+# THE SEAM — `anvil next --json`:
+#   exit 0 with data.task     a task is ready (the loop runs the body)
+#   exit 0 with task: null    queue empty unless governor.offer_throttled /
+#                             withheld_reason is set (exits 4 on withhold)
+#   exit 3                    empty/idle seam (only honored when not throttled)
+#   exit !0 (other)           a real error (state dir missing, backend broken) — PROPAGATED
 #
 # Anvil's durable, leased state makes this safe to run as cron/CI and safe to
 # run CONCURRENTLY: single-winner leases mean two drainers never claim the same
@@ -40,9 +42,9 @@ else
 fi
 
 # Read the recommended task id from `anvil next --json`. Prints nothing and
-# exits 0 ONLY for a valid empty-queue envelope (`ok: true`, `data.task: null`).
-# Fails closed on corrupt JSON or unexpected envelopes instead of masking them
-# as a clean drain.
+# exits 0 ONLY for a genuine empty-queue envelope (`ok: true`, `data.task: null`,
+# not throttled by the accept-rate governor). Fails closed on corrupt JSON,
+# unexpected envelopes, or governor withholding instead of reporting drained.
 next_task_id() {
 	json_python -c '
 import json, sys
@@ -60,6 +62,16 @@ if not isinstance(data, dict) or "task" not in data:
     sys.exit(1)
 task = data["task"]
 if task is None:
+    governor = data.get("governor")
+    throttled = isinstance(governor, dict) and governor.get("offer_throttled") is True
+    withheld = data.get("withheld_reason")
+    if throttled or (isinstance(withheld, str) and withheld.strip()):
+        reason = withheld if isinstance(withheld, str) and withheld.strip() else "offer_throttled"
+        print(
+            f"ci-drain.sh: work withheld by governor ({reason}); ready work remains",
+            file=sys.stderr,
+        )
+        sys.exit(4)
     sys.exit(0)
 if not isinstance(task, dict):
     print("ci-drain.sh: invalid data.task in anvil next --json output", file=sys.stderr)
@@ -121,29 +133,19 @@ require_proofs() {
 	fi
 }
 
-# Drain until the queue is empty (exit 3), but PROPAGATE any real error instead
-# of masking it as a clean drain. Using `if` (not a bare `while cmd`) is what
-# lets us tell exit 3 apart from exit 1/2: a bare `while` would stop on BOTH and
-# then report success. The `if` condition also keeps `set -e` from tripping.
+# Drain until the queue is empty (`task: null` with no governor withhold, or
+# exit 3), and PROPAGATE any real error or governor withhold instead of masking
+# it as a clean drain. `anvil next -q` returns exit 3 for both empty queues and
+# governor withholding, so probing `--json` directly distinguishes the two.
 refused=""   # the task whose claim was refused on the previous pass, if any
 while true; do
-	if anvil next -q; then
-		:                          # a task is ready -> run the body below
-	else
-		rc=$?
-		[ "$rc" -eq 3 ] && break   # empty queue -> clean stop (success)
-		exit "$rc"                 # real error -> propagate, do NOT mask as drained
-	fi
-
-	# --- per-task body: claim -> packet -> work -> capture proof -> submit -> apply ---
-
-	# 1. Claim the recommended task (single-winner lease + file-conflict check).
+	# 1. Inspect and claim the recommended task (single-winner lease + file-conflict check).
 	if next_out="$(anvil next --json)"; then
 		:
 	else
 		rc=$?
-		[ "$rc" -eq 3 ] && break
-		exit "$rc"
+		[ "$rc" -eq 3 ] && break   # empty queue -> clean stop (success)
+		exit "$rc"                 # real error -> propagate, do NOT mask as drained
 	fi
 	task="$(printf '%s' "$next_out" | next_task_id)"
 	[ -n "$task" ] || break
@@ -204,6 +206,6 @@ while true; do
 	anvil apply "$task" --approve --strict
 done
 
-# `anvil next -q` exited 3: the queue is drained. (A real error would have
-# exited above with its own non-zero code.)
+# Queue drained cleanly (`anvil next --json` returned an unthrottled null task,
+# or exited 3). (Real errors and governor withholding exited above.)
 echo "queue drained"

@@ -602,6 +602,49 @@ def test_bundle_create_errors_match_stable_json_code(tmp_path) -> None:
     assert "member tasks not found" in error["message"]
 
 
+def test_bundle_create_qualifies_bare_member_ids_for_named_prd(tmp_path) -> None:
+    _seed_cli_project(tmp_path)
+
+    created = _invoke(
+        tmp_path,
+        [
+            "bundle",
+            "create",
+            "B002",
+            "T001",
+            "T002",
+            "--prd",
+            "release",
+            "--coordinator",
+            "coordinator",
+            "--actor",
+            "planner",
+            "--json",
+        ],
+    )
+    assert created.exit_code == 0, created.output
+    created_data = json.loads(created.output)["data"]["bundle"]
+    assert created_data["prd_id"] == "release"
+    assert created_data["task_ids"] == ["release:T001", "release:T002"]
+
+    cross = _invoke(
+        tmp_path,
+        [
+            "bundle",
+            "create",
+            "B003",
+            "other:T001",
+            "--prd",
+            "release",
+            "--coordinator",
+            "coordinator",
+            "--json",
+        ],
+    )
+    assert cross.exit_code != 0
+    assert json.loads(cross.output)["error"]["code"] == "bundle_error"
+
+
 def test_bundle_delivery_errors_match_stable_json_code(tmp_path) -> None:
     _seed_cli_project(tmp_path)
     result = _invoke(

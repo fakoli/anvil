@@ -104,8 +104,8 @@
   `--actor` > `ANVIL_ACTOR` > legacy `ANVIL_GATE_ACTOR` > a derived local
   identity: `$USER`, else the runner's signing-key fingerprint, else `agent`,
   with a session suffix appended when `ANVIL_SESSION_ID` or
-  `CLAUDE_CODE_SESSION_ID` is set. `apply --reviewer` defaults to `$USER`, then
-  `human`.
+  `CLAUDE_CODE_SESSION_ID` is set. `apply --reviewer` defaults to
+  `$ANVIL_ACTOR`, `$USER`, then `human`.
 - **`--json`** is near-universal: almost every command accepts it and, when
   passed, emits exactly one line of JSON to stdout —
   `{"ok": true, "command": "<name>", "data": {...}}` on success or
@@ -1810,8 +1810,8 @@ engine-derived rejection provenance.
 - `--quality-finding CODE` *(repeatable; `--reject` only)* — typed quality
   finding such as `correctness`, `security`, or `tests`. Any typed quality
   finding forces the rejection to count as quality.
-- `--reviewer TEXT` *(optional)* — reviewer identity; defaults to `$USER`
-  or `human`.
+- `--reviewer TEXT` *(optional)* — reviewer identity; defaults to `$ANVIL_ACTOR`,
+  `$USER`, or `human`.
 - `--strict` / `--no-strict` *(optional)* — enforce or waive the
   completion-evidence gate for this invocation. Precedence: this flag >
   `$ANVIL_STRICT_EVIDENCE` > `strict_evidence` in config > advisory. When
