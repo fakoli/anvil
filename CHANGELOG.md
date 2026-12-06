@@ -47,8 +47,9 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   with `migration_failed`, the dry run included; before, it was copied like
   any other file. That is one larger than 131072 characters, one nested
   deeper than 32 levels, one that uses a YAML alias (`*name`), one that
-  cannot be loaded as a YAML mapping, and one whose other settings cannot be
-  written back as they were read once the three are taken out. A workspace
+  cannot be loaded as a YAML mapping, and, when the three have to be taken
+  out, one that holds an `!!omap`, `!!pairs` or `!!set` value (the rest
+  would not read back as it was) or cannot be written back at all. A workspace
   that an earlier version migrated keeps what was copied then: if the legacy
   config was tracked, look for the three settings in the workspace's
   `config.yaml` (`anvil status` prints the state directory). In the tracked

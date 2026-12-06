@@ -119,6 +119,30 @@ def test_rule_does_not_write_the_value_out_as_text() -> None:
     assert _grants_operator_only_key(data, "custom_base_url") is True
 
 
+def test_loader_takes_out_what_the_rule_takes_out_and_asks_git_only_then(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``anvil migrate-workspace`` calls the rule itself: a setting the loader
+    took out by other means would not be held back there."""
+    import anvil.config as config_module
+
+    asked: list[Path] = []
+    monkeypatch.setattr(
+        config_module, "_is_repository_controlled", lambda path, _: asked.append(path) or True
+    )
+    path = tmp_path / "config.yaml"
+    granting = {"project_name": "demo", "llm_allow_api": True, "custom_base_url": "u"}
+
+    dropped = config_module._drop_repository_controlled_keys(granting, path, path)
+    assert dropped == config_module._without_operator_only_keys(granting)
+    assert dropped == ({"project_name": "demo"}, ("llm_allow_api", "custom_base_url"))
+    assert asked == [path]
+
+    plain = {"project_name": "demo", "llm_allow_api": False}
+    assert config_module._drop_repository_controlled_keys(plain, path, path) == (plain, ())
+    assert asked == [path]  # nothing set: git is not asked
+
+
 def test_tracked_config_does_not_build_an_api_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

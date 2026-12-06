@@ -401,10 +401,11 @@ Behaviour:
   or cannot be loaded as a YAML mapping, the command fails with
   `migration_failed`, the dry run included, and copies nothing. The same
   happens when settings have to be taken out and the rest cannot be written
-  back as it was read: it holds an `!!omap` or `!!pairs` value, or takes
-  more than 1048576 characters. Change the file, or move it aside and
-  migrate without it. A config git does not track is not read at all: it is
-  copied as it is, whatever it holds.
+  back: it holds an `!!omap`, `!!pairs` or `!!set` value, which would not
+  read back as it was, it takes more than 1048576 characters, or the write
+  fails for another reason (an integer too long to print, for one). Change
+  the file, or move it aside and migrate without it. A config git does not
+  track is not read at all: it is copied as it is, whatever it holds.
 
 ```bash
 # Inspect what would happen (dry run — mutates nothing):
