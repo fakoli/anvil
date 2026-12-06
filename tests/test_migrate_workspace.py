@@ -817,6 +817,7 @@ def test_tracked_config_is_read_only_up_to_the_limit(
     real_open = Path.open
 
     def recording_open(self: Path, *args: object, **kwargs: object):  # noqa: ANN202
+        assert kwargs == {"encoding": "utf-8"}  # not the locale's encoding
         handle = real_open(self, *args, **kwargs)
         real_read = handle.read
 
@@ -834,16 +835,25 @@ def test_tracked_config_is_read_only_up_to_the_limit(
     assert asked == [_MIGRATED_CONFIG_READ_LIMIT + 1]
 
 
-@pytest.mark.parametrize("tag", ["!!omap", "!!pairs"])
+# Values the plain dumper writes so that another setting would arrive changed:
+# tuples become lists, a set is written in an order that reads back as another
+# one, and an integer too long to print is not written at all.
+_NOT_WRITTEN_BACK_AS_READ = {
+    "omap": ("!!omap [{a: 1}, {b: 2}]", "!!omap, !!pairs or !!set"),
+    "pairs": ("!!pairs [{a: 1}, {b: 2}]", "!!omap, !!pairs or !!set"),
+    "set": ("!!set {7, 15}", "!!omap, !!pairs or !!set"),
+    "long_integer": ("0x" + "f" * 5000, "ValueError"),
+}
+
+
+@pytest.mark.parametrize("shape", list(_NOT_WRITTEN_BACK_AS_READ))
 def test_tracked_config_is_written_back_as_it_was_read_or_not_at_all(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    """These tags load as lists of tuples, which the plain dumper writes as
-    lists of lists: another setting would arrive changed."""
     monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
     repo = tmp_path / "proj"
-    body = _GRANTING_CONFIG + f"llm_model: {tag} [{{a: 1}}, {{b: 2}}]\n"
-    _legacy_with_config(repo, body, how="tracked")
+    value, why = _NOT_WRITTEN_BACK_AS_READ[shape]
+    _legacy_with_config(repo, _GRANTING_CONFIG + f"llm_model: {value}\n", how="tracked")
 
     for arguments in ((), ("--yes",)):
         result = _run(repo, *arguments)
@@ -851,16 +861,17 @@ def test_tracked_config_is_written_back_as_it_was_read_or_not_at_all(
         error = json.loads(result.stdout)["error"]
         assert error["code"] == "migration_failed"
         assert "could not be written back" in error["message"]
-        assert "!!omap or !!pairs" in error["message"]
+        assert why in error["message"]
         assert _nothing_published(home)
 
 
+@pytest.mark.parametrize("shape", list(_NOT_WRITTEN_BACK_AS_READ))
 def test_tracked_config_with_such_a_value_and_nothing_to_hold_back_is_copied(
-    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
     monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
     repo = tmp_path / "proj"
-    body = _PLAIN_CONFIG + "llm_model: !!omap [{a: 1}, {b: 2}]\n"
+    body = _PLAIN_CONFIG + f"llm_model: {_NOT_WRITTEN_BACK_AS_READ[shape][0]}\n"
     _legacy_with_config(repo, body, how="tracked")
 
     data = json.loads(_run(repo, "--yes").stdout)["data"]
@@ -950,6 +961,12 @@ def test_the_limits_are_the_documented_ones_and_exact(
     assert list(check(_GRANTING_CONFIG + "x: " + "[" * 31 + "]" * 31 + "\n")) == _OPERATOR_ONLY
     with pytest.raises(ValueError, match="nested deeper than 32 levels"):
         check(_GRANTING_CONFIG + "x: " + "[" * 32 + "]" * 32 + "\n")
+    # A value that is not a collection is a level too, and so is what a key holds.
+    assert list(check(_GRANTING_CONFIG + "x: " + "[" * 30 + "a" + "]" * 30 + "\n")) == _OPERATOR_ONLY
+    with pytest.raises(ValueError, match="nested deeper than 32 levels"):
+        check(_GRANTING_CONFIG + "x: " + "[" * 31 + "a" + "]" * 31 + "\n")
+    with pytest.raises(ValueError, match="nested deeper than 32 levels"):
+        check(_GRANTING_CONFIG + "? " + "[" * 32 + "]" * 32 + "\n: x\n")
     # Writing back: the buffer takes the limit and not one character more.
     written = config_module._BoundedText()
     written.write("x" * 1048576)

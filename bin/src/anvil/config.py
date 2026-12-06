@@ -1276,18 +1276,22 @@ class _BoundedLoader(yaml.SafeLoader):
 
 
 class _ExactDumper(yaml.SafeDumper):
-    """``SafeDumper`` that refuses a value it would not write back as it was read."""
+    """``SafeDumper`` that refuses the value types known to read back changed."""
 
 
-def _refuse_pairs(dumper: yaml.SafeDumper, data: tuple[object, ...]) -> yaml.Node:
-    # ``!!omap`` and ``!!pairs`` load as lists of tuples; the plain dumper
-    # writes a tuple as a list, which the loader then reads as another value.
+def _refuse_inexact(dumper: yaml.SafeDumper, data: object) -> yaml.Node:
+    # ``!!omap`` and ``!!pairs`` load as lists of tuples, and the plain dumper
+    # writes a tuple as a list. A ``!!set`` is written in the order it happens
+    # to iterate in, and read back it can iterate in another. Either way the
+    # text the loader makes of such a value changes.
     raise _CannotCheck(
-        "it holds an !!omap or !!pairs value, which is not written back as it was read"
+        "it holds an !!omap, !!pairs or !!set value, which is not written back "
+        "as it was read"
     )
 
 
-_ExactDumper.add_representer(tuple, _refuse_pairs)
+_ExactDumper.add_representer(tuple, _refuse_inexact)
+_ExactDumper.add_representer(set, _refuse_inexact)
 
 
 class _BoundedText(io.StringIO):
