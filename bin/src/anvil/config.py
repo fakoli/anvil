@@ -11,9 +11,11 @@ breaking existing callers (add keyword-only args with defaults only).
 from __future__ import annotations
 
 import dataclasses
+import errno
 import logging
 import os
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal, overload
@@ -1047,12 +1049,14 @@ def _tracked_in_work_tree(root: Path, relative: str) -> bool:
     case-insensitive volume a repository that tracks ``Config.yaml`` is opened
     as ``config.yaml``, and over-matching errs towards "tracked".
 
-    Only git's own "no file matches" means False. Everything else counts as
-    tracked: git is not installed, the ``.git`` entry cannot be read as a
-    repository, the call times out. What cannot be checked is not trusted.
+    Only exit status 1 together with git's "did not match" message for this
+    very pathspec means False. Everything else counts as tracked: git is not
+    installed, the ``.git`` entry cannot be read as a repository, the call
+    times out. What cannot be checked is not trusted.
     """
     import subprocess
 
+    pathspec = f":(icase,literal){relative}"
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTING_ENV}
     env["LC_ALL"] = "C"  # the stderr match below needs the untranslated message
     try:
@@ -1066,7 +1070,7 @@ def _tracked_in_work_tree(root: Path, relative: str) -> bool:
                 "ls-files",
                 "--error-unmatch",
                 "--",
-                f":(icase,literal){relative}",
+                pathspec,
             ],
             cwd=root,
             env=env,
@@ -1079,11 +1083,11 @@ def _tracked_in_work_tree(root: Path, relative: str) -> bool:
     except (OSError, subprocess.SubprocessError, ValueError):
         return True
     # Exit status 1 alone is not enough: a stand-in for a missing git (the
-    # macOS developer-tools stub, a wrapper script) can exit 1 as well.
-    untracked = (
-        result.returncode == 1 and b"did not match any file" in result.stderr
-    )
-    return not untracked
+    # macOS developer-tools stub, a wrapper script) can exit 1 as well. Nor
+    # are the words alone: a directory name can hold them, and a wrapper can
+    # print its arguments.
+    no_match = b"error: pathspec '" + os.fsencode(pathspec) + b"' did not match any file"
+    return not (result.returncode == 1 and no_match in result.stderr)
 
 
 def _tracked_by_git(path: Path) -> bool:
@@ -1103,22 +1107,39 @@ def _tracked_by_git(path: Path) -> bool:
     )
 
 
+def _links_followed(path: Path) -> Iterator[Path]:
+    """Each symbolic link followed when *path* is opened, where it really is.
+
+    The topmost link is taken first, so nothing above it is a link and its
+    parent is a real directory. The path then continues at the link's target,
+    which may hold links of its own.
+    """
+    for _ in range(40):  # as many links as the kernel follows in one lookup
+        link = next(
+            (p for p in reversed((path, *path.parents)) if p.is_symlink()), None
+        )
+        if link is None:
+            return
+        yield link
+        target = os.path.normpath(link.parent / os.readlink(link))
+        path = Path(target) / path.relative_to(link)
+    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+
+
 def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     """True when the project config is content of a git repository."""
     literal = Path(os.path.abspath(Path(path).expanduser()))
-    # A tracked link is repository content wherever it points. Checking the
-    # literal path first keeps a checkout from borrowing the grants in another
-    # workspace's config by committing a link into the operator's home state:
-    # the file itself as a link, or the state directory or any other
-    # directory on the way to it.
-    # Each link is looked up where it really is (its parent resolved), so a
-    # tracked link is still found when the checkout is reached through a link
-    # of the operator's.
-    if literal != resolved and any(
-        link.is_symlink() and _tracked_by_git(link.parent.resolve() / link.name)
-        for link in (literal, *literal.parents)
-    ):
-        return True
+    # A tracked link is repository content wherever it points. Checking every
+    # link followed on the way to the file keeps a checkout from borrowing the
+    # grants in another workspace's config by committing a link into the
+    # operator's home state: the file itself as a link, or the state directory
+    # or any other directory on the way to it, also when the checkout is
+    # reached through a link of the operator's.
+    try:
+        if any(_tracked_by_git(link) for link in _links_followed(literal)):
+            return True
+    except OSError:
+        return True  # links that cannot be followed: not trusted
     home_state = (_home_dir() / ".anvil").resolve()
     if resolved.is_relative_to(home_state):
         return False  # home workspace: the operator's own file, never a checkout

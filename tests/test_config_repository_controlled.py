@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from anvil.config import (
+    _is_repository_controlled,
     load_config,
     load_merged_config,
     repository_controlled_keys_hint,
@@ -523,12 +524,89 @@ def test_tracked_link_is_found_through_a_link_of_the_operator(
     )
 
 
-def test_git_is_asked_in_the_c_locale(
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a shell script on PATH")
+@pytest.mark.parametrize(
+    "script",
+    [
+        # The words of git's message can be a directory name in the checkout,
+        # and a wrapper that fails can print the arguments it was given.
+        'echo "wrapper: cannot run git $*" >&2\nexit 1\n',
+        # Git's whole message, but not with the exit status git gives it.
+        'for last; do :; done\n'
+        'echo "error: pathspec \'$last\' did not match any file(s) known to git" >&2\n'
+        "exit 2\n",
+    ],
+    ids=["prints_its_arguments", "gits_message_with_another_status"],
+)
+def test_stand_in_for_git_is_not_an_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str
+) -> None:
+    """Only exit status 1 together with git's message for this very path
+    counts as "not tracked"."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "repo"
+    state = repo / "did not match any file" / ".anvil"
+    state.mkdir(parents=True)
+    config_path = state / "config.yaml"
+    config_path.write_text(_BASE + _GRANTS, encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".")
+    _git(repo, "commit", "-q", "-m", "state")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "git"
+    stub.write_text("#!/bin/sh\n" + script)
+    stub.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    _assert_grants_dropped(load_merged_config(config_path))
+
+
+def test_links_that_cannot_be_followed_are_not_trusted(tmp_path: Path) -> None:
+    """A config behind such links cannot be read at all; the check itself
+    must still not answer "the operator's own"."""
+    try:
+        (tmp_path / "a").symlink_to(tmp_path / "b", target_is_directory=True)
+        (tmp_path / "b").symlink_to(tmp_path / "a", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    path = tmp_path / "a" / "config.yaml"
+
+    assert _is_repository_controlled(path, path) is True
+
+
+def test_tracked_link_is_found_behind_a_link_of_the_operator(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The "no file matches" answer is read from git's message, and git
-    translates its messages. An untracked config must stay honoured under any
-    locale of the operator's."""
+    """The operator's own state link points at the checkout's ``.anvil``,
+    which the checkout commits as a link to somewhere else: the second link is
+    followed too, and it is repository content."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    try:
+        (repo / ".anvil").symlink_to(elsewhere, target_is_directory=True)
+        (proj / ".anvil").symlink_to(repo / ".anvil", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".anvil")
+    _git(repo, "commit", "-q", "-m", "state")
+
+    _assert_grants_dropped(load_merged_config(proj / ".anvil" / "config.yaml"))
+
+
+def test_git_is_named_its_repository_and_asked_in_the_c_locale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git is told which repository to answer for and never searches for one.
+    Its "did not match" answer is read from a message it would otherwise
+    translate: an untracked config must stay honoured under any locale."""
     monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
     config_path = _project(tmp_path, _GRANTS, tracked=False)
@@ -536,10 +614,11 @@ def test_git_is_asked_in_the_c_locale(
     real_run = subprocess.run
 
     def _spy(argv, **kwargs):  # type: ignore[no-untyped-def]
-        seen.append(kwargs["env"].get("LC_ALL"))
+        seen.append((kwargs["env"].get("LC_ALL"), *argv[3:5]))
         return real_run(argv, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", _spy)
 
     assert load_merged_config(config_path).llm_allow_api is True
-    assert seen == ["C"]
+    repo = config_path.parent.parent
+    assert seen == [("C", f"--git-dir={repo / '.git'}", f"--work-tree={repo}")]

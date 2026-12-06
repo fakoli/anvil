@@ -18,14 +18,17 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   git itself sets them inside its hooks), or when git was not installed or
   could not read the checkout's `.git` entry. The check now names each
   enclosing checkout explicitly instead of letting git search for one, matches
-  the path literally and without regard to case, ignores those variables, and
-  takes only git's own "no file matches" as "not tracked". A config kept in
-  the home workspace is unaffected. For an untracked project config three
-  things change. It counts as tracked when git gives no answer for a
+  the path literally and without regard to case, ignores those variables,
+  asks about every link followed on the way to the file, and takes only exit
+  status 1 together with git's "did not match" message for that path as "not
+  tracked". For a project config that git does not track, the answer changes
+  in four cases. It counts as tracked when git gives no such answer for a
   directory above it that holds a `.git` entry (git is not installed, or the
   entry cannot be read as a repository); the note printed with a refused API
   call says so. It counts as tracked when the checkout tracks a file whose
-  path differs from its own only in case, on any volume. And in a
+  path differs from its own only in case, on any volume. It counts as tracked
+  when it is reached through a link that stands where a checkout tracks
+  files, that is, when files below the link's own path are tracked. And in a
   checkout owned by another user it is now honoured, where git's ownership
   refusal used to make it count as tracked.
 
