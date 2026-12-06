@@ -117,6 +117,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   git-ignored in the worktree and resolve inside the main checkout. Setup is
   applied only to a worktree the claim itself creates: a reused worktree and
   one created by `anvil run` get a record that says setup was skipped.
+  `anvil migrate-workspace` leaves the `commands` of a tracked config behind
+  and reports `worktree_setup.commands` among the settings it did not copy.
+  A workspace that an earlier version migrated keeps the config that was
+  copied then, and a `worktree_setup` block in it counts as your own: if the
+  legacy config was tracked, look at the workspace's `config.yaml` before
+  claiming with a worktree (`anvil status` prints the state directory).
 
 ### Changed
 

@@ -1114,7 +1114,9 @@ Trust rules:
   `config.yaml` tracked by git it is ignored, with a note saying so: a
   repository must not be able to run commands on your machine when you claim
   a task. A tracked config can neither replace nor add to the commands in
-  your global config. A project config reached through a symbolic link that
+  your global config, and [`anvil migrate-workspace`](migrations.md) does not
+  carry them from a tracked config into the home workspace. A project config
+  reached through a symbolic link that
   is itself tracked by git counts as tracked, and so does one for which git
   gives no answer (git is not installed, or a `.git` entry above the file
   cannot be read as a repository). `copy` and `link` may come
