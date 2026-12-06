@@ -84,9 +84,6 @@ project_id: '...'
 # Informational only: sets the `Sync:` line in `anvil status` to `github`.
 # `anvil sync github` runs whether or not this is set.
 sync_github_enabled: true
-# Parsed and validated, but the sync engine does not read it today
-# (see "Conflict resolution" below).
-sync_github_conflict_strategy: prompt   # local_wins | remote_wins | prompt | manual_merge
 
 # Optional: pin the providers the reconciliation engine scans.
 # Absent  → falls back to every registered provider (default).
@@ -206,25 +203,25 @@ and the next poll continues.
 When a task changes both locally AND remotely between syncs, the mapping's
 strategy decides what happens. The strategy lives on each `SyncMapping`
 row (`conflict_resolution_strategy` enum) and is set to `prompt` on
-first push. No CLI flag, config key, or MCP tool changes it afterwards
-(the `sync_github_conflict_strategy` config key is not read by the sync
-engine), so today every mapping resolves through `prompt`, and `--fix`
-is the only way to force `remote_wins` for a run.
+first push. No CLI flag, config key, or MCP tool changes it afterwards, so
+today every mapping resolves through `prompt`, and `--fix` is the only
+way to force `remote_wins` for a run.
 
 | Strategy        | Behaviour                                                                          |
 |-----------------|------------------------------------------------------------------------------------|
 | `local_wins`    | Mapping flips to `local_ahead`; the next push pass sends the local task to the remote. Reachable only as the `prompt` fallback or by answering `local`. |
-| `remote_wins`   | Mapping flips to `remote_ahead` and the decision is recorded. The remote content is **not** applied to the local task (see below). Reachable via `--fix` or by answering `remote`. |
-| `prompt`        | Interactive `[local/remote/skip]`. Defaults to `local_wins` on `--yes` or non-tty. |
+| `remote_wins`   | Mapping flips to `remote_ahead`, stays pending across subsequent pulls, and blocks `--push` overwrite. Reachable via `--fix` or by answering `remote`. |
+| `prompt`        | Interactive `[local/remote/skip]`. Defaults to `local_wins` on `--yes` or non-tty. Answering `skip` keeps the mapping pending in `conflict` and blocks `--push`. |
 | `manual_merge`  | Writes `.anvil/.sync-conflicts/<task_id>.md`; exits `2`. Not selectable today. |
 
-**`remote_wins` does not pull the remote edit in.** Recording the decision
-also advances the mapping's `last_synced_at`, so the next pull no longer
-sees the remote as changed: it marks the mapping `in_sync` and leaves the
-local task as it was. The next push then sends the local task to the
-remote. A later pull applies remote content only if the issue is edited
-again after the conflict was recorded. To keep the remote version, copy
-the change into the local task by hand.
+**`remote_wins` keeps the mapping pending without pulling the remote edit in yet.**
+The remote content is not applied to the local task immediately, so subsequent
+`--pull` runs keep the mapping in `remote_ahead` (`sync.pull.deferred`, not
+`in_sync`), and `--push` refuses to overwrite the remote edit you chose to keep
+(`sync.push.deferred` with `resolution="remote_wins_pending"`). The same push
+protection applies to unresolved `conflict` mappings (such as after `skip`).
+A later pull applies remote content if the issue moves again while the local
+task is unchanged; otherwise reconcile the local task by hand.
 
 For `manual_merge`: the markdown file shows local and remote side-by-side,
 and the batch exits `2` if any task is parked pending manual merge.

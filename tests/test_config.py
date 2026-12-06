@@ -71,7 +71,6 @@ class TestLoadConfig:
         assert cfg.git_ops_mode == "auto"
         assert cfg.durability == "relaxed"
         assert cfg.sync_github_enabled is False
-        assert cfg.sync_github_conflict_strategy == "prompt"
 
     def test_load_config_with_minimal_yaml(self, tmp_path: Path) -> None:
         """Minimal config (only required fields) loads with defaults applied."""
@@ -153,7 +152,6 @@ git_ops_mode: record_only
 durability: strict
 crossPrdGuard: refuse
 sync_github_enabled: true
-sync_github_conflict_strategy: local_wins
 """
         config_path = _write_config(tmp_path / "config.yaml", yaml_content)
         cfg = load_config(config_path)
@@ -165,7 +163,6 @@ sync_github_conflict_strategy: local_wins
         assert cfg.durability == "strict"
         assert cfg.cross_prd_guard == "refuse"
         assert cfg.sync_github_enabled is True
-        assert cfg.sync_github_conflict_strategy == "local_wins"
 
     def test_cross_prd_guard_defaults_to_warn(self, tmp_path: Path) -> None:
         """T007 — absent key keeps warn-by-default behaviour."""
@@ -379,12 +376,15 @@ class TestLoadConfigErrors:
         with pytest.raises(ValueError, match="durability"):
             load_config(config_path)
 
-    def test_load_config_invalid_conflict_strategy(self, tmp_path: Path) -> None:
-        """Invalid sync_github_conflict_strategy raises ValueError."""
-        yaml_content = _minimal_yaml() + "sync_github_conflict_strategy: bad_strategy\n"
+    def test_load_config_ignores_legacy_sync_github_conflict_strategy(
+        self, tmp_path: Path
+    ) -> None:
+        """Removed sync_github_conflict_strategy keys in older config files load cleanly."""
+        yaml_content = _minimal_yaml() + "sync_github_conflict_strategy: remote_wins\n"
         config_path = _write_config(tmp_path / "config.yaml", yaml_content)
-        with pytest.raises(ValueError, match="sync_github_conflict_strategy"):
-            load_config(config_path)
+        cfg = load_config(config_path)
+        assert cfg.project_name == "Test Project"
+        assert not hasattr(cfg, "sync_github_conflict_strategy")
 
     def test_load_config_non_dict_yaml_raises(self, tmp_path: Path) -> None:
         """YAML that is not a mapping (e.g. a list) raises ValueError."""

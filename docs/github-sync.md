@@ -120,7 +120,7 @@ Every subcommand under `anvil sync` and its flags.
 | `anvil sync github --task T001`                   | Scope a sync pass to a single task.                                      |
 | `anvil sync github --prd P002`                    | Scope a sync pass to one PRD's tasks (multi-PRD; `$ANVIL_PRD` also works). Ignored when `--task` is also given. |
 | `anvil sync github --health`                      | Probe reachability + auth. Exits without touching state.                 |
-| `anvil sync github --fix`                         | Force the `remote_wins` decision on every conflict for this iteration. Records the decision only; remote content is not applied (see [Conflict resolution strategies](#conflict-resolution-strategies)). |
+| `anvil sync github --fix`                         | Force the `remote_wins` decision on every conflict for this iteration. Keeps the mapping at `remote_ahead` and blocks `--push` overwrite; remote content is not applied locally (see [Conflict resolution strategies](#conflict-resolution-strategies)). |
 | `anvil sync github --watch`                       | Long-running poll loop. Ctrl-C exits.                                    |
 | `anvil sync github --watch --interval 30`         | Override poll cadence (seconds). `--interval 0` runs one iteration.      |
 | `anvil sync provider <id>`                        | Generic provider invocation. `<id>` resolves via `PROVIDER_REGISTRY`.    |
@@ -196,18 +196,17 @@ the strategy decides what happens. The emitted `sync.conflict_detected`
 event records the choice in `resolution`.
 
 The strategy is set to `prompt` when the mapping is first pushed, and no
-CLI flag, config key, or MCP tool changes it afterwards (the
-`sync_github_conflict_strategy` config key is parsed but not read by the
-sync engine). Today every mapping therefore resolves through `prompt`;
-`--fix` forces `remote_wins` for one run. `local_wins` and `manual_merge`
-exist in the enum but cannot be set on a mapping (a `prompt` conflict still
+CLI flag, config key, or MCP tool changes it afterwards. Today every mapping
+therefore resolves through `prompt`; `--fix` forces `remote_wins` for one run.
+`local_wins` and `manual_merge` exist on `SyncMapping`'s enum for historical
+event replay but cannot be selected by configuration (a `prompt` conflict still
 resolves to local under `--yes`, on a non-tty, or when you answer `local`).
 
 | Strategy        | Behaviour                                                                 | `resolution` string             |
 |-----------------|---------------------------------------------------------------------------|---------------------------------|
 | `local_wins`    | Record decision; mapping → `local_ahead`. The next push pass sends the local task. | `local_wins_deferred`           |
-| `remote_wins`   | Record decision; mapping → `remote_ahead`. Remote content is not applied to the local task. | `remote_wins_deferred`          |
-| `prompt`        | Interactive prompt: `[local/remote/skip]`. Defaults to local on `--yes` or non-tty. | `prompt_chose_local`, `prompt_chose_remote`, `prompt_skipped`, `prompt_defaulted_to_local` |
+| `remote_wins`   | Record decision; mapping → `remote_ahead`. Remote content is not applied to the local task, and subsequent `--pull` / `--push` runs keep the mapping pending instead of overwriting remote. | `remote_wins_deferred`          |
+| `prompt`        | Interactive prompt: `[local/remote/skip]`. Defaults to local on `--yes` or non-tty. Choosing `remote` keeps `remote_ahead`; choosing `skip` keeps `conflict`. | `prompt_chose_local`, `prompt_chose_remote`, `prompt_skipped`, `prompt_defaulted_to_local` |
 | `manual_merge`  | Write `.anvil/.sync-conflicts/<task_id>.md`; mapping → `conflict`; batch exits `2`. | `manual_merge_file_written`     |
 
 **`_deferred` means the decision was recorded, nothing more.** Recording a
@@ -218,12 +217,16 @@ resolution point.
 - For `local_wins` (and the `prompt` fallbacks that choose local) the
   mutation rides the next push pass, which sends every in-scope local task.
 - For `remote_wins` (via `--fix`, or `prompt_chose_remote`) nothing applies
-  the remote content later. Because `last_synced_at` moved past the remote
-  edit, the next pull sees no remote change, marks the mapping `in_sync`,
-  and leaves the local task as it was; the next push then sends the local
-  task to the remote. A later pull applies remote content only if the
-  issue is edited again after the conflict was recorded. To keep the
-  remote version, copy the change into the local task by hand.
+  the remote content locally yet, so the mapping **stays pending in
+  `remote_ahead`** on subsequent `--pull` passes (emitting
+  `sync.pull.deferred` with `resolution="remote_wins_pending"` instead of
+  decaying to `in_sync`), and **`--push` refuses to overwrite the remote**
+  (emitting `sync.push.deferred` with `resolution="remote_wins_pending"`). A
+  later pull applies remote content if the issue moves again while local does
+  not; otherwise reconcile the local task by hand.
+- For `prompt_skipped` (or an unresolved `conflict`), the mapping **stays
+  pending in `conflict`** across subsequent `--pull` passes (`resolution="conflict_pending"`)
+  and **`--push` refuses to overwrite the remote**.
 
 For `manual_merge`: the markdown file at
 `.anvil/.sync-conflicts/<task_id>.md` shows local and remote
@@ -249,7 +252,7 @@ JSONL is safe to grep for "did this task actually update?".
 | Event                  | Meaning                                                                           |
 |------------------------|-----------------------------------------------------------------------------------|
 | `sync.pull.completed`  | The pull was honest: fetch succeeded and the mapping was bumped to a truthful state. Includes (1) clean pull mutated the local Task, (2) tombstone (mapping flipped to `external_deleted`, `audit_note="external_deleted"`), (3) no divergence (mapping bumped to `in_sync`), or (4) **local-moved-only** — fetch succeeded, no remote movement observed, mapping bumped to `local_ahead` and a paired `sync.push.deferred` event fires with `resolution="local_moved_no_push"`. |
-| `sync.pull.deferred`   | The pull recorded an intent without mutating local state. Fires on (a) `manual_merge` (the merge file was written, operator must act — `audit_note="manual_merge_pending"`) and (b) the six deferred conflict-resolution branches (`local_wins_deferred`, `remote_wins_deferred`, `prompt_defaulted_to_local`, `prompt_chose_local`, `prompt_chose_remote`, `prompt_skipped`). |
+| `sync.pull.deferred`   | The pull recorded an intent or preserved a pending resolution without mutating local state. Fires on (a) `manual_merge` (`audit_note="manual_merge_pending"`), (b) conflict resolution branches (`local_wins_deferred`, `remote_wins_deferred`, `prompt_defaulted_to_local`, `prompt_chose_local`, `prompt_chose_remote`, `prompt_skipped`), and (c) subsequent pulls while an unresolved `remote_ahead` (`remote_wins_pending`) or `conflict` (`conflict_pending`) decision remains pending. |
 
 When the local Task has moved ahead of `last_synced_at` and the remote
 has not changed, the engine sets `sync_state="local_ahead"` and emits a

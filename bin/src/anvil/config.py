@@ -909,9 +909,6 @@ class Config:
     events_storage: Literal["local", "git"] = "local"
 
     sync_github_enabled: bool = False
-    sync_github_conflict_strategy: Literal[
-        "local_wins", "remote_wins", "prompt", "manual_merge"
-    ] = "prompt"
 
     # T025/B25 — completion-evidence ENFORCEMENT mode.
     #
@@ -1812,12 +1809,6 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
     )
     worktree_setup = _parse_worktree_setup(data.get("worktree_setup"), resolved)
 
-    sync_conflict_strategy = _validate_literal(
-        data.get("sync_github_conflict_strategy", "prompt"),
-        ("local_wins", "remote_wins", "prompt", "manual_merge"),
-        "sync_github_conflict_strategy",
-    )
-
     sync_providers = _parse_sync_providers(data.get("sync"), resolved)
 
     # LLM provider / tier validation. Enum-typed fields rejected
@@ -1918,7 +1909,6 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
         auto_expand_threshold=auto_expand_threshold,
         events_storage=events_storage,  # type: ignore[arg-type]
         sync_github_enabled=bool(data.get("sync_github_enabled", False)),
-        sync_github_conflict_strategy=sync_conflict_strategy,  # type: ignore[arg-type]
         sync_providers=sync_providers,
         # T025/B25 — same loose bool coercion as sync_github_enabled. Absent
         # key → False (advisory), preserving pre-T025 behaviour for every
@@ -2522,7 +2512,6 @@ capture_evidence: true
 # GitHub sync (optional)
 # ---------------------------------------------------------------------------
 sync_github_enabled: false
-sync_github_conflict_strategy: prompt  # local_wins | remote_wins | prompt | manual_merge
 
 # ---------------------------------------------------------------------------
 # S3 durable storage (optional)

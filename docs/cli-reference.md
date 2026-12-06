@@ -1985,8 +1985,8 @@ anvil sync --fix --yes    # scan + auto-apply
 changes it afterwards, so the `local_wins` and `manual_merge` strategies
 cannot be set on a mapping (a `prompt` conflict still resolves to local
 under `--yes`, on a non-tty, or when you answer `local`). `--fix` forces the `remote_wins` decision on every conflict for
-this run; it records the decision only and does not apply the remote
-content to the local task (see
+this run; it records the decision (`remote_ahead`, blocking `--push`
+overwrite) without applying remote content to the local task (see
 [Conflict resolution strategies](github-sync.md#conflict-resolution-strategies)).
 
 **Flags:**
@@ -1996,9 +1996,9 @@ content to the local task (see
 - `--watch` *(flag)* — long-running poll loop; Ctrl-C to exit. Each iteration
   is isolated (per-task failures do not kill the daemon).
 - `--fix` *(flag)* — force the `remote_wins` decision on every conflict
-  detected in this pull. Records the decision only: remote content is not
-  applied to the local task, and mappings already in the `conflict` state
-  are not selected.
+  detected in this pull. Keeps the mapping at `remote_ahead` and blocks
+  `--push` overwrite; remote content is not applied to the local task, and
+  mappings already in the `conflict` state are not selected.
 - `--task TEXT` *(optional)* — scope sync to a single task id (e.g. `T001`).
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
   multi-PRD project.
@@ -2049,8 +2049,8 @@ trackers, etc.) can be invoked without a dedicated alias.
 - `--pull` *(flag)* — pull remote tasks only (skip push).
 - `--watch` *(flag)* — long-running poll loop; Ctrl-C to exit.
 - `--fix` *(flag)* — force the `remote_wins` decision on every conflict
-  detected in this pull (decision recorded only; remote content is not
-  applied).
+  detected in this pull (keeps mapping `remote_ahead` and blocks `--push`;
+  remote content is not applied).
 - `--task TEXT` *(optional)* — scope sync to a single task id.
 - `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
   multi-PRD project.
