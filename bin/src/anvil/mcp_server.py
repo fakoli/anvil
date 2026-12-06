@@ -3750,7 +3750,11 @@ def plan_tasks(
         # MCP path first appended every raw parsed task and then upserted the
         # inferred copy. That exposed a transient/raw graph in the event log and
         # could leave it behind when a later inference append was refused.
+        from anvil.planning.scoring import preserve_unchanged_scores
+
         for inferred_task in inference_result.tasks:
+            current = backend.get_task(inferred_task.id)
+            inferred_task = preserve_unchanged_scores(current, inferred_task)
             now = clock.now()
             operations.append(EventDraft(
                     timestamp=now,
@@ -3763,7 +3767,6 @@ def plan_tasks(
                     ),
                 ))
 
-            current = backend.get_task(inferred_task.id)
             if current is None or current.status.value == "proposed":
                 now = clock.now()
                 operations.append(EventDraft(
