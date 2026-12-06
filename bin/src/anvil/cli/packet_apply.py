@@ -31,6 +31,7 @@ from anvil.cli._actor_output import (
 )
 from anvil.cli._helpers import (
     PRD_OPTION,
+    PrdAmbiguityError,
     StateRootError,
     _open_backend,
     _reap_stale_claims,
@@ -647,7 +648,9 @@ def _echo_claim_verdict(verdict: object) -> None:
         for item in cv.proof_missing:
             typer.echo(f"  - proof not attached: {item}")
 
-def _compute_next_ready(backend: object, actor: str) -> dict[str, object] | None:
+def _compute_next_ready(
+    backend: object, actor: str, *, prd_id: str | None = None
+) -> dict[str, object] | None:
     """Return a compact descriptor of the next claimable task, or None (T014).
 
     Reuses ``ClaimManager.next_ready_excluding_active_files`` so the suggestion
@@ -659,7 +662,7 @@ def _compute_next_ready(backend: object, actor: str) -> dict[str, object] | None
     from anvil.clock import SystemClock
 
     manager = ClaimManager(backend, SystemClock(), actor=actor)  # type: ignore[arg-type]
-    task = manager.next_ready_excluding_active_files()
+    task = manager.next_ready_excluding_active_files(prd_id=prd_id)
     if task is None:
         return None
     return {
@@ -1026,6 +1029,7 @@ def submit(
             "ANVIL_GATE_ACTOR > derived local identity."
         ),
     ),
+    prd: str | None = PRD_OPTION,
     json_output: bool = JSON_OPTION,
     cwd: Path | None = typer.Option(  # noqa: B008
         None,
@@ -1052,6 +1056,11 @@ def submit(
     and file-overlap-aware — so the agent can chain straight into the next
     piece of work, or null when none is available. A missing active claim
     yields a ``{"ok": false, ...}`` envelope with exit 1.
+
+    ``--prd`` (or ``$ANVIL_PRD``) asserts the task belongs to the named PRD
+    partition, qualifies bare task IDs (e.g. ``T001`` → ``<prd>:T001``) for
+    non-default PRDs while keeping explicit ``<prd>:T001`` references intact,
+    and scopes ``next_ready`` to that PRD partition.
     """
     import uuid
 
@@ -1081,6 +1090,30 @@ def submit(
     try:
         clock = SystemClock()
         _reap_stale_claims(backend)
+
+        scoped_prd_id: str | None = None
+        if prd and prd.strip():
+            try:
+                scoped_prd_id = canonical_prd_id(resolve_prd_id(backend, prd))
+            except PrdAmbiguityError as exc:
+                if json_output:
+                    fail("submit", str(exc), code="prd_ambiguous")
+                typer.echo(f"Error: {exc}", err=True)
+                raise typer.Exit(code=1) from exc
+            if scoped_prd_id != "default" and ":" not in task_id:
+                task_id = f"{scoped_prd_id}:{task_id}"
+            scoped_task = backend.get_task(task_id)
+            if scoped_task is not None:
+                task_prd_id = canonical_prd_id(scoped_task.prd_id or "default")
+                if task_prd_id != scoped_prd_id:
+                    message = (
+                        f"task '{task_id}' belongs to PRD '{task_prd_id}', "
+                        f"not '{scoped_prd_id}'."
+                    )
+                    if json_output:
+                        fail("submit", message, code="prd_mismatch")
+                    typer.echo(f"Error: {message}", err=True)
+                    raise typer.Exit(code=1)
 
         # Locate the active claim for this task.
         active_claims = backend.list_active_claims()
@@ -1367,7 +1400,9 @@ def submit(
         # suggestion is dep/claim/conflict-group/file-overlap aware, and the
         # submitting actor's own (now-released) claim is excluded from the
         # file-conflict check so chained work on the same files stays eligible.
-        next_ready = _compute_next_ready(backend, resolved_actor)
+        next_ready = _compute_next_ready(
+            backend, resolved_actor, prd_id=scoped_prd_id
+        )
     finally:
         backend.close()
 

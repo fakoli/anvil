@@ -6,6 +6,34 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.29] - 2026-12-06
+
+### Added
+
+- Support `--prd` and `$ANVIL_PRD` on `anvil submit` (#355), qualifying bare task IDs for non-default PRDs, scoping `next_ready` suggestions, and rejecting explicit cross-PRD references (`prd_mismatch`) without relaxing lease ownership checks.
+- Persist observed files on `evidence.submitted` events and evidence rows (`SCHEMA_VERSION` 27), preserving pre-migration replay compatibility (#299).
+- Add `migrated_tracked_config` diagnostic warning to `anvil doctor` when local state still reflects pre-0.6.28 tracked operator configuration.
+
+### Changed
+
+- Enforce strict `mypy` checks across core CLI, planning, and MCP surfaces in CI, and expand Windows and macOS CI config-safety coverage.
+
+### Fixed
+
+- Honor `ANVIL_ROOT` consistently across CLI hook dispatchers (`check-claim`, `record-file-change`, `capture-evidence`, `heartbeat`) without requiring `~/.anvil/workspaces`, while keeping hooks non-blocking (#344).
+- Accept verification-profile claims in repositories initialized with `git init --separate-git-dir` (#343).
+- Make MCP `renew_claim` a monotonic heartbeat that never shortens an active lease and honors configured maximum claim age multipliers (#307).
+- Preserve existing task scores when re-running `anvil plan` if scored task fields have not changed (#304).
+- Keep unresolved `remote_wins`, conflict-skip, and prompt-skip GitHub sync mappings pending rather than `in_sync`, prevent `anvil sync --push` from overwriting retained remote edits, and remove unreachable sync strategy options (#302).
+- Restrict `anvil sync --fix` orphan-worktree pruning to state-recorded entries (#321) and consistently honor `ANVIL_ROOT` working directories during `submit`, `apply`, `merge-check`, and `run-workflow` (#315).
+- Harden `anvil install` symlink/junction target and `--rollback` checks and signal cleanup during worktree setup.
+- Propagate resolved `prd_id`, ambiguity handling, and project-root resolution across bundle and MCP surfaces.
+
+### Security
+
+- Treat `durable_store` / `s3_*` and `jev.api_key_env` as operator-only in repository-controlled project config, warn on dropped keys, and bound YAML input size, nesting depth, and alias expansion.
+- Harden repository-controlled tracked-config detection against case-insensitive paths, Unicode NFC/NFD differences, cross-owner files, and symlink/junction indirection, failing closed on verification errors and bounding `jev` payload sizes.
+
 ## [0.6.28] - 2026-12-06
 
 ### Security

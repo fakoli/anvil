@@ -174,7 +174,7 @@ remaining layers.
 
 These appear on the root `anvil` invocation, before any subcommand.
 
-- `--version`, `-V` — print the version (e.g. `anvil 0.6.28 (schema 26)`) and exit.
+- `--version`, `-V` — print the version (e.g. `anvil 0.6.29 (schema 27)`) and exit.
 - `--help` — show root help and exit. Listing the registered commands and
   sub-apps; equivalent to `anvil` with no arguments
   (`no_args_is_help=True`).
@@ -1635,6 +1635,10 @@ limitations. Prints separate gate diagnostics for descriptive
 - `--actor TEXT` *(optional)* — actor submitting evidence under claim's
   precedence. An active claim requires its exact owner; mismatch refuses before
   evidence is appended.
+- `--prd TEXT` *(optional, `$ANVIL_PRD`)* — PRD partition to target on a
+  multi-PRD project; qualifies bare task IDs (e.g. `T001` → `<prd>:T001`) for
+  non-default PRDs, scopes `next_ready`, and rejects explicit `<prd>:T001`
+  references from another PRD (`prd_mismatch`).
 - `--json` *(flag)* — emit the standard single-line envelope.
 - `--cwd PATH` *(hidden)* — project directory (`ANVIL_ROOT`, then cwd).
 
@@ -1643,7 +1647,9 @@ limitations. Prints separate gate diagnostics for descriptive
 - `0` — evidence recorded and claim auto-released. The "evidence gate"
   summary may report INCOMPLETE without changing the exit code (gate
   feedback is informational; the human reviewer decides at `apply` time).
-- `1` — no active claim found for `TASK_ID` (run `claim` first).
+- `1` — no active claim found for `TASK_ID` (run `claim` first), PRD
+  mismatch/ambiguity (`prd_mismatch` / `prd_ambiguous`), actor mismatch, or
+  invalid submission/proof arguments.
 
 With `--json`, additive proof receipts are returned as
 `claim_bound_command_proofs` and `hook_command_proofs`. Hook receipts include
