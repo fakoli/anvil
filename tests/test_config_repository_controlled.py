@@ -592,6 +592,31 @@ def test_tracked_link_before_a_parent_step_is_still_followed(
     _assert_grants_dropped(
         load_merged_config(f"{repo}/hop/../state/config.yaml")
     )
+    # A parent step ahead of the link has to be taken, or the link is missed.
+    _assert_grants_dropped(
+        load_merged_config(f"{proj}/../repo/hop/../state/config.yaml")
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a directory in use cannot be removed")
+def test_absolute_path_loads_when_the_working_directory_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A long-lived process can outlive the directory it was started in. An
+    absolute config path does not need that directory."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    state = tmp_path / "proj" / ".anvil"
+    state.mkdir(parents=True)
+    (state / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    config = load_merged_config(state / "config.yaml")
+
+    assert config.llm_allow_api is True
+    assert config.repository_controlled_keys_ignored == ()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs '*' in a file name")

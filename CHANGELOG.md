@@ -37,12 +37,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Added
 
-- `anvil install antigravity` installs anvil as a native Antigravity plugin. It
-  runs `agy plugin install` on the `packaging/antigravity` bundle (MCP server,
-  skills, subagents, rules, and hooks) from a local checkout, or from the
-  directory named by `ANVIL_ANTIGRAVITY_PLUGIN`; `--rollback` runs
-  `agy plugin uninstall anvil`. Without `--write` it prints the command only.
-- `anvil-state` is installed as a second name for the `anvil` command.
 - `anvil merge-check <task>` now also probes the task's branch against the
   branch recorded on every other active claim, once per distinct branch. Two
   branches that are each clean against the base but conflict with each other
@@ -111,11 +105,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   the `packet.txt` it retains holds the JSON alone. The pi extension's packet
   tool, which shows stdout, adds the notice after the packet, so the path of
   the written file stays in view when a long packet is cut.
-- The project is now presented as **Anvil State** in the documentation, plugin
-  manifests, plugin listings, and the CLI help text. Nothing a client depends on
-  moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
-  import package, the MCP server id, the state directory, and the environment
-  variables are unchanged.
 - The reference and how-to documentation was audited against the current
   engine, command by command, and corrected. The larger corrections: the task
   lifecycle (a task stays `claimed` until `submit`; nothing moves it to
@@ -126,19 +115,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   numbers from the retired 1.x numbering are gone from the living docs, except
   `docs/migrations.md`, where they are kept and labelled `legacy` to date each
   schema step.
-- Every command that opens project state is faster. The isolated schema-probe
-  worker no longer imports the Pydantic models and the SQLite backend: its
-  byte-level readers moved to `anvil.state._schema_file_reader`, and
-  `anvil.state` loads `models` and `transitions` on first access. Worker start
-  drops from about 320 ms to about 30 ms (`anvil status`: 0.68 s to 0.49 s on
-  the reference machine).
-- Read-only Git probes return when Git exits; they no longer sleep a fixed
-  10 ms per call. A claim runs dozens of these probes.
-- The full test suite runs in about 40% of its previous time (259 s to 100 s
-  at 16 workers on Python 3.11). The marker-selection test now collects one
-  small module per pytest process and asserts set membership, so its totals no
-  longer need updating when tests are added; one duplicate deadline case that
-  waited out the same ten-second minimum twice is gone.
 - Documentation and help text follow three recent fixes. The `--prune-force`
   help (CLI and the MCP `plan_tasks` tool), the CLI and MCP references and the
   `prd` and `plan` skills say that a task with any claim, evidence or bundle
@@ -359,10 +335,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   is likewise no longer reported as an `orphan_branch` while one of the
   left-out checkouts is on it, since git cannot delete a branch that is
   checked out.
-- Deleting an enrolled standalone clone no longer blocks unrelated claims. The
-  root registry now loads a historical record whose checkout and Git common
-  directory are both gone; existing checkouts and unfinished reservations keep
-  strict validation.
 - `anvil bundle release` run a second time, or on a coordinator claim whose
   lease had expired, printed "Released bundle claim" although it released
   nothing. It now prints the state the claim is in (released, stale or
@@ -380,18 +352,6 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   outside the repository, so the agent stopped on a healthy project. The prompt
   now checks with `anvil status` and takes the state directory from its
   `Path:` line.
-- The drain-loop template `packaging/loops/ci-drain.sh` no longer spins on a
-  task whose claim keeps being refused, checks command proofs with
-  `anvil evidence-preflight` before `submit`, reads the task id from the right
-  JSON field, fails closed on a malformed envelope, and falls back to the
-  interpreter `uv` manages when `python3` is missing.
-- Concurrent `append()` calls from threads sharing one backend no longer fail
-  with `sqlite3.InterfaceError: bad parameter or other API misuse`. The
-  root-set authorization and invalidation-custody reads that `append()` makes
-  ahead of its lock ran unserialized on the shared connection; they now hold
-  the in-process lock. Python 3.14 surfaced the overlap in about one of seven
-  concurrent evidence submissions. Backend read methods called directly from
-  several threads still need `claim_operation_lock`.
 - Command help and MCP tool descriptions were corrected where they no longer
   matched what the commands do (actor and strict-evidence precedence, where
   `apply --reject` leaves a task, what `--fix` does on a sync conflict, when
@@ -507,7 +467,7 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   same advice, and a refused planning batch now carries the reason the
   rejected operation gave.
 
-## [0.6.27] - 2026-11-16
+## [0.6.27] - 2026-12-05
 
 ### Security
 
@@ -568,11 +528,57 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   authors, treats review text as data, and binds its merge step to checks on the
   exact head commit.
 
+### Added
+
+- `anvil install antigravity` installs anvil as a native Antigravity plugin. It
+  runs `agy plugin install` on the `packaging/antigravity` bundle (MCP server,
+  skills, subagents, rules, and hooks) from a local checkout, or from the
+  directory named by `ANVIL_ANTIGRAVITY_PLUGIN`; `--rollback` runs
+  `agy plugin uninstall anvil`. Without `--write` it prints the command only.
+- `anvil-state` is installed as a second name for the `anvil` command.
+
 ### Changed
 
+- The project is now presented as **Anvil State** in the documentation, plugin
+  manifests, plugin listings, and the CLI help text. Nothing a client depends on
+  moved: the command (`anvil`), the PyPI distribution (`anvil-state`), the
+  import package, the MCP server id, the state directory, and the environment
+  variables are unchanged.
+- Every command that opens project state is faster. The isolated schema-probe
+  worker no longer imports the Pydantic models and the SQLite backend: its
+  byte-level readers moved to `anvil.state._schema_file_reader`, and
+  `anvil.state` loads `models` and `transitions` on first access. Worker start
+  drops from about 320 ms to about 30 ms (`anvil status`: 0.68 s to 0.49 s on
+  the reference machine).
+- Read-only Git probes return when Git exits; they no longer sleep a fixed
+  10 ms per call. A claim runs dozens of these probes.
+- The full test suite runs in about 40% of its previous time (259 s to 100 s
+  at 16 workers on Python 3.11). The marker-selection test now collects one
+  small module per pytest process and asserts set membership, so its totals no
+  longer need updating when tests are added; one duplicate deadline case that
+  waited out the same ten-second minimum twice is gone.
 - Tests and docs no longer contain machine-specific paths or personal
   infrastructure names; the pi extension tests locate the harness next to the
   `node` on `PATH` (or `PI_INSTALL_DIR`).
+
+### Fixed
+
+- Deleting an enrolled standalone clone no longer blocks unrelated claims. The
+  root registry now loads a historical record whose checkout and Git common
+  directory are both gone; existing checkouts and unfinished reservations keep
+  strict validation.
+- The drain-loop template `packaging/loops/ci-drain.sh` no longer spins on a
+  task whose claim keeps being refused, checks command proofs with
+  `anvil evidence-preflight` before `submit`, reads the task id from the right
+  JSON field, fails closed on a malformed envelope, and falls back to the
+  interpreter `uv` manages when `python3` is missing.
+- Concurrent `append()` calls from threads sharing one backend no longer fail
+  with `sqlite3.InterfaceError: bad parameter or other API misuse`. The
+  root-set authorization and invalidation-custody reads that `append()` makes
+  ahead of its lock ran unserialized on the shared connection; they now hold
+  the in-process lock. Python 3.14 surfaced the overlap in about one of seven
+  concurrent evidence submissions. Backend read methods called directly from
+  several threads still need `claim_operation_lock`.
 
 ## [0.6.26] - 2026-11-13
 

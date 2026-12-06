@@ -1167,8 +1167,6 @@ def _links_followed(path: Path) -> Iterator[Path]:
 
 def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     """True when the project config is content of a git repository."""
-    # Not ``abspath``: it takes ``..`` out as text.
-    literal = Path.cwd() / Path(path).expanduser()
     # A tracked link is repository content wherever it points. Checking every
     # link followed on the way to the file keeps a checkout from borrowing the
     # grants in another workspace's config by committing a link into the
@@ -1176,6 +1174,11 @@ def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     # or any other directory on the way to it, also when the checkout is
     # reached through a link of the operator's.
     try:
+        # Not ``abspath``: it takes ``..`` out as text. The working directory
+        # is asked for only when the path needs it: it may no longer exist.
+        literal = Path(path).expanduser()
+        if not literal.is_absolute():
+            literal = Path.cwd() / literal
         if any(_tracked_by_git(link) for link in _links_followed(literal)):
             return True
     except OSError:
