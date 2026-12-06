@@ -1092,6 +1092,78 @@ def test_project_dest_linked_inside_project_still_installs(
     assert "BEGIN ANVIL" in text
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links require POSIX semantics")
+@pytest.mark.parametrize(
+    ("harness", "dest", "payload"),
+    [
+        ("codex", "AGENTS.md", "SECRET_LINE_SHOULD_NOT_APPEAR\n"),
+        ("opencode", "opencode.json", '{"secret_marker": "SECRET_LINE_SHOULD_NOT_APPEAR"}\n'),
+        ("copilot", ".vscode/mcp.json", '{"secret_marker": "SECRET_LINE_SHOULD_NOT_APPEAR"}\n'),
+    ],
+)
+@pytest.mark.parametrize("json_flag", [False, True])
+def test_dry_run_refuses_project_dest_linked_outside_project_without_reading(
+    sandbox: dict[str, Path], harness: str, dest: str, payload: str, json_flag: bool
+) -> None:
+    """Dry-run must refuse an out-of-project symlink before reading or printing its target."""
+    outside = sandbox["home"] / "outside-target.txt"
+    outside.write_text(payload, encoding="utf-8")
+    link = sandbox["project"] / dest
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(outside)
+
+    args = ["install", harness, *(["--json"] if json_flag else [])]
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert "SECRET_LINE_SHOULD_NOT_APPEAR" not in result.stdout
+    assert "SECRET_LINE_SHOULD_NOT_APPEAR" not in result.stderr
+    assert "outside the project" in (result.stdout if json_flag else result.stderr)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links require POSIX semantics")
+@pytest.mark.parametrize(
+    ("harness", "dest"),
+    [("codex", "AGENTS.md"), ("opencode", "opencode.json"), ("copilot", ".vscode/mcp.json")],
+)
+def test_dry_run_refuses_dangling_symlink_dest(
+    sandbox: dict[str, Path], harness: str, dest: str
+) -> None:
+    link = sandbox["project"] / dest
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(sandbox["home"] / "nonexistent-target.txt")
+
+    result = runner.invoke(app, ["install", harness])
+    assert result.exit_code == 2
+    assert "broken symlink" in result.stderr.lower()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symbolic links require POSIX semantics")
+def test_dry_run_allows_in_project_and_home_symlinks(sandbox: dict[str, Path]) -> None:
+    target = sandbox["project"] / "CLAUDE.md"
+    target.write_text("# House rules\n", encoding="utf-8")
+    (sandbox["project"] / "AGENTS.md").symlink_to(target)
+    res_proj = runner.invoke(app, ["install", "codex"], catch_exceptions=False)
+    assert res_proj.exit_code == 0, res_proj.output
+    assert "would merge" in res_proj.stderr
+
+    mcp_target = sandbox["project"] / "shared-mcp.json"
+    mcp_target.write_text('{"servers": {"other": {"command": "x"}}}\n', encoding="utf-8")
+    (sandbox["project"] / ".vscode").mkdir(parents=True, exist_ok=True)
+    (sandbox["project"] / ".vscode/mcp.json").symlink_to(mcp_target)
+    res_proj_mcp = runner.invoke(app, ["install", "copilot"], catch_exceptions=False)
+    assert res_proj_mcp.exit_code == 0, res_proj_mcp.output
+    assert '"other"' in res_proj_mcp.stdout
+
+    home_target = sandbox["home"] / "real-cursor.json"
+    home_target.write_text('{"mcpServers": {"other": {"command": "y"}}}\n', encoding="utf-8")
+    (sandbox["home"] / ".cursor").mkdir(parents=True, exist_ok=True)
+    (sandbox["home"] / ".cursor/mcp.json").symlink_to(home_target)
+    res_home = runner.invoke(app, ["install", "cursor"], catch_exceptions=False)
+    assert res_home.exit_code == 0, res_home.output
+    assert '"other"' in res_home.stdout
+
+
 def test_instruction_file_new_is_marked_block(sandbox: dict[str, Path]) -> None:
     """A fresh instruction file holds the AGENTS.md content inside anvil markers."""
     result = runner.invoke(
