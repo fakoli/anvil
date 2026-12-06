@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from anvil.config import (
+    _grants_operator_only_key,
     _is_repository_controlled,
     load_config,
     load_merged_config,
@@ -73,6 +74,49 @@ def test_tracked_config_cannot_grant_api_endpoint_or_credential_name(
         "custom_api_key_env",
     }
     assert "tracked by git" in repository_controlled_keys_hint(config)
+
+
+@pytest.mark.parametrize("value", ["5", "0", "false", "[GITHUB_TOKEN]", "[]", "{}"])
+def test_tracked_value_that_is_not_text_is_refused_like_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """The loader turns any value into text, so the rule may not look at
+    text only, nor pass over a value that is false or empty."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    body = f"custom_base_url: {value}\ncustom_api_key_env: {value}\n"
+    config = load_merged_config(_project(tmp_path, body, tracked=True))
+
+    assert config.custom_base_url is None
+    assert config.custom_api_key_env is None
+    assert set(config.repository_controlled_keys_ignored) == {
+        "custom_base_url",
+        "custom_api_key_env",
+    }
+
+
+@pytest.mark.parametrize("value", ['""', '"  "', "null", "~"])
+def test_tracked_value_the_loader_takes_as_unset_is_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    body = f"custom_base_url: {value}\ncustom_api_key_env: {value}\n"
+    config = load_merged_config(_project(tmp_path, body, tracked=True))
+
+    assert config.custom_base_url is None
+    assert config.repository_controlled_keys_ignored == ()
+
+
+def test_rule_does_not_write_the_value_out_as_text() -> None:
+    """In YAML one alias can stand for a list far too large to write out, so
+    asking whether a value is set must not cost what writing it would."""
+
+    class TooLargeToWrite(list):  # type: ignore[type-arg]
+        def __repr__(self) -> str:
+            raise AssertionError("the value was written out as text")
+
+    data: dict[str, object] = {"custom_base_url": TooLargeToWrite(["x"])}
+
+    assert _grants_operator_only_key(data, "custom_base_url") is True
 
 
 def test_tracked_config_does_not_build_an_api_provider(
@@ -617,6 +661,55 @@ def test_absolute_path_loads_when_the_working_directory_is_gone(
 
     assert config.llm_allow_api is True
     assert config.repository_controlled_keys_ignored == ()
+
+
+def test_path_that_stays_relative_counts_as_tracked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows a path relative to another drive's current directory is
+    still not absolute after the working directory is joined to it, and its
+    parents stop short of the root. Simulated: such a path cannot be written
+    on POSIX."""
+    path = tmp_path / "config.yaml"
+    path.write_text(_BASE + _GRANTS, encoding="utf-8")
+    assert _is_repository_controlled(path, path) is False
+
+    monkeypatch.setattr(Path, "is_absolute", lambda self: False)
+
+    assert _is_repository_controlled(path, path) is True
+
+
+@pytest.mark.parametrize("spelling", ["relative", "tilde"])
+def test_tracked_link_is_found_from_a_relative_or_home_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """The walk starts from the working directory for a relative path and
+    from the home directory for ``~``; started anywhere else it meets no link."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    try:
+        (repo / ".anvil").symlink_to(elsewhere, target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".anvil")
+    _git(repo, "commit", "-q", "-m", "state")
+    monkeypatch.chdir(repo)
+    if spelling == "tilde":
+        # The checkout is the home directory: ``~/.anvil`` is its tracked link.
+        monkeypatch.setenv("HOME", str(repo))
+        monkeypatch.setenv("USERPROFILE", str(repo))
+        monkeypatch.setattr(Path, "home", lambda: repo)
+        monkeypatch.chdir(tmp_path)
+        path = "~/.anvil/config.yaml"
+    else:
+        path = ".anvil/config.yaml"
+
+    _assert_grants_dropped(load_merged_config(path))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs '*' in a file name")

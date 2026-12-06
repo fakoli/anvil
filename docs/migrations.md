@@ -384,6 +384,27 @@ Behaviour:
   the target, so an interrupted copy never leaves a half-populated workspace.
 - **Whole-tree** — copies all of `.anvil/` (`state.db` plus `-wal`/`-shm`
   sidecars, `events.jsonl`, config, prd, `packets/`, `.evidence-buffer/`).
+- **A tracked config leaves the operator-only settings behind** — the HOME
+  workspace counts as your own configuration, so a repository you cloned must
+  not be able to place settings there that it may not set in the checkout.
+  When the legacy `config.yaml` is tracked by git, or git gives no answer
+  about it, `llm_allow_api: true`, `custom_base_url` and `custom_api_key_env`
+  are taken out of the copy. The dry run and the result name them (with
+  `--json`: `data.operator_settings_not_copied`), and the legacy file itself
+  is not changed. The copy is then written afresh from the remaining
+  settings, so its comments and layout are not kept. A config from which
+  nothing is taken out is copied byte for byte. Set the settings in your
+  global config (`~/.config/anvil/config.yaml`) if you want them.
+- **A tracked config that cannot be checked stops the migration** — the
+  check works within fixed limits. When such a config is larger than 131072
+  characters, is nested deeper than 32 levels, uses a YAML alias (`*name`)
+  or cannot be loaded as a YAML mapping, the command fails with
+  `migration_failed`, the dry run included, and copies nothing. The same
+  happens when settings have to be taken out and the rest cannot be written
+  back as it was read: it holds an `!!omap` or `!!pairs` value, or takes
+  more than 1048576 characters. Change the file, or move it aside and
+  migrate without it. A config git does not track is not read at all: it is
+  copied as it is, whatever it holds.
 
 ```bash
 # Inspect what would happen (dry run — mutates nothing):
