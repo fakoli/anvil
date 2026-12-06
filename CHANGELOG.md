@@ -147,6 +147,13 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil claim` without `--worktree` was refused with `claim_plan_changed`
+  ("Git claim preconditions changed after planning") in a repository made
+  with `git init --separate-git-dir`, although nothing had changed. Git lists
+  such a checkout under its Git directory, so the plan recorded the checkout
+  as a path that does not exist and the check before the claim found that it
+  does. The plan now records what that check reads. `anvil claim --worktree`
+  already worked there.
 - `anvil install <harness> --rollback` ended in a `UnicodeDecodeError`
   traceback when the instruction file (`AGENTS.md`, for example) held bytes
   that are not UTF-8. When anvil's block is still intact in such a file,

@@ -853,7 +853,10 @@ def resolve_claim_plan(
             (
                 f"worktree:{target_owner.branch_ref or 'detached'}"
                 if target_owner is not None
-                else "absent"
+                # A checkout whose Git directory is kept apart is listed by
+                # Git under that directory, so a shared-tree target has no
+                # owner here although it exists; revalidation reads the same.
+                else "occupied" if canonical_target.exists() else "absent"
             ),
         ),
     ]

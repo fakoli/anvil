@@ -521,6 +521,44 @@ class TestWorkspaceLayoutGitOps:
         ).stdout
         assert "agent/t001" in branches, branches
 
+    def test_claim_in_a_checkout_whose_git_directory_is_kept_apart(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A plain claim there was refused with ``claim_plan_changed`` before
+        anything had changed."""
+        import json as _json
+
+        from typer.testing import CliRunner
+
+        from anvil.cli import app
+
+        project = tmp_path / "proj"
+        project.mkdir()
+        _git(project, "init", "--separate-git-dir", str(tmp_path / "metadata"), ".")
+        _git(project, "config", "user.email", "test@example.com")
+        _git(project, "config", "user.name", "Test User")
+        (project / "README.md").write_text("initial\n", encoding="utf-8")
+        _git(project, "add", ".")
+        _git(project, "commit", "-m", "initial")
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+        monkeypatch.setenv("ANVIL_STATE_LAYOUT", "workspace")
+        monkeypatch.delenv("ANVIL_ROOT", raising=False)
+        monkeypatch.chdir(project)
+
+        runner = CliRunner()
+        assert runner.invoke(app, ["init", "--with-sample"]).exit_code == 0
+
+        result = runner.invoke(app, ["claim", "T001", "--json"])
+        assert result.exit_code == 0, result.output
+        data = _json.loads(result.stdout)["data"]
+        assert data["warnings"] == [], data
+        assert _default_branch(project) == data["branch"]
+
     def test_claim_json_returns_branch_with_no_warnings_under_workspace_layout(
         self,
         tmp_path: Path,
@@ -1174,6 +1212,30 @@ class TestResolveClaimPlan:
         )
         assert shared_plan.canonical_root == str(metadata.resolve())
         assert shared_plan.target_path == str(linked.resolve())
+
+    def test_separate_git_dir_shared_tree_claim_applies(self, tmp_path: Path) -> None:
+        """Git lists such a checkout under its Git directory, so the
+        shared-tree target is in no worktree record although it exists."""
+        project = tmp_path / "repo"
+        metadata = tmp_path / "metadata"
+        project.mkdir()
+        _git(project, "init", "--separate-git-dir", str(metadata), ".")
+        _git(project, "config", "user.email", "test@example.com")
+        _git(project, "config", "user.name", "Test User")
+        (project / "README.md").write_text("initial\n", encoding="utf-8")
+        _git(project, "add", ".")
+        _git(project, "commit", "-m", "initial")
+        original_branch = _default_branch(project)
+
+        plan = resolve_claim_plan("T004D", "Separate shared", cwd=project)
+        assert plan.target_path == str(project.resolve())
+        mutation = apply_claim_plan(plan, cwd=project)
+
+        assert mutation.caller_checkout_changed is True
+        assert _default_branch(project) == plan.branch
+        compensate_claim_plan(mutation, cwd=project)
+        assert _default_branch(project) == original_branch
+        assert not _ref_exists(project, f"refs/heads/{plan.branch}")
 
     def test_git_observation_refuses_output_over_internal_cap(
         self,
