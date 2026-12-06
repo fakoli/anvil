@@ -6,6 +6,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.30] - 2026-12-06
+
+### Fixed
+
+- Emit preserved task scores declaratively in `task.created` events during `anvil plan` and MCP `plan_tasks` instead of retroactively altering replay of historical empty-score `task.created` events, preserving `replay_from_empty` attribution equivalence for pre-existing command proofs.
+
 ## [0.6.29] - 2026-12-06
 
 ### Added

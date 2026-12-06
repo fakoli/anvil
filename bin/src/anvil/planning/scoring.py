@@ -50,6 +50,7 @@ __all__ = [
     "build_expansion_queue",
     "build_recursive_expansion_queue",
     "is_expanded",
+    "preserve_unchanged_scores",
     "rank_assumptions",
     "require_complete_score",
     "review_tier",
@@ -84,6 +85,27 @@ def require_complete_score(score: Score) -> CompleteScore:
         raise IncompleteScoreError(
             "scoring produced incomplete or out-of-range dimensions"
         ) from None
+
+
+def preserve_unchanged_scores(existing: Task | None, candidate: Task) -> Task:
+    """Copy ``existing.scores`` onto ``candidate`` when scored fields match.
+
+    Emits preserved scores declaratively into outgoing ``task.created`` events
+    on re-plan so ``replay_from_empty`` reproduces the exact state history
+    without retroactively re-interpreting historical empty-score events.
+    """
+    if existing is None or candidate.scores != Score() or existing.scores == Score():
+        return candidate
+    if (
+        existing.title == candidate.title
+        and existing.description == candidate.description
+        and existing.dependencies == candidate.dependencies
+        and existing.conflict_groups == candidate.conflict_groups
+        and existing.acceptance_criteria == candidate.acceptance_criteria
+        and existing.likely_files == candidate.likely_files
+    ):
+        return candidate.model_copy(update={"scores": existing.scores})
+    return candidate
 
 # ---------------------------------------------------------------------------
 # LLM augmentation constants

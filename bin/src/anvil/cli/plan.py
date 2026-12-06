@@ -916,8 +916,12 @@ def plan(
         # ------------------------------------------------------------------
         # Re-upsert THIS PRD's tasks with inferred dependencies + conflict
         # groups, then promote proposed -> drafted (subset only).
+        from anvil.planning.scoring import preserve_unchanged_scores
+
         for base_task in subset_with_deps:
             inferred_task = cgs_by_id[base_task.id]
+            current = backend.get_task(inferred_task.id)
+            inferred_task = preserve_unchanged_scores(current, inferred_task)
             now = clock.now()
             task_data = _with_prd_id(
                 inferred_task.model_dump(mode="json"), inferred_task.prd_id
@@ -939,7 +943,6 @@ def plan(
             # silently regress them. The task.created upsert above does NOT
             # touch status (Greptile PR #38 fix), so existing-task status
             # is preserved; we only need to promote fresh proposed tasks.
-            current = backend.get_task(inferred_task.id)
             if current is None or current.status.value == "proposed":
                 now = clock.now()
                 status_draft = EventDraft(
