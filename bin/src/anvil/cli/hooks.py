@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 from anvil.actors import ACTOR_AUTH_NOTICE
 from anvil.cli._actor_output import actor_flag_for_human, safe_actor_label
 from anvil.cli._helpers import (
+    _resolve_project_dir,
     _resolve_state_dir,
     legacy_workspace_hint,
     resolve_actor,
@@ -637,18 +638,14 @@ def _payload_cwd(payload: dict[str, object]) -> Path | None:
 
 
 def _project_cwd(cwd: Path | None) -> Path:
-    return (cwd or Path.cwd()).resolve()
+    return _resolve_project_dir(cwd)
 
 
 def _has_any_anvil_state(cwd: Path | None) -> bool:
-    project = _project_cwd(cwd)
-    home_raw = os.environ.get("HOME")
-    home = Path(home_raw).expanduser() if home_raw else Path.home()
-    return (
-        (project / ".anvil").is_dir()
-        or (project / "bin" / ".anvil").is_dir()
-        or (home / ".anvil" / "workspaces").is_dir()
-    )
+    try:
+        return _resolve_state_dir(cwd).is_dir()
+    except Exception:  # noqa: BLE001 - hook dispatchers must stay non-blocking
+        return False
 
 
 def _payload_tool_input(payload: dict[str, object]) -> dict[str, object]:
@@ -989,9 +986,8 @@ def hook_dispatch(
         None,
         "--cwd",
         help=(
-            "Project directory. Defaults to the directory in the hook payload. With "
-            "neither, state resolves from ANVIL_ROOT when set, else the current "
-            "directory, and the dispatcher's own project checks use the current directory."
+            "Project directory. Defaults to the directory in the hook payload, "
+            "then ANVIL_ROOT when set, else the current working directory."
         ),
         hidden=True,
     ),
