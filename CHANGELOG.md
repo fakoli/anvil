@@ -45,9 +45,10 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   A config git does not track is not read and is copied byte for byte as
   before. A tracked config that cannot be checked now stops the migration
   with `migration_failed`, the dry run included; before, it was copied like
-  any other file. That is one larger than 131072 characters, one that uses a
-  YAML alias (`*name`), one that cannot be loaded as a YAML mapping, and one
-  that cannot be written back without the settings. A workspace
+  any other file. That is one larger than 131072 characters, one nested
+  deeper than 32 levels, one that uses a YAML alias (`*name`), one that
+  cannot be loaded as a YAML mapping, and one whose other settings cannot be
+  written back as they were read once the three are taken out. A workspace
   that an earlier version migrated keeps what was copied then: if the legacy
   config was tracked, look for the three settings in the workspace's
   `config.yaml` (`anvil status` prints the state directory). In the tracked

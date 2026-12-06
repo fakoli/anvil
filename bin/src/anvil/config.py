@@ -1174,6 +1174,18 @@ def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     return _tracked_by_git(resolved)
 
 
+def _without_operator_only_keys(
+    data: dict[str, object],
+) -> tuple[dict[str, object], tuple[str, ...]]:
+    """*data* without the operator-only settings it sets, and their names."""
+    granted = tuple(
+        key for key in _OPERATOR_ONLY_KEYS if _grants_operator_only_key(data, key)
+    )
+    if not granted:
+        return data, ()
+    return {k: v for k, v in data.items() if k not in granted}, granted
+
+
 def _drop_repository_controlled_keys(
     data: dict[str, object], path: str | Path, resolved: Path
 ) -> tuple[dict[str, object], tuple[str, ...]]:
@@ -1183,36 +1195,61 @@ def _drop_repository_controlled_keys(
     Git is consulted only when the file actually sets one of the keys, so the
     common case costs nothing.
     """
-    granted = tuple(
-        key for key in _OPERATOR_ONLY_KEYS if _grants_operator_only_key(data, key)
-    )
+    reduced, granted = _without_operator_only_keys(data)
     if not granted or not _is_repository_controlled(path, resolved):
         return data, ()
-    return {k: v for k, v in data.items() if k not in granted}, granted
+    return reduced, granted
 
 
-# The config ``anvil init`` writes is about 12 kB. These bound what it can cost
-# to check one that is repository content before ``anvil migrate-workspace``
-# copies it.
+# The config ``anvil init`` writes is about 12 kB and three levels deep. These
+# bound what it can cost to check one that is repository content before
+# ``anvil migrate-workspace`` copies it.
 _MIGRATED_CONFIG_READ_LIMIT: Final[int] = 128 * 1024
 _MIGRATED_CONFIG_WRITE_LIMIT: Final[int] = 1024 * 1024
+_MIGRATED_CONFIG_NESTING_LIMIT: Final[int] = 32
 
 
 class _CannotCheck(ValueError):
-    """Why a config is refused before it is loaded; the text goes to the operator."""
+    """Why a config is refused by one of the limits; the text goes to the operator."""
 
 
-class _NoAliasLoader(yaml.SafeLoader):
-    """``SafeLoader`` that refuses a YAML alias.
+class _BoundedLoader(yaml.SafeLoader):
+    """``SafeLoader`` that refuses a YAML alias and deep nesting.
 
     With aliases a few hundred bytes can stand for gigabytes once they are
-    merged or written out. Without them a file costs in proportion to its size.
+    merged or written out, and each open level makes every token below it
+    dearer to read. Without both, a file costs in proportion to its size.
     """
+
+    _levels = 0
 
     def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
         if self.check_event(yaml.AliasEvent):
             raise _CannotCheck("it uses a YAML alias (*name)")
-        return super().compose_node(parent, index)
+        if self._levels == _MIGRATED_CONFIG_NESTING_LIMIT:
+            raise _CannotCheck(
+                f"it is nested deeper than {_MIGRATED_CONFIG_NESTING_LIMIT} levels"
+            )
+        self._levels += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._levels -= 1
+
+
+class _ExactDumper(yaml.SafeDumper):
+    """``SafeDumper`` that refuses a value it would not write back as it was read."""
+
+
+def _refuse_pairs(dumper: yaml.SafeDumper, data: tuple[object, ...]) -> yaml.Node:
+    # ``!!omap`` and ``!!pairs`` load as lists of tuples; the plain dumper
+    # writes a tuple as a list, which the loader then reads as another value.
+    raise _CannotCheck(
+        "it holds an !!omap or !!pairs value, which is not written back as it was read"
+    )
+
+
+_ExactDumper.add_representer(tuple, _refuse_pairs)
 
 
 class _BoundedText(io.StringIO):
@@ -1238,14 +1275,14 @@ def strip_operator_only_settings(
     its content is what is judged and rewritten, and *source* is where git is
     asked.
 
-    Git is asked first. The operator's own file is not read at all: nothing is
-    ever taken out of it. One that is repository content is read up to a size
-    limit, loaded without aliases and written back up to a size limit, so that
-    what a checkout holds cannot decide how long this takes.
+    Git is asked once, first. The operator's own file is not read at all:
+    nothing is ever taken out of it. One that is repository content is read up
+    to a size limit, loaded without aliases or deep nesting, and written back
+    up to a size limit, which bounds what the check can cost.
 
     Raises ``OSError`` when such a file cannot be read or written, and
-    ``ValueError`` when it cannot be checked or written back within those
-    bounds: what cannot be checked is not copied.
+    ``ValueError`` when it cannot be checked within those limits or cannot be
+    written back as it was read: what cannot be checked is not copied.
     """
     target = copy or Path(source)
     if not target.is_file():
@@ -1263,7 +1300,7 @@ def strip_operator_only_settings(
                 f"it is larger than {_MIGRATED_CONFIG_READ_LIMIT} characters"
             )
         data = _normalize_config_aliases(
-            _as_yaml_mapping(yaml.load(text, Loader=_NoAliasLoader), target)  # noqa: S506
+            _as_yaml_mapping(yaml.load(text, Loader=_BoundedLoader), target)  # noqa: S506
         )
     except OSError:
         raise
@@ -1278,12 +1315,13 @@ def strip_operator_only_settings(
             "your own configuration may hold. Change the file, or move it aside "
             "and migrate without it."
         ) from exc
-    reduced, dropped = _drop_repository_controlled_keys(data, source, resolved)
+    # Not through the wrapper that asks git: a second answer could differ.
+    reduced, dropped = _without_operator_only_keys(data)
     if dropped:
         written = _BoundedText()
         try:
             # Also without a copy: the dry run refuses what the migration would.
-            yaml.safe_dump(reduced, written, sort_keys=False)
+            yaml.dump(reduced, written, Dumper=_ExactDumper, sort_keys=False)
         except Exception as exc:  # noqa: BLE001 — a mapping that loads can still fail to dump
             reason = str(exc) if isinstance(exc, _CannotCheck) else type(exc).__name__
             raise ValueError(

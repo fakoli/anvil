@@ -742,7 +742,7 @@ def test_nothing_is_published_when_the_copy_cannot_be_checked_or_rewritten(
         def dump(*args: object, **kwargs: object) -> str:
             raise RecursionError("maximum recursion depth exceeded")
 
-        monkeypatch.setattr(yaml, "safe_dump", dump)
+        monkeypatch.setattr(yaml, "dump", dump)
     else:
         real_write = Path.write_bytes
 
@@ -834,6 +834,129 @@ def test_tracked_config_is_read_only_up_to_the_limit(
     assert asked == [_MIGRATED_CONFIG_READ_LIMIT + 1]
 
 
+@pytest.mark.parametrize("tag", ["!!omap", "!!pairs"])
+def test_tracked_config_is_written_back_as_it_was_read_or_not_at_all(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    """These tags load as lists of tuples, which the plain dumper writes as
+    lists of lists: another setting would arrive changed."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    body = _GRANTING_CONFIG + f"llm_model: {tag} [{{a: 1}}, {{b: 2}}]\n"
+    _legacy_with_config(repo, body, how="tracked")
+
+    for arguments in ((), ("--yes",)):
+        result = _run(repo, *arguments)
+        assert result.exit_code == 1, result.output
+        error = json.loads(result.stdout)["error"]
+        assert error["code"] == "migration_failed"
+        assert "could not be written back" in error["message"]
+        assert "!!omap or !!pairs" in error["message"]
+        assert _nothing_published(home)
+
+
+def test_tracked_config_with_such_a_value_and_nothing_to_hold_back_is_copied(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    body = _PLAIN_CONFIG + "llm_model: !!omap [{a: 1}, {b: 2}]\n"
+    _legacy_with_config(repo, body, how="tracked")
+
+    data = json.loads(_run(repo, "--yes").stdout)["data"]
+
+    assert (Path(data["target"]) / "config.yaml").read_text(encoding="utf-8") == body
+
+
+def test_text_that_is_not_ascii_arrives_as_it_was(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    body = _GRANTING_CONFIG.replace("project_name: demo", "project_name: d\u00e9mo \u2603")
+    _legacy_with_config(repo, body, how="tracked")
+
+    data = json.loads(_run(repo, "--yes").stdout)["data"]
+
+    assert data["operator_settings_not_copied"] == _OPERATOR_ONLY
+    config = load_merged_config(Path(data["target"]) / "config.yaml")
+    assert config.project_name == "d\u00e9mo \u2603"
+
+
+def test_tracked_config_that_is_not_utf8_stops_the_migration(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    repo.mkdir()
+    anvil = _legacy(repo)
+    (anvil / "config.yaml").write_bytes(_GRANTING_CONFIG.encode() + b"note: caf\xe9\n")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".anvil/config.yaml")
+    _git(repo, "commit", "-q", "-m", "state")
+
+    for arguments in ((), ("--yes",)):
+        result = _run(repo, *arguments)
+        assert result.exit_code == 1, result.output
+        assert "UnicodeDecodeError" in json.loads(result.stdout)["error"]["message"]
+        assert _nothing_published(home)
+
+
+def test_git_is_asked_once_about_the_config(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second answer could differ from the first; the first one decides."""
+    import anvil.config as config_module
+
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
+    answers = iter([True])
+    monkeypatch.setattr(
+        config_module, "_is_repository_controlled", lambda *_: next(answers, False)
+    )
+    copy = tmp_path / "copy.yaml"
+    copy.write_text(_GRANTING_CONFIG, encoding="utf-8")
+
+    held_back = config_module.strip_operator_only_settings(legacy / "config.yaml", copy)
+
+    assert list(held_back) == _OPERATOR_ONLY
+    assert "llm_allow_api" not in copy.read_text(encoding="utf-8")
+
+
+def test_the_limits_are_the_documented_ones_and_exact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import anvil.config as config_module
+
+    assert config_module._MIGRATED_CONFIG_READ_LIMIT == 131072
+    assert config_module._MIGRATED_CONFIG_WRITE_LIMIT == 1048576
+    assert config_module._MIGRATED_CONFIG_NESTING_LIMIT == 32
+    repo = tmp_path / "proj"
+    legacy = _legacy_with_config(repo, _GRANTING_CONFIG, how="tracked")
+    config = legacy / "config.yaml"
+
+    def check(body: str) -> tuple[str, ...]:
+        config.write_text(body, encoding="utf-8")
+        return config_module.strip_operator_only_settings(config)
+
+    # Size: the limit itself is accepted, one character more is not.
+    padding = "# " + "x" * (131072 - len(_GRANTING_CONFIG) - 3) + "\n"
+    assert len(_GRANTING_CONFIG + padding) == 131072
+    assert list(check(_GRANTING_CONFIG + padding)) == _OPERATOR_ONLY
+    with pytest.raises(ValueError, match="larger than 131072 characters"):
+        check(_GRANTING_CONFIG + "#" + padding)
+    # Nesting: the mapping, its value and thirty lists inside it make 32.
+    assert list(check(_GRANTING_CONFIG + "x: " + "[" * 31 + "]" * 31 + "\n")) == _OPERATOR_ONLY
+    with pytest.raises(ValueError, match="nested deeper than 32 levels"):
+        check(_GRANTING_CONFIG + "x: " + "[" * 32 + "]" * 32 + "\n")
+    # Writing back: the buffer takes the limit and not one character more.
+    written = config_module._BoundedText()
+    written.write("x" * 1048576)
+    with pytest.raises(ValueError, match="more than 1048576 characters"):
+        written.write("x")
+
+
 # Each cannot be checked at a cost that its size bounds. The last three load
 # with the plain loader: one alias can stand for far more than the file holds.
 _UNLOADABLE = {
@@ -846,6 +969,7 @@ _UNLOADABLE = {
     "larger_than_the_limit": _GRANTING_CONFIG + "# " + "x" * 140_000 + "\n",
 }
 _WHY_NOT_CHECKED = {
+    "nested_too_deep": "it is nested deeper than 32 levels",
     "alias": "it uses a YAML alias",
     "merge_of_an_alias": "it uses a YAML alias",
     "larger_than_the_limit": "it is larger than 131072 characters",
