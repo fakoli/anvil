@@ -15264,6 +15264,29 @@ class SqliteBackend:
                 f"task {task.id!r} prd_id={prd_id!r} does not match owning "
                 f"feature {task.feature_id!r} prd_id={feat_row[0]!r}"
             )
+        scores_json = json.dumps(data["scores"])
+        # Preserve persisted scores on re-plan when every field scoring reads
+        # is unchanged (#304); clear them when the incoming event supplies an
+        # explicit non-empty Score or when any scored field changed.
+        if task.scores == Score():
+            prev = conn.execute(
+                """
+                SELECT title, description, dependencies, conflict_groups,
+                       acceptance_criteria, likely_files, scores
+                  FROM tasks
+                 WHERE id = ?
+                """,
+                (task.id,),
+            ).fetchone()
+            if prev is not None and (
+                prev[0] == task.title
+                and prev[1] == task.description
+                and json.loads(prev[2]) == data["dependencies"]
+                and json.loads(prev[3]) == data["conflict_groups"]
+                and json.loads(prev[4]) == data["acceptance_criteria"]
+                and json.loads(prev[5]) == data["likely_files"]
+            ):
+                scores_json = prev[6]
         conn.execute(
             """
             INSERT INTO tasks
@@ -15313,7 +15336,7 @@ class SqliteBackend:
                 "task_type": data["task_type"],
                 "dependencies": json.dumps(data["dependencies"]),
                 "conflict_groups": json.dumps(data["conflict_groups"]),
-                "scores": json.dumps(data["scores"]),
+                "scores": scores_json,
                 "acceptance_criteria": json.dumps(data["acceptance_criteria"]),
                 "implementation_notes": json.dumps(data["implementation_notes"]),
                 "verification": json.dumps(data["verification"]),

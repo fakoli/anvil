@@ -1464,3 +1464,180 @@ class TestListOpenAndSummary:
         assert result.exit_code == 0
         assert "--open" in result.output
         assert "--summary" in result.output
+
+
+class TestPlanReRunScorePreservationAndReplay:
+    """Issue #304 — re-running `anvil plan` preserves scores when every field
+    scoring reads is unchanged, clears them when any scored field changed, and
+    keeps SQLite projection identical to full replay_from_empty().
+    """
+
+    @staticmethod
+    def _task_scores(state_dir: Path) -> dict[str, dict[str, Any]]:
+        from anvil.cli._helpers import _open_backend
+
+        backend = _open_backend(state_dir)
+        try:
+            return {t.id: t.scores.model_dump(mode="json") for t in backend.list_tasks()}
+        finally:
+            backend.close()
+
+    @staticmethod
+    def _replayed_scores(state_dir: Path) -> dict[str, dict[str, Any]]:
+        from anvil.clock import SystemClock
+        from anvil.state.sqlite import SqliteBackend
+
+        replay_db = str(state_dir / "replay_check.db")
+        events_path = str(state_dir / "events.jsonl")
+        replayed = SqliteBackend(
+            db_path=replay_db, events_path=events_path, clock=SystemClock()
+        )
+        replayed.initialize()
+        try:
+            replayed.replay_from_empty(events_path)
+            return {t.id: t.scores.model_dump(mode="json") for t in replayed.list_tasks()}
+        finally:
+            replayed.close()
+
+    def test_replan_unchanged_prd_preserves_scores_and_replay_matches(
+        self, tmp_path: Path
+    ) -> None:
+        assert _invoke_cmd(tmp_path, ["init", "--with-sample", "--name", "Replan Score"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["prd", "parse"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["plan", "--no-llm"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["score"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["review", "tasks"]).exit_code == 0
+
+        state_dir = tmp_path / ".anvil"
+        scores_before = self._task_scores(state_dir)
+        assert scores_before
+        for tid, score_data in scores_before.items():
+            assert score_data["complexity"] is not None, f"{tid} should be scored"
+
+        replan = _invoke_cmd(tmp_path, ["plan", "--no-llm"])
+        assert replan.exit_code == 0, replan.output
+
+        scores_after = self._task_scores(state_dir)
+        assert scores_after == scores_before
+        assert self._replayed_scores(state_dir) == scores_after
+
+    @pytest.mark.parametrize(
+        ("field_name", "new_value", "expect_cleared"),
+        [
+            ("title", "Changed Task Title", True),
+            ("description", "Changed body text that affects word-count and keyword scoring.", True),
+            ("dependencies", ["T002"], True),
+            ("conflict_groups", ["CG-CUSTOM"], True),
+            ("acceptance_criteria", ["Security permission check passes."], True),
+            ("likely_files", ["bin/src/anvil/state/schema.py"], True),
+            ("priority", "high", False),
+            ("implementation_notes", ["Clarifying note only"], False),
+        ],
+    )
+    def test_task_created_upsert_scored_vs_non_scored_field_changes_and_replay(
+        self,
+        tmp_path: Path,
+        field_name: str,
+        new_value: Any,
+        expect_cleared: bool,
+    ) -> None:
+        from anvil.cli._helpers import _open_backend
+        from anvil.clock import SystemClock
+        from anvil.planning.scoring import score_task
+        from anvil.state.models import EventDraft, Score
+
+        _do_init(tmp_path, name="Scored Fields Replay Test")
+        state_dir = tmp_path / ".anvil"
+        clock = SystemClock()
+        backend = _open_backend(state_dir)
+        try:
+            backend.append(EventDraft(
+                timestamp=clock.now(),
+                actor="test",
+                action="feature.created",
+                target_kind="feature",
+                target_id="F001",
+                payload_json={
+                    "id": "F001",
+                    "prd_id": "default",
+                    "title": "Feature 1",
+                    "description": "Feature desc",
+                    "status": "proposed",
+                    "requirements": [],
+                    "tasks": [],
+                },
+            ))
+            base_payload: dict[str, Any] = {
+                "id": "T001",
+                "feature_id": "F001",
+                "prd_id": "default",
+                "title": "Original Title",
+                "description": "Original body",
+                "status": "drafted",
+                "priority": "medium",
+                "task_type": "feature",
+                "dependencies": [],
+                "conflict_groups": [],
+                "scores": Score().model_dump(mode="json"),
+                "acceptance_criteria": ["Basic check"],
+                "implementation_notes": [],
+                "verification": {"commands": ["pytest -q"], "manual_steps": [], "required_evidence": []},
+                "likely_files": ["src/app.py"],
+                "parent_task_id": None,
+                "created_at": clock.now().isoformat(),
+                "updated_at": clock.now().isoformat(),
+            }
+            backend.append(EventDraft(
+                timestamp=clock.now(),
+                actor="test",
+                action="task.created",
+                target_kind="task",
+                target_id="T001",
+                payload_json=dict(base_payload),
+            ))
+            task_obj = backend.get_task("T001")
+            assert task_obj is not None
+            computed = score_task(task_obj)
+            backend.append(EventDraft(
+                timestamp=clock.now(),
+                actor="test",
+                action="task.scored",
+                target_kind="task",
+                target_id="T001",
+                payload_json={
+                    "task_id": "T001",
+                    "scores": {
+                        "complexity": computed.complexity,
+                        "parallelizability": computed.parallelizability,
+                        "context_load": computed.context_load,
+                        "blast_radius": computed.blast_radius,
+                        "review_risk": computed.review_risk,
+                        "agent_suitability": computed.agent_suitability,
+                    },
+                    "explanation": computed.explanation,
+                },
+            ))
+            scored_before = backend.get_task("T001")
+            assert scored_before is not None and scored_before.scores.complexity is not None
+
+            updated_payload = dict(base_payload)
+            updated_payload[field_name] = new_value
+            updated_payload["updated_at"] = clock.now().isoformat()
+            backend.append(EventDraft(
+                timestamp=clock.now(),
+                actor="test",
+                action="task.created",
+                target_kind="task",
+                target_id="T001",
+                payload_json=updated_payload,
+            ))
+        finally:
+            backend.close()
+
+        live_scores = self._task_scores(state_dir)
+        replayed_scores = self._replayed_scores(state_dir)
+        assert replayed_scores == live_scores
+        if expect_cleared:
+            assert live_scores["T001"] == Score().model_dump(mode="json")
+        else:
+            assert live_scores["T001"] == scored_before.scores.model_dump(mode="json")
