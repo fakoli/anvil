@@ -47,9 +47,10 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   with `migration_failed`, the dry run included; before, it was copied like
   any other file. That is one larger than 131072 characters, one nested
   deeper than 32 levels, one that uses a YAML alias (`*name`), one that
-  cannot be loaded as a YAML mapping, and, when the three have to be taken
-  out, one that holds an `!!omap`, `!!pairs` or `!!set` value (the rest
-  would not read back as it was) or cannot be written back at all. A workspace
+  cannot be loaded as a YAML mapping, and, when settings have to be taken
+  out, one that holds a non-empty `!!omap` or `!!pairs` value or a `!!set`
+  (the value types found to read back changed) or cannot be written back at
+  all. A workspace
   that an earlier version migrated keeps what was copied then: if the legacy
   config was tracked, look for the three settings in the workspace's
   `config.yaml` (`anvil status` prints the state directory). In the tracked
@@ -170,6 +171,14 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ### Fixed
 
+- `anvil claim` without `--worktree` was refused in a repository whose Git
+  directory is kept outside the checkout (`git init --separate-git-dir`),
+  although nothing had changed: with `claim_plan_changed` ("Git claim
+  preconditions changed after planning"), or, when `--branch` named the
+  branch the checkout is on, with `branch_checked_out_elsewhere`. Git lists
+  such a checkout under its Git directory, so the plan did not take the
+  checkout for the caller's own. `anvil claim --worktree` already worked
+  there.
 - `anvil install <harness> --rollback` ended in a `UnicodeDecodeError`
   traceback when the instruction file (`AGENTS.md`, for example) held bytes
   that are not UTF-8. When anvil's block is still intact in such a file,
