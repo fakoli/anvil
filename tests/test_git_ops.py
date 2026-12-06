@@ -1250,6 +1250,16 @@ class TestResolveClaimPlan:
         kept = apply_claim_plan(resumed, cwd=project)
         assert kept.branch_created is False
         assert _default_branch(project) == original_branch
+        compensate_claim_plan(kept, cwd=project)
+
+        # Only the caller's own record, and only for a shared-tree claim: a
+        # branch another worktree is on, and the caller's own branch for an
+        # isolated claim, are refused as they are everywhere else.
+        _git(project, "worktree", "add", "-b", "lw", str(tmp_path / "lw"), "HEAD")
+        for refused in ({"branch": "lw"}, {"branch": original_branch, "worktree": True}):
+            with pytest.raises(ClaimPlanError) as exc:
+                resolve_claim_plan("T004F", "Separate shared", cwd=project, **refused)
+            assert exc.value.code == "branch_checked_out_elsewhere"
 
     def test_git_observation_refuses_output_over_internal_cap(
         self,
