@@ -44,7 +44,7 @@ def _init(tmp_path: Path) -> None:
 def test_get_schema_version_matches_constant() -> None:
     """The public accessor returns the current SCHEMA_VERSION constant."""
     assert get_schema_version() == SCHEMA_VERSION
-    assert get_schema_version() == 26
+    assert get_schema_version() == 27
 
 
 def test_backend_get_schema_version_matches_constant(tmp_path: Path) -> None:
@@ -103,7 +103,7 @@ def test_v19_migration_adds_nullable_task_and_bundle_git_metadata(
     )
     migrated.initialize()
     try:
-        assert migrated.get_schema_version() == 26
+        assert migrated.get_schema_version() == 27
         conn = migrated._require_conn()  # noqa: SLF001
         for table in ("claims", "bundle_claims"):
             columns = {
@@ -150,7 +150,7 @@ def test_v21_migration_adds_nullable_root_set_claim_binding(
     )
     migrated.initialize()
     try:
-        assert migrated.get_schema_version() == SCHEMA_VERSION == 26
+        assert migrated.get_schema_version() == SCHEMA_VERSION == 27
         columns = {
             row[1]
             for row in migrated._require_conn().execute("PRAGMA table_info(claims)")  # noqa: SLF001
@@ -158,6 +158,186 @@ def test_v21_migration_adds_nullable_root_set_claim_binding(
         assert "root_set" in columns
     finally:
         migrated.close()
+
+
+def _setup_cli_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, num_tasks: int = 1
+) -> Path:
+    """Initialize a project via CLI with an approved PRD and ready task(s)."""
+    from anvil.cli._helpers import _resolve_state_dir
+
+    monkeypatch.chdir(tmp_path)
+    _init(tmp_path)
+    state_dir = _resolve_state_dir(tmp_path)
+    tasks_md = []
+    for idx in range(1, num_tasks + 1):
+        tid = f"T{idx:03d}"
+        tasks_md.append(
+            f"### {tid}: Task {tid}\n\n"
+            "**Feature:** F001\n\n"
+            "Body.\n\n"
+            "**Acceptance criteria:**\n\n- Ok.\n\n"
+            "**Verification:**\n\n- `echo ok`\n"
+        )
+    (state_dir / "prd.md").write_text(
+        "# PRD\n\n## Summary\n\nMigration and replay fixture.\n\n"
+        "## Goals\n\n- Verify schema v27.\n\n"
+        "## Requirements\n\n- R001: Persist observed files.\n\n"
+        "## Features\n\n### F001: Core\n\n**Requirements:** R001\n\n"
+        "## Tasks\n\n" + "\n".join(tasks_md),
+        encoding="utf-8",
+    )
+    for cmd in (
+        ["prd", "parse"],
+        ["prd", "review"],
+        ["prd", "review", "--approve"],
+        ["plan", "--no-llm"],
+        ["score"],
+        ["review", "tasks"],
+    ):
+        res = _invoke(tmp_path, cmd)
+        assert res.exit_code == 0, f"{cmd}: {res.output}"
+    return state_dir
+
+
+def test_v26_migration_adds_nullable_observed_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The additive v26->v27 migration adds evidence.observed_files and
+    preserves historical evidence projections and their review digests."""
+    import sqlite3
+
+    from anvil.cli._helpers import _resolve_project_dir
+    from anvil.clock import SystemClock
+    from anvil.state.hashing import domain_separated_sha256
+    from anvil.state.models import supporting_evidence_digest
+    from anvil.state.sqlite import SqliteBackend
+
+    state_dir = _setup_cli_project(tmp_path, monkeypatch, num_tasks=1)
+    assert _invoke(tmp_path, ["claim", "T001", "--actor", "agent-a"]).exit_code == 0
+    sub_res = _invoke(
+        tmp_path,
+        ["submit", "T001", "--actor", "agent-a", "--commands", "echo ok", "--files-changed", "src/a.py"],
+    )
+    assert sub_res.exit_code == 0, sub_res.output
+
+    events_path = state_dir / "events.jsonl"
+    db_path = state_dir / "state.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("ALTER TABLE evidence DROP COLUMN observed_files")
+        conn.execute("PRAGMA user_version = 26")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = SqliteBackend(
+        db_path=str(db_path),
+        events_path=str(events_path),
+        clock=SystemClock(),
+        project_root=_resolve_project_dir(tmp_path),
+    )
+    migrated.initialize()
+    try:
+        assert migrated.get_schema_version() == SCHEMA_VERSION == 27
+        columns = {
+            row[1]
+            for row in migrated._require_conn().execute("PRAGMA table_info(evidence)")  # noqa: SLF001
+        }
+        assert "observed_files" in columns
+        ev = migrated.get_latest_evidence("T001")
+        assert ev is not None
+        assert ev.observed_files is None
+        pre_v27_payload = ev.model_dump(mode="json")
+        pre_v27_payload.pop("observed_files", None)
+        assert supporting_evidence_digest(ev) == domain_separated_sha256(
+            b"anvil.task-review-evidence.v1\0", pre_v27_payload
+        )
+    finally:
+        migrated.close()
+
+
+def test_v27_observed_files_replay_equivalence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay rebuild matches live state across omitted/pre-v27 observed_files
+    and v27 persisted observed_files evidence submissions (#299)."""
+    import subprocess
+
+    from anvil.cli._helpers import _open_backend, _resolve_project_dir
+    from anvil.clock import SystemClock
+    from anvil.state.snapshot import serialize_state
+    from anvil.state.sqlite import SqliteBackend
+
+    subprocess.run(["git", "init", "-b", "main", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "user.email", "tests@example.invalid"], cwd=tmp_path, check=True
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Anvil Tests"], cwd=tmp_path, check=True
+    )
+    (tmp_path / "README.md").write_text("init\n", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text(".anvil/\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md", ".gitignore"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "initial"], cwd=tmp_path, check=True)
+
+    state_dir = _setup_cli_project(tmp_path, monkeypatch, num_tasks=2)
+
+    # T001: claimed on main with no committed diff -> observed_files omitted/None,
+    # then accepted so supporting_evidence_digest binds pre-v27 evidence shape.
+    assert _invoke(tmp_path, ["claim", "T001", "--actor", "agent-a"]).exit_code == 0
+    sub1 = _invoke(
+        tmp_path,
+        ["submit", "T001", "--actor", "agent-a", "--commands", "echo ok", "--files-changed", "src/a.py"],
+    )
+    assert sub1.exit_code == 0, sub1.output
+    app1 = _invoke(tmp_path, ["apply", "T001", "--approve", "--reviewer", "human"])
+    assert app1.exit_code == 0, app1.output
+
+    # T002: branch with real committed changes -> observed_files persisted.
+    subprocess.run(["git", "checkout", "-b", "agent/t002"], cwd=tmp_path, check=True, capture_output=True)
+    assert _invoke(tmp_path, ["claim", "T002", "--actor", "agent-b"]).exit_code == 0
+    (tmp_path / "src").mkdir(exist_ok=True)
+    (tmp_path / "tests").mkdir(exist_ok=True)
+    (tmp_path / "src" / "b.py").write_text("b = 1\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_b.py").write_text("def test_b(): pass\n", encoding="utf-8")
+    subprocess.run(["git", "add", "src/b.py", "tests/test_b.py"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "t002 work"], cwd=tmp_path, check=True)
+    sub2 = _invoke(
+        tmp_path,
+        ["submit", "T002", "--actor", "agent-b", "--commands", "echo ok", "--files-changed", "src/b.py"],
+    )
+    assert sub2.exit_code == 0, sub2.output
+
+    events_path = state_dir / "events.jsonl"
+    live = _open_backend(state_dir, project_root=_resolve_project_dir(tmp_path))
+    try:
+        ev1 = live.get_latest_evidence("T001")
+        ev2 = live.get_latest_evidence("T002")
+        assert ev1 is not None and ev1.observed_files is None
+        assert ev2 is not None and ev2.observed_files == ["src/b.py", "tests/test_b.py"]
+        live_snapshot = serialize_state(live)
+    finally:
+        live.close()
+
+    rebuilt = SqliteBackend(
+        db_path=str(state_dir / "rebuilt.db"),
+        events_path=str(events_path),
+        clock=SystemClock(),
+        project_root=_resolve_project_dir(tmp_path),
+    )
+    try:
+        rebuilt.replay_from_empty(str(events_path))
+        assert serialize_state(rebuilt) == live_snapshot
+        rebuilt_ev1 = rebuilt.get_latest_evidence("T001")
+        rebuilt_ev2 = rebuilt.get_latest_evidence("T002")
+        assert rebuilt_ev1 is not None and rebuilt_ev1.observed_files is None
+        assert rebuilt_ev2 is not None and rebuilt_ev2.observed_files == [
+            "src/b.py",
+            "tests/test_b.py",
+        ]
+    finally:
+        rebuilt.close()
 
 
 # ---------------------------------------------------------------------------

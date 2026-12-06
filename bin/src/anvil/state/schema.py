@@ -96,12 +96,13 @@ Version history
 - v25: persisted bundle execution scope on the winning coordinator claim.
   The nullable additive column preserves unscoped bundle history.
 - v26: combined withdrawal and Kanban engine semantics; older readers fail closed.
+- v27: persisted git-observed changed files on submitted evidence (#299).
 """
 
 from __future__ import annotations
 
-# Schema 25 readers lack withdrawal semantics and must reject combined State.
-SCHEMA_VERSION: int = 26
+# Schema 26 readers lack observed_files column semantics on evidence.
+SCHEMA_VERSION: int = 27
 
 
 def get_schema_version() -> int:
@@ -418,6 +419,7 @@ CREATE TABLE IF NOT EXISTS evidence (
     known_limitations   TEXT,
     proofs              TEXT NOT NULL DEFAULT '[]',
     category            TEXT NOT NULL DEFAULT 'completion',
+    observed_files      TEXT,
     submitted_at        TEXT NOT NULL,
     submitted_by        TEXT NOT NULL
 );
@@ -516,7 +518,7 @@ CREATE TABLE IF NOT EXISTS conflict_groups (
 -- Informational only: ``_apply_ddl`` strips this line and stamps the version
 -- from ``SCHEMA_VERSION`` at runtime, but keep it in lockstep with the constant
 -- so anyone running this DDL by hand gets the right version.
-PRAGMA user_version = 26;
+PRAGMA user_version = 27;
 """
 
 

@@ -862,7 +862,8 @@ not create a typed command proof or satisfy `required_proofs`.
   ],
   "hook_command_proofs": [],
   "missing_claim_bound_proofs": [],
-  "missing_legacy_evidence": []
+  "missing_legacy_evidence": [],
+  "observed_files": ["src/foo.py"]
 }
 ```
 
@@ -875,7 +876,9 @@ describes validated imports without echoing their bounded output bytes;
 `claim_id`, `generation`, `actor`, `semantic_digest`, and
 `source: "hook_claim_bound"` audit metadata;
 `missing_claim_bound_proofs` and `missing_legacy_evidence` keep typed proof gaps
-distinct from descriptive evidence gaps.
+distinct from descriptive evidence gaps. `observed_files` persists and returns
+the committed changed files observed on the task's claim branch at submission
+(capped at 200 entries, or `null` when git observation was skipped).
 
 `next_ready` names the next claimable task now that this one has left the active set —
 respecting dependencies, active claims, conflict groups, and file-conflict exclusions

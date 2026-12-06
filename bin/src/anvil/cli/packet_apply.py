@@ -363,16 +363,22 @@ def _observed_files_block(
     backend: Backend,
     cwd: Path | None,
     merge_block: dict[str, Any] | None = None,
+    *,
+    claim: Any = None,
+    reported_files: list[str] | None = None,
 ) -> dict[str, object]:
     """Files the task's branch committed since its base, compared with the
     claim's ``expected_files`` and the evidence's ``files_changed`` (#299).
 
-    Report-only and advisory: nothing is stored, and whatever goes wrong the
-    result is ``{"skipped": reason}``, never an exception in `submit` or
-    `apply`. Uncommitted work is not observed.
+    Advisory report block (and at ``submit``, the source of the persisted
+    ``observed_files`` list on the evidence record): whatever goes wrong the
+    result is ``{"skipped": reason}``, never an exception in ``submit`` or
+    ``apply``. Uncommitted work is not observed.
 
-    The scope, the reported list and the branch come from the task's latest
-    evidence and the claim it was submitted under; a claim with no recorded
+    The scope, the reported list and the branch come from *claim* and
+    *reported_files* when supplied (during ``submit`` before the event is
+    appended), or from the task's latest evidence and the claim it was submitted
+    under; a claim with no recorded
     branch falls back to the merge check's lookup. *merge_block* is the report
     ``_merge_check_block`` built, whose base is reused. Without one (`submit`;
     `apply` with ``merge_check: off`` or ``--reject``), or when it found no
@@ -403,8 +409,13 @@ def _observed_files_block(
             resolve_base,
         )
 
-        evidence = backend.get_latest_evidence(task_id)
-        claim = backend.get_claim(evidence.claim_id) if evidence is not None else None
+        evidence = (
+            backend.get_latest_evidence(task_id)
+            if claim is None or reported_files is None
+            else None
+        )
+        if claim is None:
+            claim = backend.get_claim(evidence.claim_id) if evidence is not None else None
         if claim is not None and (
             claim.bundle_claim_id is not None or claim.root_set is not None
         ):
@@ -472,7 +483,11 @@ def _observed_files_block(
                 claim.expected_files if claim is not None else [],
                 [
                     _project_relative(path, tops, prefix)
-                    for path in (evidence.files_changed if evidence is not None else [])
+                    for path in (
+                        reported_files
+                        if reported_files is not None
+                        else (evidence.files_changed if evidence is not None else [])
+                    )
                 ],
             ),
         }
@@ -1269,6 +1284,23 @@ def submit(
                 "The claim gate will treat command proofs as unmet."
             )
 
+        # #299 — what the claim branch really committed, against the claim's
+        # scope and the list being reported. Advisory and non-fatal; computed
+        # once before appending so the event and evidence row persist the
+        # observed list without fetching.
+        observed_files = _observed_files_block(
+            task_id,
+            backend,
+            cwd,
+            claim=task_claim,
+            reported_files=files_list,
+        )
+        persisted_observed_files: list[str] | None = (
+            [str(path) for path in observed_files["files"]]
+            if isinstance(observed_files.get("files"), list)
+            else None
+        )
+
         payload: dict[str, object] = {
             "task_id": task_id,
             "claim_id": task_claim.id,
@@ -1285,6 +1317,11 @@ def submit(
             "screenshots": screenshots_list,
             "known_limitations": known_limitations,
             "proofs": [p.model_dump(mode="json") for p in all_command_proofs],
+            **(
+                {"observed_files": persisted_observed_files}
+                if persisted_observed_files is not None
+                else {}
+            ),
         }
 
         draft = EventDraft(
@@ -1319,11 +1356,6 @@ def submit(
         # Fetch the fresh task state and evidence for gates summary.
         fresh_task = backend.get_task(task_id)
 
-        # #299 — what the claim branch really committed, against the claim's
-        # scope and the list just reported (both read back from the evidence
-        # recorded above). Advisory; submit never fetches.
-        observed_files = _observed_files_block(task_id, backend, cwd)
-
         # T014: compute the next claimable task while the backend is still open
         # (the JSON envelope is emitted after the finally-block closes it). The
         # suggestion is dep/claim/conflict-group/file-overlap aware, and the
@@ -1357,6 +1389,7 @@ def submit(
                 known_limitations=known_limitations,
                 proofs=all_command_proofs,
                 category=category,
+                observed_files=persisted_observed_files,
                 submitted_at=now,
                 submitted_by=resolved_actor,
             )

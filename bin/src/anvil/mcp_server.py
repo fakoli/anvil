@@ -595,6 +595,7 @@ class EvidenceResponse(BaseModel):
     hook_command_proofs: list[dict[str, Any]] = Field(default_factory=list)
     missing_claim_bound_proofs: list[str] = Field(default_factory=list)
     missing_legacy_evidence: list[str] = Field(default_factory=list)
+    observed_files: list[str] | None = None
 
 
 class ConflictEntry(BaseModel):
@@ -2179,6 +2180,22 @@ def submit_completion_evidence(
                     f"command_proof_error[{exc.code}]: {exc}"
                 ) from exc
 
+        from anvil.cli.packet_apply import _observed_files_block
+
+        observed_block = _observed_files_block(
+            task_id,
+            backend,
+            Path(cwd) if cwd else None,
+            claim=active_claim,
+            reported_files=files_changed,
+        )
+        raw_observed = observed_block.get("files")
+        persisted_observed_files: list[str] | None = (
+            [str(path) for path in raw_observed]
+            if isinstance(raw_observed, list)
+            else None
+        )
+
         evidence_id = "EV" + uuid.uuid4().hex[:8].upper()
 
         with backend.claim_operation_lock():
@@ -2224,6 +2241,11 @@ def submit_completion_evidence(
                         p.model_dump(mode="json")
                         for p in [*command_proofs, *claim_bound_proofs]
                     ],
+                    **(
+                        {"observed_files": persisted_observed_files}
+                        if persisted_observed_files is not None
+                        else {}
+                    ),
                 },
             )
 
@@ -2299,6 +2321,11 @@ def submit_completion_evidence(
             hook_command_proofs=hook_command_proof_receipts,
             missing_claim_bound_proofs=missing_claim_bound_proofs,
             missing_legacy_evidence=missing_legacy_evidence,
+            observed_files=(
+                evidence_obj.observed_files
+                if evidence_obj is not None
+                else persisted_observed_files
+            ),
         )
     finally:
         backend.close()

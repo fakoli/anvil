@@ -3626,7 +3626,7 @@ class SqliteBackend:
             "SELECT id, task_id, claim_id, commands_run, output_excerpt, "
             "files_changed, pr_url, commit_sha, screenshots, "
             "known_limitations, submitted_at, submitted_by, proofs, "
-            "category "
+            "category, observed_files "
             "FROM evidence ORDER BY id ASC"
         ).fetchall()
         return [self._row_to_evidence(row) for row in rows]
@@ -3910,7 +3910,8 @@ class SqliteBackend:
             "SELECT e.id, e.task_id, e.claim_id, e.commands_run, "
             "e.output_excerpt, e.files_changed, e.pr_url, e.commit_sha, "
             "e.screenshots, e.known_limitations, e.submitted_at, "
-            "e.submitted_by, e.proofs, e.category FROM evidence AS e "
+            "e.submitted_by, e.proofs, e.category, e.observed_files "
+            "FROM evidence AS e "
             "LEFT JOIN events AS ev ON ev.action = 'evidence.submitted' "
             "AND ev.target_id = e.task_id "
             "AND json_extract(ev.payload_json, '$.evidence_id') = e.id "
@@ -5449,6 +5450,16 @@ class SqliteBackend:
         """Fence schema-25 readers that do not understand bundle withdrawal."""
         del conn
 
+    def _m_to_v27(self, conn: sqlite3.Connection) -> None:
+        """v26 -> v27: persist observed changed files on evidence rows (#299)."""
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_evidence_observed_files_column(conn)
+        except BaseException:
+            self._safe_rollback(conn)
+            raise
+        conn.execute("COMMIT")
+
     _MIGRATIONS: list[tuple[int, Any]] = [
         (2, _m_to_v3),
         (3, _m_to_v4),
@@ -5474,7 +5485,17 @@ class SqliteBackend:
         (23, _m_to_v24),
         (24, _m_to_v25),
         (25, _m_to_v26),
+        (26, _m_to_v27),
     ]
+
+    @staticmethod
+    def _ensure_evidence_observed_files_column(conn: sqlite3.Connection) -> None:
+        """ALTER evidence ADD COLUMN observed_files if it is missing (v27, idempotent)."""
+        try:
+            conn.execute("ALTER TABLE evidence ADD COLUMN observed_files TEXT")
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
 
     @staticmethod
     def _ensure_events_seq_column(conn: sqlite3.Connection) -> None:
@@ -14380,6 +14401,12 @@ class SqliteBackend:
         # model_dump(mode="json") round-trips losslessly.
         proofs_json = json.dumps([p.model_dump(mode="json") for p in payload.proofs])
 
+        observed_files_json = (
+            json.dumps(payload.observed_files)
+            if payload.observed_files is not None
+            else None
+        )
+
         # INSERT OR IGNORE: idempotent on replay — duplicate evidence.submitted
         # events (after crash mid-transaction) do not produce duplicate rows.
         conn.execute(
@@ -14388,9 +14415,9 @@ class SqliteBackend:
                 (id, task_id, claim_id, commands_run, output_excerpt,
                  files_changed, pr_url, commit_sha, screenshots,
                  known_limitations, proofs, category, submitted_at,
-                 submitted_by)
+                 submitted_by, observed_files)
             VALUES
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 evidence_id,
@@ -14407,6 +14434,7 @@ class SqliteBackend:
                 payload.category or "completion",
                 timestamp,
                 submitted_by,
+                observed_files_json,
             ),
         )
 
@@ -14705,15 +14733,20 @@ class SqliteBackend:
     ) -> None:
         """Restore the missing projection of one verified legacy evidence fact."""
         proofs_json = json.dumps([proof.model_dump(mode="json") for proof in evidence.proofs])
+        observed_files_json = (
+            json.dumps(evidence.observed_files)
+            if evidence.observed_files is not None
+            else None
+        )
         conn.execute(
             """
             INSERT INTO evidence
                 (id, task_id, claim_id, commands_run, output_excerpt,
                  files_changed, pr_url, commit_sha, screenshots,
                  known_limitations, proofs, category, submitted_at,
-                 submitted_by)
+                 submitted_by, observed_files)
             VALUES
-                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 evidence.evidence_id,
@@ -14730,6 +14763,7 @@ class SqliteBackend:
                 evidence.category or "completion",
                 evidence_timestamp,
                 evidence.submitted_by,
+                observed_files_json,
             ),
         )
         transitioned = conn.execute(
@@ -15621,6 +15655,7 @@ class SqliteBackend:
           0:id  1:task_id  2:claim_id  3:commands_run  4:output_excerpt
           5:files_changed  6:pr_url  7:commit_sha  8:screenshots
           9:known_limitations  10:submitted_at  11:submitted_by  12:proofs
+          13:category  14:observed_files
         ``proofs`` is index 12 (appended last) so the pre-v6 indices are stable;
         ``len(row) <= 12`` tolerates a row read before the v6 column landed.
         """
@@ -15641,6 +15676,10 @@ class SqliteBackend:
         category = EvidenceCategory(
             row[13] if len(row) > 13 and row[13] else "completion"
         )
+        observed_files_raw = row[14] if len(row) > 14 else None
+        observed_files = (
+            json.loads(observed_files_raw) if observed_files_raw is not None else None
+        )
         return _Evidence(
             id=row[0],
             task_id=row[1],
@@ -15654,6 +15693,7 @@ class SqliteBackend:
             known_limitations=row[9],
             proofs=proofs,
             category=category,
+            observed_files=observed_files,
             submitted_at=submitted_at,
             submitted_by=row[11],
         )

@@ -2275,6 +2275,9 @@ class Evidence(BaseModel):
     category: EvidenceCategory = EvidenceCategory.completion
     submitted_at: datetime.datetime
     submitted_by: str
+    # Issue #299: repository-observed changed files captured at submission
+    # (None when skipped or recorded prior to v27).
+    observed_files: list[str] | None = None
 
     @field_validator("submitted_at", mode="after")
     @classmethod
@@ -2346,9 +2349,13 @@ def supporting_evidence_digest(evidence: Evidence) -> str:
     """Return the stable digest binding a review to persisted evidence bytes."""
     from anvil.state.hashing import domain_separated_sha256
 
+    dumped = evidence.model_dump(mode="json")
+    # Preserve pre-v27 review digests when observed_files is absent/None.
+    if evidence.observed_files is None:
+        dumped.pop("observed_files", None)
     return domain_separated_sha256(
         b"anvil.task-review-evidence.v1\0",
-        evidence.model_dump(mode="json"),
+        dumped,
     )
 
 
