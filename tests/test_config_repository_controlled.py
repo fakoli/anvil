@@ -562,6 +562,61 @@ def test_stand_in_for_git_is_not_an_answer(
     _assert_grants_dropped(load_merged_config(config_path))
 
 
+def test_tracked_link_before_a_parent_step_is_still_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``hop/..`` is not "stay here" when ``hop`` is a link: the path goes
+    through the link first. Taking ``..`` out as text would skip it."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    outside = tmp_path / "outside"
+    (outside / "sub").mkdir(parents=True)
+    (outside / "state").mkdir()
+    (outside / "state" / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    try:
+        (repo / "hop").symlink_to(outside / "sub", target_is_directory=True)
+        (proj / ".anvil").symlink_to(
+            f"{repo}/hop/../state", target_is_directory=True
+        )
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", "hop")
+    _git(repo, "commit", "-q", "-m", "state")
+
+    # In the target of the operator's own link, and in the path as given.
+    _assert_grants_dropped(load_merged_config(proj / ".anvil" / "config.yaml"))
+    _assert_grants_dropped(
+        load_merged_config(f"{repo}/hop/../state/config.yaml")
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs '*' in a file name")
+def test_untracked_config_below_a_pattern_named_directory_keeps_working(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read as a pattern, ``st*r`` would match the tracked config under
+    ``star`` and refuse the operator's own file."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "repo"
+    for name in ("star", "st*r"):
+        (repo / name / ".anvil").mkdir(parents=True)
+        (repo / name / ".anvil" / "config.yaml").write_text(
+            _BASE + _GRANTS, encoding="utf-8"
+        )
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", "star")
+    _git(repo, "commit", "-q", "-m", "state")
+
+    config = load_merged_config(repo / "st*r" / ".anvil" / "config.yaml")
+
+    assert config.llm_allow_api is True
+    assert config.repository_controlled_keys_ignored == ()
+
+
 def test_links_that_cannot_be_followed_are_not_trusted(tmp_path: Path) -> None:
     """A config behind such links cannot be read at all; the check itself
     must still not answer "the operator's own"."""
