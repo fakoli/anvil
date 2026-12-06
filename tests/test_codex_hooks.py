@@ -489,3 +489,200 @@ def test_heartbeat_only_renews_own_actor_claims(
     assert r.exit_code == 0
     assert agent_claim.id in renewed
     assert other_claim.id not in renewed  # NEVER renew another actor's lease
+
+
+def _init_anvil_root_project(proj: Path, monkeypatch) -> tuple[str, Path]:
+    """Create a local-layout project at *proj* with one active short-lease claim."""
+    import datetime
+
+    from anvil.claims.manager import ClaimManager
+    from anvil.cli._helpers import _open_backend
+    from anvil.clock import SystemClock
+    from anvil.workflows.tasks import create_workflow_task
+
+    proj.mkdir(parents=True, exist_ok=True)
+    with monkeypatch.context() as patch:
+        patch.setenv("ANVIL_STATE_LAYOUT", "local")
+        patch.delenv("ANVIL_ROOT", raising=False)
+        patch.chdir(proj)
+        res = runner.invoke(app, ["init", "--with-sample", "--name", "HookRoot"])
+        assert res.exit_code == 0, res.output
+
+    state_dir = proj / ".anvil"
+    events_path = state_dir / "events.jsonl"
+    clock = SystemClock()
+    backend = _open_backend(state_dir)
+    try:
+        now = clock.now()
+        tid = create_workflow_task(
+            backend,
+            title="Hook task",
+            description="d",
+            actor="owner",
+            clock=clock,
+            likely_files=["src/app.py"],
+        )
+        # Claim with a 1-minute lease so a later heartbeat visibly advances expiry.
+        claim = ClaimManager(
+            backend, clock, actor="owner", default_lease_minutes=1.0
+        ).claim(tid, expected_files=["src/app.py"]).claim
+        assert claim.lease_expires_at <= now + datetime.timedelta(minutes=2)
+        return claim.id, events_path
+    finally:
+        backend.close()
+
+
+def test_dispatch_handlers_honor_anvil_root_from_other_dir_without_home_workspaces(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Issue #344: all four dispatchers honor ANVIL_ROOT from another cwd even
+    when ~/.anvil/workspaces does not exist."""
+    from anvil.cli._helpers import _open_backend
+
+    proj = tmp_path / "proj"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    scratch_home = tmp_path / "home"
+    scratch_home.mkdir()
+    assert not (scratch_home / ".anvil" / "workspaces").exists()
+
+    monkeypatch.setenv("HOME", str(scratch_home))
+    monkeypatch.setenv("USERPROFILE", str(scratch_home))
+    claim_id, events_path = _init_anvil_root_project(proj, monkeypatch)
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+    monkeypatch.setenv("ANVIL_ROOT", str(proj))
+    monkeypatch.chdir(elsewhere)
+
+    assert hooks_mod._outside_project(str(proj / "src" / "app.py"), None) is False
+    assert hooks_mod._outside_project(str(elsewhere / "other.py"), None) is True
+
+    # 1. check-claim warns when a different actor edits the claimed file.
+    r_check = runner.invoke(
+        app,
+        ["hook", "dispatch", "check-claim"],
+        input=json.dumps(
+            {
+                "tool_name": "Edit",
+                "tool_input": {"path": "src/app.py"},
+                "session_id": "intruder",
+            }
+        ),
+        catch_exceptions=False,
+    )
+    assert r_check.exit_code == 0
+    assert "[anvil:check-claim] WARNING:" in r_check.stderr
+    assert claim_id in r_check.stderr
+
+    # 2. record-file-change records a file_changed event in proj/.anvil/events.jsonl.
+    before_events = events_path.read_text(encoding="utf-8").splitlines()
+    r_record = runner.invoke(
+        app,
+        ["hook", "dispatch", "record-file-change"],
+        input=json.dumps(
+            {
+                "tool_name": "Edit",
+                "tool_input": {"path": "src/app.py"},
+                "session_id": "owner",
+            }
+        ),
+        catch_exceptions=False,
+    )
+    assert r_record.exit_code == 0
+    after_events = events_path.read_text(encoding="utf-8").splitlines()
+    assert len(after_events) == len(before_events) + 1
+    assert json.loads(after_events[-1])["action"] == "file_changed"
+
+    # 3. capture-evidence buffers command proof under proj/.anvil/.evidence-buffer/.
+    monkeypatch.setenv("ANVIL_CLAIM_ID", claim_id)
+    r_capture = runner.invoke(
+        app,
+        ["hook", "dispatch", "capture-evidence"],
+        input=json.dumps(
+            {
+                "tool_input": {"command": "pytest -q"},
+                "tool_response": {"stdout": "1 passed", "stderr": "", "exit_code": 0},
+                "session_id": "owner",
+            }
+        ),
+        catch_exceptions=False,
+    )
+    assert r_capture.exit_code == 0
+    buffer_dir = proj / ".anvil" / ".evidence-buffer"
+    assert buffer_dir.is_dir()
+    assert any(buffer_dir.glob("*.json"))
+
+    # 4. heartbeat renews the active claim in proj/.anvil/state.db.
+    backend = _open_backend(proj / ".anvil")
+    try:
+        before_expiry = backend.get_claim(claim_id).lease_expires_at
+    finally:
+        backend.close()
+
+    monkeypatch.setenv("ANVIL_ACTOR", "owner")
+    r_hb = runner.invoke(
+        app,
+        ["hook", "dispatch", "heartbeat"],
+        input="{}",
+        catch_exceptions=False,
+    )
+    assert r_hb.exit_code == 0
+
+    backend = _open_backend(proj / ".anvil")
+    try:
+        after_claim = backend.get_claim(claim_id)
+        assert after_claim.lease_expires_at > before_expiry
+    finally:
+        backend.close()
+
+
+def test_dispatch_handlers_stay_non_blocking_on_missing_anvil_root(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Issue #344: an uninitialized/bad ANVIL_ROOT with no ~/.anvil/workspaces
+    exits 0 with no traceback and no stderr error for all four handlers."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    missing = tmp_path / "no-state-here"
+    missing.mkdir()
+    scratch_home = tmp_path / "home"
+    scratch_home.mkdir()
+    assert not (scratch_home / ".anvil" / "workspaces").exists()
+
+    monkeypatch.setenv("HOME", str(scratch_home))
+    monkeypatch.setenv("USERPROFILE", str(scratch_home))
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+    monkeypatch.setenv("ANVIL_ROOT", str(missing))
+    monkeypatch.chdir(elsewhere)
+
+    payloads = {
+        "check-claim": {"tool_name": "Edit", "tool_input": {"path": "a.py"}, "session_id": "s"},
+        "record-file-change": {"tool_name": "Edit", "tool_input": {"path": "a.py"}, "session_id": "s"},
+        "capture-evidence": {
+            "tool_input": {"command": "pytest -q"},
+            "tool_response": {"stdout": "", "stderr": "", "exit_code": 0},
+            "session_id": "s",
+        },
+        "heartbeat": {"session_id": "s"},
+    }
+    for handler, payload in payloads.items():
+        res = runner.invoke(
+            app,
+            ["hook", "dispatch", handler],
+            input=json.dumps(payload),
+            catch_exceptions=False,
+        )
+        assert res.exit_code == 0, (handler, res.output)
+        assert res.stdout == "", (handler, res.stdout)
+        assert res.stderr == "", (handler, res.stderr)
+
+        # Antigravity payloads still get their expected non-blocking JSON response.
+        ag_res = runner.invoke(
+            app,
+            ["hook", "dispatch", handler],
+            input=json.dumps({"hookEventName": "PreToolUse", "conversationId": "c1", **payload}),
+            catch_exceptions=False,
+        )
+        assert ag_res.exit_code == 0, (handler, ag_res.output)
+        expected_out = {"decision": "allow"} if handler == "check-claim" else {}
+        assert json.loads(ag_res.stdout) == expected_out
+        assert ag_res.stderr == ""
