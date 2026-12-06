@@ -50,7 +50,7 @@ import typer
 
 from anvil.claims.conflicts import surface_key
 from anvil.cli._actor_output import safe_actor_label
-from anvil.cli._helpers import _resolve_state_dir
+from anvil.cli._helpers import _resolve_project_dir, _resolve_state_dir
 from anvil.cli._json import JSON_OPTION, emit_success, fail, fail_with
 from anvil.git_ops.freshness import (
     FreshnessReport,
@@ -510,9 +510,8 @@ def merge_check(
         None,
         "--cwd",
         help=(
-            "Project directory. Without it, state resolves from ANVIL_ROOT when set, "
-            "else the current working directory, and the git checks run in the "
-            "current working directory either way."
+            "Project directory. Defaults to ANVIL_ROOT when set, else the "
+            "current working directory."
         ),
         hidden=True,
     ),
@@ -536,7 +535,7 @@ def merge_check(
     """
     from anvil.cli._helpers import StateRootError, _open_backend
 
-    project_root = (cwd or Path.cwd()).resolve()
+    project_root = _resolve_project_dir(cwd)
 
     try:
         state_dir = _resolve_state_dir(cwd)
@@ -552,7 +551,7 @@ def merge_check(
         typer.echo("anvil not initialized in this project. Run `anvil init` to start.")
         raise typer.Exit(code=1)
 
-    backend = _open_backend(state_dir)
+    backend = _open_backend(state_dir, project_root=project_root)
     try:
         task = backend.get_task(task_id)
         if task is None:

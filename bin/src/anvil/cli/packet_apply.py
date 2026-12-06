@@ -307,7 +307,7 @@ def _merge_check_block(
         from anvil.cli.merge_check import _branch_for_task
         from anvil.git_ops.freshness import check_freshness, resolve_base
 
-        project_root = (cwd or Path.cwd()).resolve()
+        project_root = _resolve_project_dir(cwd)
         branch = _branch_for_task(backend, task_id, project_root)
         if branch is None:
             return mode, {"skipped": "no branch recorded for this task"}
@@ -590,7 +590,7 @@ def _claim_verdict_block(
     try:
         from anvil.review.gates import evaluate_claims
 
-        project_root = (cwd or Path.cwd()).resolve()
+        project_root = _resolve_project_dir(cwd)
         return evaluate_claims(task, evidence, project_root=project_root)
     except Exception as exc:  # noqa: BLE001 — preserve advisory reporting
         if require_success:
@@ -1031,9 +1031,8 @@ def submit(
         None,
         "--cwd",
         help=(
-            "Project directory. Without it, state resolves from ANVIL_ROOT when set, "
-            "else the current working directory, and the claim gate reads artifacts "
-            "from the current working directory either way."
+            "Project directory. Defaults to ANVIL_ROOT when set, else the "
+            "current working directory."
         ),
         hidden=True,
     ),
@@ -1575,9 +1574,8 @@ def apply(
         None,
         "--cwd",
         help=(
-            "Project directory. Without it, state resolves from ANVIL_ROOT when set, "
-            "else the current working directory, and the merge check and claim gate "
-            "run in the current working directory either way."
+            "Project directory. Defaults to ANVIL_ROOT when set, else the "
+            "current working directory."
         ),
         hidden=True,
     ),

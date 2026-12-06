@@ -262,3 +262,43 @@ def test_cli_refuses_workflow_claim_after_unparsed_source_drift(tmp_path: Path):
             ).fetchone()[0] == 0
     finally:
         os.chdir(cwd)
+
+
+def test_run_workflow_executes_proofs_in_anvil_root_when_invoked_elsewhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ANVIL_ROOT set and no --cwd, step proof commands run in ANVIL_ROOT."""
+    project = tmp_path / "project"
+    elsewhere = tmp_path / "elsewhere"
+    project.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.setenv("ANVIL_ROOT", str(project))
+    monkeypatch.chdir(elsewhere)
+
+    assert runner.invoke(app, ["init", "--name", "E2E"], catch_exceptions=False).exit_code == 0
+    (project / ".anvil" / "prd.md").write_text(
+        "# Project: E2E\n\n## Summary\n\nS.\n\n## Goals\n\n- G.\n\n"
+        "## Requirements\n\n- R001: r.\n",
+        encoding="utf-8",
+    )
+    assert runner.invoke(app, ["prd", "parse"]).exit_code == 0
+    assert runner.invoke(app, ["prd", "review"]).exit_code == 0
+    assert runner.invoke(app, ["prd", "review", "--approve"]).exit_code == 0
+
+    wf_dir = project / ".anvil" / "workflows"
+    wf_dir.mkdir(parents=True)
+    proof_command = (
+        f'"{sys.executable}" -c "import os, pathlib; '
+        "pathlib.Path('proof_cwd.txt').write_text(os.getcwd(), encoding='utf-8')\""
+    )
+    (wf_dir / "demo.yaml").write_text(
+        'name: demo\nsteps:\n  - id: check\n    run: "verify"\n'
+        f"    proof:\n      - command: {json.dumps(proof_command)}\n",
+        encoding="utf-8",
+    )
+
+    result = runner.invoke(app, ["run-workflow", "demo"], catch_exceptions=False)
+    assert result.exit_code == 0, result.output
+    assert "1 step(s) applied" in result.output
+    assert Path((project / "proof_cwd.txt").read_text(encoding="utf-8")).resolve() == project.resolve()
+    assert not (elsewhere / "proof_cwd.txt").exists()

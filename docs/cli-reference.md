@@ -70,12 +70,10 @@
   your **project** directory, from which anvil derives the state location.
   Without it, the command uses `ANVIL_ROOT` when that is set, else the current
   working directory (the option lines below shorten this to "`ANVIL_ROOT`, then
-  cwd"). Without `--cwd`, these commands still do part of their work in the
-  current working directory whatever `ANVIL_ROOT` says: `submit` (the claim
-  gate reads artifacts there), `apply` (the merge check and the claim gate),
-  `merge-check` (its git checks), `run-workflow` (step proof commands, which
-  run there even with `--cwd`) and the internal `hook dispatch` (its own
-  project checks, when the hook payload names no directory either).
+  cwd"). Commands such as `submit`, `apply`, `merge-check`, and `run-workflow`
+  resolve the project working directory from `--cwd`, else `ANVIL_ROOT`, else
+  the current working directory. On `hook dispatch`, payload `cwd` (when
+  supplied) takes precedence over `ANVIL_ROOT`, then cwd.
   `migrate-workspace` takes the project from
   `--cwd`, else the current working directory, and does not read `ANVIL_ROOT`.
   A relative `--file` on `prd parse`, `prd assess`, `prd find-decisions` and
@@ -1638,9 +1636,7 @@ limitations. Prints separate gate diagnostics for descriptive
   precedence. An active claim requires its exact owner; mismatch refuses before
   evidence is appended.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Without it, state resolves from
-  `ANVIL_ROOT`, then cwd, and the claim gate reads artifacts from cwd either
-  way.
+- `--cwd PATH` *(hidden)* — project directory (`ANVIL_ROOT`, then cwd).
 
 **Exit codes:**
 
@@ -1825,9 +1821,7 @@ engine-derived rejection provenance.
 - `--invalidate-accepted FILE` *(optional)* — apply a reviewed
   accepted-attempt invalidation JSON; requires `--reviewer`.
 - `--json` *(flag)* — emit the standard single-line envelope.
-- `--cwd PATH` *(hidden)* — project directory. Without it, state resolves from
-  `ANVIL_ROOT`, then cwd, and the merge check and claim gate run in cwd either
-  way.
+- `--cwd PATH` *(hidden)* — project directory (`ANVIL_ROOT`, then cwd).
 
 **Merge check.** Review-only mode and `--approve` also run a cheap
 base-freshness probe against the task's claim branch (behind-count vs
