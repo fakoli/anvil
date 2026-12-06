@@ -2746,3 +2746,341 @@ class TestMalformedConfigFallsBackToRegistry:
             f"output={r.output!r}"
         )
         assert "No discrepancies found" in r.output
+
+
+class TestIssue302RemoteWinsPendingAndPushRefusal:
+    """Issue #302 — unapplied remote_wins / prompt_chose_remote / prompt_skipped
+    must stay pending across subsequent pulls and block --push overwrites."""
+
+    @staticmethod
+    def _make_memory_provider_cls(store: dict[str, dict[str, Any]]) -> type[_ScriptedProvider]:
+        class _MemoryProvider(_ScriptedProvider):
+            provider_id = _TEST_PROVIDER_ID
+            display_name = "Memory (test)"
+
+            def push_task(
+                self, *, task: Any, mapping: ExternalRef | None
+            ) -> ExternalRef:
+                self.calls.append(("push_task", {"task_id": task.id, "mapping": mapping}))
+                store["push_calls"] = store.get("push_calls", 0) + 1
+                ext_id = mapping.external_id if mapping is not None else "42"
+                store[ext_id] = {
+                    "title": task.title,
+                    "body": task.description,
+                    "last_modified": store.get("clock", _NOW),
+                }
+                return ExternalRef(
+                    provider_id=self.provider_id,
+                    external_id=ext_id,
+                    url=f"https://example.test/{ext_id}",
+                )
+
+            def fetch_task(self, *, external_id: str) -> ExternalTask | None:
+                self.calls.append(("fetch_task", {"external_id": external_id}))
+                item = store.get(external_id)
+                if item is None:
+                    return None
+                return ExternalTask(
+                    external_id=external_id,
+                    title=item["title"],
+                    body=item["body"],
+                    status_label="open",
+                    url=f"https://example.test/{external_id}",
+                    last_modified=item["last_modified"],
+                    provider_metadata={},
+                )
+
+        return _MemoryProvider
+
+    def test_five_step_fix_pull_push_preserves_remote_edit(
+        self,
+        initialized_project: Path,
+        patched_registry: dict[str, Any],
+    ) -> None:
+        from datetime import datetime as _dt
+
+        from anvil.cli._helpers import _open_backend
+        from anvil.state.models import EventDraft as _EventDraft
+
+        now = _dt.now(UTC)
+        store: dict[str, Any] = {"clock": now - timedelta(hours=4)}
+        patched_registry[_TEST_PROVIDER_ID] = self._make_memory_provider_cls(store)
+        _seed_task(
+            initialized_project,
+            title="original",
+            description="orig body",
+            now=now - timedelta(hours=5),
+        )
+        state_dir = initialized_project / ".anvil"
+
+        # Step 1: initial push → in_sync, remote holds "original".
+        r1 = runner.invoke(
+            app,
+            ["sync", "provider", _TEST_PROVIDER_ID, "--push", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r1.exit_code == 0, r1.output
+        assert store["42"]["title"] == "original"
+        b = _open_backend(state_dir)
+        try:
+            m1 = b.get_sync_mapping("T001")
+            assert m1 is not None
+            assert str(m1.sync_state) == "in_sync"
+        finally:
+            b.close()
+
+        # Re-anchor last_synced_at in the past so Step 2 edits fall strictly
+        # between last_synced_at and Step 3's clock.now().
+        _seed_sync_mapping(
+            initialized_project,
+            last_synced_at=now - timedelta(hours=2),
+            sync_state=SyncState.in_sync,
+        )
+
+        # Step 2: diverge both sides after last_synced_at (both < now).
+        store["42"] = {
+            "title": "REMOTE EDIT",
+            "body": "remote body",
+            "last_modified": now - timedelta(minutes=30),
+        }
+        b = _open_backend(state_dir)
+        try:
+            b.append(_EventDraft(
+                timestamp=now - timedelta(hours=1),
+                actor="test",
+                action="task.status_changed",
+                target_kind="task",
+                target_id="T001",
+                payload_json={"task_id": "T001", "from": "ready", "to": "in_progress"},
+            ))
+        finally:
+            b.close()
+
+        # Step 3: --pull --fix records remote_wins → remote_ahead, does not lie in stderr.
+        r3 = runner.invoke(
+            app,
+            [
+                "sync",
+                "provider",
+                _TEST_PROVIDER_ID,
+                "--pull",
+                "--fix",
+                "--cwd",
+                str(initialized_project),
+            ],
+            catch_exceptions=False,
+        )
+        assert r3.exit_code == 0, r3.output
+        assert "will be overwritten by remote on the next pull pass" not in r3.stderr
+        assert "remote_ahead" in r3.stderr
+        assert store["42"]["title"] == "REMOTE EDIT"
+        b = _open_backend(state_dir)
+        try:
+            m3 = b.get_sync_mapping("T001")
+            assert m3 is not None
+            assert str(m3.sync_state) == "remote_ahead"
+            t3 = b.get_task("T001")
+            assert t3 is not None and t3.title == "original"
+        finally:
+            b.close()
+
+        # Step 4: subsequent --pull keeps mapping pending in remote_ahead (never in_sync).
+        r4 = runner.invoke(
+            app,
+            ["sync", "provider", _TEST_PROVIDER_ID, "--pull", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r4.exit_code == 0, r4.output
+        b = _open_backend(state_dir)
+        try:
+            m4 = b.get_sync_mapping("T001")
+            assert m4 is not None
+            assert str(m4.sync_state) == "remote_ahead"
+        finally:
+            b.close()
+        deferred_pulls = [
+            e for e in _read_events_jsonl(initialized_project)
+            if e["action"] == "sync.pull.deferred"
+            and e["payload_json"].get("resolution") == "remote_wins_pending"
+        ]
+        assert len(deferred_pulls) == 1
+        assert "sync.pull.completed" not in _actions_in_events(initialized_project)
+
+        # Step 5: subsequent --push refuses to overwrite the remote edit.
+        pushes_before = store.get("push_calls", 0)
+        r5 = runner.invoke(
+            app,
+            ["sync", "provider", _TEST_PROVIDER_ID, "--push", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r5.exit_code == 0, r5.output
+        assert store.get("push_calls", 0) == pushes_before
+        assert store["42"]["title"] == "REMOTE EDIT"
+        assert "remote_ahead" in r5.stderr
+        deferred_pushes = [
+            e for e in _read_events_jsonl(initialized_project)
+            if e["action"] == "sync.push.deferred"
+            and e["payload_json"].get("resolution") == "remote_wins_pending"
+        ]
+        assert len(deferred_pushes) == 1
+
+    def test_local_edit_after_remote_wins_does_not_flip_to_local_ahead_or_push(
+        self,
+        initialized_project: Path,
+        patched_registry: dict[str, Any],
+    ) -> None:
+        from datetime import datetime as _dt
+
+        from anvil.cli._helpers import _open_backend
+        from anvil.state.models import EventDraft as _EventDraft
+
+        now = _dt.now(UTC)
+        store: dict[str, Any] = {
+            "42": {
+                "title": "REMOTE EDIT",
+                "body": "remote body",
+                "last_modified": now - timedelta(hours=3),
+            }
+        }
+        patched_registry[_TEST_PROVIDER_ID] = self._make_memory_provider_cls(store)
+        _seed_task(initialized_project, title="original", now=now - timedelta(hours=4))
+        _seed_sync_mapping(
+            initialized_project,
+            last_synced_at=now - timedelta(hours=2),
+            sync_state=SyncState.remote_ahead,
+        )
+        state_dir = initialized_project / ".anvil"
+        b = _open_backend(state_dir)
+        try:
+            b.append(_EventDraft(
+                timestamp=now - timedelta(hours=1),
+                actor="test",
+                action="task.status_changed",
+                target_kind="task",
+                target_id="T001",
+                payload_json={"task_id": "T001", "from": "ready", "to": "in_progress"},
+            ))
+        finally:
+            b.close()
+
+        # Pull with local_moved=True, remote_moved=False must keep remote_ahead.
+        r_pull = runner.invoke(
+            app,
+            ["sync", "github", "--pull", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r_pull.exit_code == 0, r_pull.output
+        b = _open_backend(state_dir)
+        try:
+            m = b.get_sync_mapping("T001")
+            assert m is not None and str(m.sync_state) == "remote_ahead"
+        finally:
+            b.close()
+
+        # Combined sync (push then pull) must NOT overwrite remote.
+        r_both = runner.invoke(
+            app,
+            ["sync", "github", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r_both.exit_code == 0, r_both.output
+        assert store.get("push_calls", 0) == 0
+        assert store["42"]["title"] == "REMOTE EDIT"
+
+    @pytest.mark.parametrize(
+        ("choice", "expected_state", "expected_pull_res", "expected_push_res"),
+        [
+            ("remote", "remote_ahead", "remote_wins_pending", "remote_wins_pending"),
+            ("skip", "conflict", "conflict_pending", "conflict_pending"),
+        ],
+    )
+    def test_prompt_chose_remote_and_skipped_stay_pending_and_block_push(
+        self,
+        initialized_project: Path,
+        patched_registry: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+        choice: str,
+        expected_state: str,
+        expected_pull_res: str,
+        expected_push_res: str,
+    ) -> None:
+        from datetime import datetime as _dt
+
+        from anvil.cli import sync as sync_mod
+        from anvil.cli._helpers import _open_backend
+        from anvil.state.models import EventDraft as _EventDraft
+
+        now = _dt.now(UTC)
+        store: dict[str, Any] = {
+            "42": {
+                "title": "REMOTE EDIT",
+                "body": "remote body",
+                "last_modified": now - timedelta(minutes=30),
+            }
+        }
+        patched_registry[_TEST_PROVIDER_ID] = self._make_memory_provider_cls(store)
+        _seed_task(initialized_project, title="original", now=now - timedelta(hours=3))
+        _seed_sync_mapping(
+            initialized_project,
+            last_synced_at=now - timedelta(hours=2),
+            strategy=ConflictResolutionStrategy.prompt,
+        )
+        state_dir = initialized_project / ".anvil"
+        b = _open_backend(state_dir)
+        try:
+            b.append(_EventDraft(
+                timestamp=now - timedelta(hours=1),
+                actor="test",
+                action="task.status_changed",
+                target_kind="task",
+                target_id="T001",
+                payload_json={"task_id": "T001", "from": "ready", "to": "in_progress"},
+            ))
+        finally:
+            b.close()
+
+        monkeypatch.setattr(sync_mod, "_is_tty", lambda: True)
+        monkeypatch.setattr(sync_mod.typer, "prompt", lambda *a, **kw: choice)
+
+        r1 = runner.invoke(
+            app,
+            ["sync", "github", "--pull", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r1.exit_code == 0, r1.output
+
+        # Follow-up pull must keep the mapping pending.
+        r2 = runner.invoke(
+            app,
+            ["sync", "github", "--pull", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r2.exit_code == 0, r2.output
+        b = _open_backend(state_dir)
+        try:
+            m2 = b.get_sync_mapping("T001")
+            assert m2 is not None and str(m2.sync_state) == expected_state
+        finally:
+            b.close()
+
+        # Follow-up push must refuse to overwrite the remote.
+        r3 = runner.invoke(
+            app,
+            ["sync", "github", "--push", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r3.exit_code == 0, r3.output
+        assert store.get("push_calls", 0) == 0
+        assert store["42"]["title"] == "REMOTE EDIT"
+
+        events = _read_events_jsonl(initialized_project)
+        assert any(
+            e["action"] == "sync.pull.deferred"
+            and e["payload_json"].get("resolution") == expected_pull_res
+            for e in events
+        )
+        assert any(
+            e["action"] == "sync.push.deferred"
+            and e["payload_json"].get("resolution") == expected_push_res
+            for e in events
+        )

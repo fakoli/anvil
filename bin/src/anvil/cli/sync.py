@@ -195,8 +195,9 @@ def sync_github(
         "--fix",
         help=(
             "Force the remote_wins decision on every conflict detected in "
-            "this pull. Records the decision only; remote content is not "
-            "applied to the local task."
+            "this pull. Records the decision and keeps the mapping in "
+            "remote_ahead (blocks --push overwrite); does not apply remote "
+            "content to the local task."
         ),
     ),
     task: str | None = typer.Option(  # noqa: B008
@@ -268,7 +269,8 @@ def sync_provider(
         "--fix",
         help=(
             "Force the remote_wins decision on every conflict detected in "
-            "this pull (decision recorded only; remote content is not applied)."
+            "this pull (keeps mapping remote_ahead and blocks --push; "
+            "remote content is not applied)."
         ),
     ),
     task: str | None = typer.Option(  # noqa: B008
@@ -470,7 +472,8 @@ def _run_sync_once(
     ``--task T001`` scopes to a single task; otherwise every task gets a
     sync attempt. ``--prd <id>`` (T027) scopes the batch to one PRD's tasks
     (default: every PRD). ``--fix`` forces the remote_wins decision on every
-    conflict (recorded only; remote content is not applied).
+    conflict (keeps mapping remote_ahead and blocks --push; remote content
+    is not applied).
     """
     # Default: do both. If only --push or --pull is set, do that side only.
     do_push = push or not pull
@@ -607,9 +610,43 @@ def _push_one_task(
     the input ``mapping`` ExternalRef to push_task. On success, upserts
     the SyncMapping with the freshly-returned ExternalRef.
     """
+    from anvil.state.models import SyncState
     from anvil.sync.provider import ExternalRef
 
     existing = backend.get_sync_mapping(task.id, external_system=provider.provider_id)
+    if existing is not None and existing.sync_state in (
+        SyncState.remote_ahead,
+        SyncState.conflict,
+    ):
+        if existing.sync_state == SyncState.remote_ahead:
+            resolution = "remote_wins_pending"
+            note = (
+                "mapping has an unapplied remote_wins decision (remote_ahead); "
+                "refusing --push so remote edits are not overwritten"
+            )
+        else:
+            resolution = "conflict_pending"
+            note = (
+                "mapping has an unresolved conflict; refusing --push so "
+                "remote edits are not overwritten"
+            )
+        typer.echo(f"  push T={task.id} skipped: {note}.", err=True)
+        _emit_audit(
+            backend,
+            action="sync.push.deferred",
+            payload={
+                "provider_id": provider.provider_id,
+                "task_id": task.id,
+                "external_id": existing.external_id,
+                "direction": "push",
+                "resolution": resolution,
+                "audit_note": note,
+            },
+            target_kind="task",
+            target_id=task.id,
+        )
+        results["skipped"] += 1
+        return
     in_ref: ExternalRef | None = None
     if existing is not None:
         in_ref = ExternalRef(
@@ -750,7 +787,8 @@ def _pull_one_task(
     AND local has changed), branches on the SyncMapping's
     conflict_resolution_strategy.
     """
-    from anvil.state.models import ConflictResolutionStrategy
+    from anvil.clock import SystemClock
+    from anvil.state.models import ConflictResolutionStrategy, SyncState
 
     existing = backend.get_sync_mapping(task.id, external_system=provider.provider_id)
     if existing is None:
@@ -807,9 +845,6 @@ def _pull_one_task(
         # was (typically ``in_sync``) and the operator had no way to
         # discover the dangling reference except by manually running
         # pull and reading stderr.
-        from anvil.clock import SystemClock
-        from anvil.state.models import SyncState
-
         _bump_mapping_state(
             backend=backend,
             existing=existing,
@@ -928,6 +963,35 @@ def _pull_one_task(
                 target_id=task.id,
             )
             return
+    elif existing.sync_state == SyncState.conflict:
+        note = (
+            "unresolved sync conflict pending; keeping sync_state=conflict "
+            "(not marking in_sync and refusing automatic overwrite)"
+        )
+        typer.echo(f"  pull T={task.id}: {note}.", err=True)
+        _bump_mapping_state(
+            backend=backend,
+            existing=existing,
+            new_state=SyncState.conflict,
+            clock_now=SystemClock().now(),
+            actor=f"sync.{provider.provider_id}",
+        )
+        results["skipped"] += 1
+        _emit_audit(
+            backend,
+            action="sync.pull.deferred",
+            payload={
+                "provider_id": provider.provider_id,
+                "task_id": task.id,
+                "external_id": existing.external_id,
+                "direction": "pull",
+                "resolution": "conflict_pending",
+                "audit_note": note,
+            },
+            target_kind="task",
+            target_id=task.id,
+        )
+        return
     elif remote_moved and not local_moved:
         # Pull-applies-remote (P1-1): remote moved ahead, local is untouched
         # since last_synced_at — apply the remote payload to the local task
@@ -940,6 +1004,35 @@ def _pull_one_task(
             remote=remote,
             existing=existing,
         )
+    elif existing.sync_state == SyncState.remote_ahead:
+        note = (
+            "unapplied remote_wins decision pending local reconciliation; "
+            "keeping sync_state=remote_ahead (--push remains blocked)"
+        )
+        typer.echo(f"  pull T={task.id}: {note}.", err=True)
+        _bump_mapping_state(
+            backend=backend,
+            existing=existing,
+            new_state=SyncState.remote_ahead,
+            clock_now=SystemClock().now(),
+            actor=f"sync.{provider.provider_id}",
+        )
+        results["skipped"] += 1
+        _emit_audit(
+            backend,
+            action="sync.pull.deferred",
+            payload={
+                "provider_id": provider.provider_id,
+                "task_id": task.id,
+                "external_id": existing.external_id,
+                "direction": "pull",
+                "resolution": "remote_wins_pending",
+                "audit_note": note,
+            },
+            target_kind="task",
+            target_id=task.id,
+        )
+        return
     elif local_moved and not remote_moved:
         # T5 local_moved-only path: the local Task carries unsynced edits
         # but the remote has not moved. Pre-fix (scout T1 audit, line
@@ -953,9 +1046,6 @@ def _pull_one_task(
         # Reuses the existing ``sync.push.deferred`` action per guido T3's
         # escalation — do NOT widen the discriminated union with a new
         # action string.
-        from anvil.clock import SystemClock
-        from anvil.state.models import SyncState
-
         _bump_mapping_state(
             backend=backend,
             existing=existing,
@@ -989,9 +1079,6 @@ def _pull_one_task(
         # happened. Without this, any task that's been pull-only-synced
         # for a week surfaces as drift even if pulls have been happening
         # every minute.
-        from anvil.clock import SystemClock
-        from anvil.state.models import SyncState
-
         _bump_mapping_state(
             backend=backend,
             existing=existing,
@@ -1201,12 +1288,13 @@ def _resolve_conflict(
         resolution = "local_wins_deferred"
         new_state = SyncState.local_ahead
     elif strategy == ConflictResolutionStrategy.remote_wins:
-        # Same story for remote_wins — we record the decision but the
-        # actual local mutation from the remote payload is deferred. No
-        # task-mutation events exist outside the planning path today.
+        # Record the remote_wins intent without mutating the local task (no
+        # task-mutation event is wired for conflicts yet). Mapping stays at
+        # remote_ahead across subsequent pulls and blocks --push overwrites.
         typer.echo(
-            f"  conflict T={task.id}: remote_wins — local will be overwritten "
-            "by remote on the next pull pass (deferred to subsequent iteration)",
+            f"  conflict T={task.id}: remote_wins — decision recorded and mapping "
+            "kept pending at remote_ahead (local task unchanged; --push blocked "
+            "to avoid overwriting remote)",
             err=True,
         )
         # TODO(phase-9): wire immediate local mutation event so resolution
@@ -1233,13 +1321,23 @@ def _resolve_conflict(
                 resolution = "prompt_chose_local"
                 new_state = SyncState.local_ahead
             elif choice.startswith("r"):
+                typer.echo(
+                    f"  conflict T={task.id}: chose remote — decision recorded and "
+                    "mapping kept pending at remote_ahead (local task unchanged; "
+                    "--push blocked)",
+                    err=True,
+                )
                 resolution = "prompt_chose_remote"
                 new_state = SyncState.remote_ahead
             else:
+                typer.echo(
+                    f"  conflict T={task.id}: skipped — mapping kept pending in "
+                    "conflict state (--push blocked)",
+                    err=True,
+                )
                 resolution = "prompt_skipped"
                 # Operator deferred — leave the mapping in `conflict`
-                # so the next sync surfaces the same situation rather
-                # than silently flipping to in_sync.
+                # so the next sync keeps it pending rather than flipping to in_sync.
                 new_state = SyncState.conflict
     elif strategy == ConflictResolutionStrategy.manual_merge:
         merge_path = _write_manual_merge_file(
