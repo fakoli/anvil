@@ -2472,9 +2472,10 @@ def deps(
     "removed": [...]}}``. A
     rejected batch yields ``{"ok": false, ... "error": {"code": "cycle" |
     "unknown_task" | "self_loop" | "bad_request" | "event_rejected", ...}}``
-    and exit 1. ``event_rejected`` uses fixed prose rather than exposing
-    backend validation details. A request may contain at most 10,000 edges;
-    larger batches fail before state access with ``bad_request``.
+    and exit 1 (or exit 2 for ``bad_request``, malformed edge specs, and invalid
+    actors, matching human mode). ``event_rejected`` uses fixed prose rather
+    than exposing backend validation details. A request may contain at most
+    10,000 edges; larger batches fail before state access with ``bad_request``.
     """
     from anvil.actors import ActorIdentityError, canonicalize_new_actor
     from anvil.clock import SystemClock
@@ -2495,12 +2496,12 @@ def deps(
     if not add and not remove:
         msg = "no edges supplied; pass at least one --add or --remove."
         if json_output:
-            fail("deps", msg, code="bad_request")
+            fail("deps", msg, code="bad_request", exit_code=2)
         typer.echo(f"Error: {msg}", err=True)
         raise typer.Exit(code=2)
     if len(add) + len(remove) > MAX_DEPENDENCY_EDGES_PER_BATCH:
         if json_output:
-            fail("deps", DEPENDENCY_BATCH_LIMIT_MESSAGE, code="bad_request")
+            fail("deps", DEPENDENCY_BATCH_LIMIT_MESSAGE, code="bad_request", exit_code=2)
         typer.echo(f"Error: {DEPENDENCY_BATCH_LIMIT_MESSAGE}", err=True)
         raise typer.Exit(code=2)
 
@@ -2511,7 +2512,7 @@ def deps(
         ]
     except BatchDepError as exc:
         if json_output:
-            fail("deps", exc.message, code=exc.code)
+            fail("deps", exc.message, code=exc.code, exit_code=2)
         typer.echo(f"Error: {exc.message}", err=True)
         raise typer.Exit(code=2) from exc
 
@@ -2522,7 +2523,7 @@ def deps(
         resolved_actor = canonicalize_new_actor(resolve_actor(actor))
     except ActorIdentityError as exc:
         if json_output:
-            fail("deps", str(exc), code="actor_invalid")
+            fail("deps", str(exc), code="actor_invalid", exit_code=2)
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
 

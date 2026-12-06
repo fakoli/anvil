@@ -58,6 +58,12 @@ class BundleCatalog:
                     "Coordinator identity collides with an existing owner after "
                     "NFC normalization."
                 )
+        qualified_task_ids = [
+            f"{prd_id}:{task_id}"
+            if prd_id != "default" and ":" not in task_id
+            else task_id
+            for task_id in task_ids
+        ]
         now = self._clock.now()
         try:
             self._backend.append(
@@ -71,7 +77,7 @@ class BundleCatalog:
                         "id": bundle_id,
                         "schema_version": SCHEMA_VERSION,
                         "prd_id": prd_id,
-                        "task_ids": task_ids,
+                        "task_ids": qualified_task_ids,
                         "coordinator": coordinator,
                         **(
                             {"coordinator_input": coordinator_input}

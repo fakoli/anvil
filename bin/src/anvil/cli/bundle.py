@@ -19,7 +19,9 @@ from anvil.cli._helpers import (
     _require_state_dir,
     _resolve_project_root,
     _resolve_state_dir,
+    canonical_prd_id,
     resolve_actor,
+    resolve_prd_id,
 )
 from anvil.cli._json import JSON_OPTION, dump_model, emit_success, fail, fail_with
 
@@ -125,9 +127,10 @@ def create_bundle(
         # A claim or bundle whose lease has run out stays `active` until it is
         # reaped, and would refuse members that are in fact free.
         _reap_stale_claims(backend)
+        resolved_prd_id = canonical_prd_id(resolve_prd_id(backend, prd_id))
         bundle = BundleCatalog(backend, SystemClock(), actor=resolved_actor).create(
             bundle_id,
-            prd_id=prd_id,
+            prd_id=resolved_prd_id,
             task_ids=task_ids,
             coordinator=resolved_coordinator,
             review_policy=BundleReviewPolicy(

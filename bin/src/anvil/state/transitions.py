@@ -38,7 +38,6 @@ __all__ = [
     "task_drafted_to_reviewed",
     "task_reviewed_to_ready",
     "task_ready_to_claimed",
-    "task_claimed_to_in_progress",
     "task_in_progress_to_blocked",
     "task_blocked_to_in_progress",
     "task_in_progress_to_needs_review",
@@ -459,23 +458,6 @@ def task_ready_to_claimed(
     _assert_task_status(task, TaskStatus.ready, "ready → claimed")
     _can_claim_task(task, prd)
     return task.model_copy(update={"status": TaskStatus.claimed, "updated_at": now})
-
-
-def task_claimed_to_in_progress(task: Task, now: datetime.datetime) -> Task:
-    """Transition Task: claimed → in_progress.
-
-    Args:
-        task: The current Task (must be in 'claimed' status).
-        now:  Current UTC timestamp.
-
-    Returns:
-        A new Task instance with status='in_progress'.
-
-    Raises:
-        TransitionError: If task.status is not 'claimed'.
-    """
-    _assert_task_status(task, TaskStatus.claimed, "claimed → in_progress")
-    return task.model_copy(update={"status": TaskStatus.in_progress, "updated_at": now})
 
 
 def task_in_progress_to_blocked(

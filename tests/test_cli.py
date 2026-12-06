@@ -7287,13 +7287,12 @@ class TestNextCommand:
             "#!/bin/sh\n"
             f'state="{state_file}"\n'
             f'claimed="{claimed_log}"\n'
-            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
+            'if [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
             '    if [ -f "$state" ]; then\n'
-            "        exit 3\n"
+            '        printf \'%s\\n\' \'{"ok":true,"command":"next","data":{"task":null,"withheld_reason":null,"governor":{"offer_throttled":false}}}\'\n'
+            "        exit 0\n"
             "    fi\n"
             '    : > "$state"\n'
-            "    exit 0\n"
-            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
             f"    printf '%s\\n' '{next_payload}'\n"
             "    exit 0\n"
             'elif [ "$1" = "claim" ]; then\n'
@@ -7345,9 +7344,7 @@ class TestNextCommand:
         stub.write_text(
             "#!/bin/sh\n"
             f'claimed="{claimed_log}"\n'
-            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
-            "    exit 0\n"
-            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            'if [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
             '    printf \'%s\\n\' \'{"ok":true,"command":"next","data":{"task":null}}\'\n'
             "    exit 0\n"
             'elif [ "$1" = "claim" ]; then\n'
@@ -7409,9 +7406,7 @@ class TestNextCommand:
         stub.write_text(
             "#!/bin/sh\n"
             f'claimed="{claimed_log}"\n'
-            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
-            "    exit 0\n"
-            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            'if [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
             '    printf \'%s\\n\' \'{"ok":true,"command":"next","data":{"task":null}}\'\n'
             f"    exit {next_json_exit}\n"
             'elif [ "$1" = "claim" ]; then\n'
@@ -7479,9 +7474,7 @@ class TestNextCommand:
         stub.write_text(
             "#!/bin/sh\n"
             f'claimed="{claimed_log}"\n'
-            'if [ "$1" = "next" ] && [ "$2" = "-q" ]; then\n'
-            "    exit 0\n"
-            'elif [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            'if [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
             f"    printf '%s' '{malformed_output}'\n"
             "    exit 0\n"
             'elif [ "$1" = "claim" ]; then\n'
@@ -7508,6 +7501,53 @@ class TestNextCommand:
         assert "Traceback" not in proc.stderr
         assert "ci-drain.sh:" in proc.stderr
         assert not claimed_log.exists()
+
+    @pytest.mark.parametrize("next_json_exit", [0, 3])
+    def test_ci_drain_exits_nonzero_when_governor_withholds_work(
+        self, tmp_path: Path, next_json_exit: int
+    ) -> None:
+        """Governor withholding (task: null + offer_throttled/withheld_reason) must
+        not be masked as a clean queue drain even when `anvil next --json` exits 3 (#305)."""
+        import shutil
+        import subprocess
+
+        shell = shutil.which("sh")
+        if shell is None:
+            pytest.skip("POSIX sh is not available on this platform")
+
+        script = (
+            Path(__file__).resolve().parents[1]
+            / "packaging"
+            / "loops"
+            / "ci-drain.sh"
+        )
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        stub = bin_dir / "anvil"
+        stub.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "next" ] && [ "$2" = "--json" ]; then\n'
+            '    printf \'%s\\n\' \'{"ok":true,"command":"next","data":{"task":null,"withheld_reason":"actor_below_floor","governor":{"offer_throttled":true}}}\'\n'
+            f"    exit {next_json_exit}\n"
+            "fi\n"
+            'echo "unexpected stub call: $*" >&2\n'
+            "exit 99\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        proc = subprocess.run(
+            [shell, str(script)],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+        )
+        assert proc.returncode == 4, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+        assert "queue drained" not in proc.stdout
+        assert "withheld by governor" in proc.stderr
 
 
 # ---------------------------------------------------------------------------
@@ -8302,6 +8342,32 @@ class TestApplyCommand:
 
         status = _get_task_status(tmp_path, task_id)
         assert status == "done", f"Expected done, got {status!r}"
+
+    def test_apply_reviewer_defaults_to_anvil_actor_before_user(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`apply` takes reviewer from --reviewer, then $ANVIL_ACTOR, then $USER."""
+        _do_init_and_plan(tmp_path, with_git=False)
+        task_id = _get_first_ready_task_id(tmp_path)
+        assert task_id is not None
+
+        self._reach_needs_review(tmp_path, task_id)
+        monkeypatch.setenv("ANVIL_ACTOR", "loop-pinned-reviewer")
+        monkeypatch.setenv("USER", "shell-user")
+
+        result = _invoke_cmd(tmp_path, ["apply", task_id, "--approve", "--json"])
+        assert result.exit_code == 0, result.output
+        events = [
+            json.loads(line)
+            for line in (tmp_path / ".anvil" / "events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line.strip()
+        ]
+        applied = [ev for ev in events if ev["action"] == "task.applied"]
+        assert len(applied) == 1
+        assert applied[0]["payload_json"]["reviewer"] == "loop-pinned-reviewer"
+        assert applied[0]["actor"] == "loop-pinned-reviewer"
 
     def test_apply_reject_requires_reason(self, tmp_path: Path) -> None:
         """apply --reject without --reason exits non-zero."""

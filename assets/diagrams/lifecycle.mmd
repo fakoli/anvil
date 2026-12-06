@@ -6,7 +6,7 @@ stateDiagram-v2
     reviewed --> ready: task_reviewed_to_ready
     ready --> claimed: task_ready_to_claimed<br/>gate: exact current PRD approval
 
-    claimed --> in_progress: task_claimed_to_in_progress
+    claimed --> in_progress: progress.noted
     in_progress --> blocked: task_in_progress_to_blocked<br/>(reason required)
     blocked --> in_progress: task_blocked_to_in_progress
 

@@ -37,7 +37,6 @@ from anvil.state.transitions import (
     prd_to_rejected,
     task_accepted_to_done,
     task_blocked_to_in_progress,
-    task_claimed_to_in_progress,
     task_drafted_to_reviewed,
     task_in_progress_to_blocked,
     task_in_progress_to_needs_review,
@@ -435,25 +434,6 @@ class TestTaskReadyToClaimed:
         prd = _make_prd(status=PRDStatus.reviewed)
         with pytest.raises(TransitionError) as exc_info:
             task_ready_to_claimed(task, claim, prd, now=_T1)
-        assert exc_info.value.code == "wrong_status"
-
-
-# ---------------------------------------------------------------------------
-# Task transitions — claimed → in_progress
-# ---------------------------------------------------------------------------
-
-
-class TestTaskClaimedToInProgress:
-    def test_happy_path(self) -> None:
-        task = _make_task(status=TaskStatus.claimed)
-        result = task_claimed_to_in_progress(task, now=_T1)
-        assert result.status == TaskStatus.in_progress
-        assert result.updated_at == _T1
-
-    def test_wrong_status(self) -> None:
-        task = _make_task(status=TaskStatus.ready)
-        with pytest.raises(TransitionError) as exc_info:
-            task_claimed_to_in_progress(task, now=_T1)
         assert exc_info.value.code == "wrong_status"
 
 

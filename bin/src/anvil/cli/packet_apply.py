@@ -1533,7 +1533,7 @@ def apply(
     reviewer: str | None = typer.Option(  # noqa: B008
         None,
         "--reviewer",
-        help="Reviewer identity; defaults to $USER or 'human'.",
+        help="Reviewer identity; defaults to $ANVIL_ACTOR, $USER, or 'human'.",
     ),
     invalidate_accepted: Path | None = typer.Option(  # noqa: B008
         None,
@@ -1642,7 +1642,12 @@ def apply(
     state_dir = _resolve_state_dir(cwd)
     _require_state_dir(state_dir, command="apply", json_output=json_output)
 
-    resolved_reviewer = reviewer or os.environ.get("USER") or "human"
+    resolved_reviewer = (
+        reviewer
+        or (os.environ.get("ANVIL_ACTOR") or "").strip()
+        or (os.environ.get("USER") or "").strip()
+        or "human"
+    )
 
     if invalidation_preview:
         from anvil.clock import SystemClock

@@ -728,6 +728,8 @@ class ClaimManager:
         # a sibling in a draft PRD is refused; the transition gate stays pure.
         prd = self._backend.get_prd_for_task(task)
         if prd is None:
+            # Defensive guard: legacy/corrupt state or direct library callers
+            # can reach claim() without an owning PRD projection row.
             raise ClaimError(
                 f"Task '{task_id}' cannot be claimed: no PRD found. "
                 "Parse and review the PRD before claiming tasks."
@@ -1217,6 +1219,9 @@ class ClaimManager:
                 "only active claims can be renewed."
             )
         now = self._clock.now()
+        # Defensive expiry checks: CLI `anvil renew` reaps stale claims first,
+        # but direct ClaimManager callers and cross-process boundary races can
+        # still hit an expired active lease here.
         if claim.lease_expires_at < now:
             raise ClaimError(
                 f"Claim '{claim_id}' lease expired at "
@@ -1329,6 +1334,8 @@ class ClaimManager:
 
         now = self._clock.now()
 
+        # Defensive expiry guard for direct library callers and race windows
+        # between reaping and transactional renewal.
         if claim.lease_expires_at < now:
             raise ClaimError(
                 f"Claim '{claim_id}' lease expired at "
