@@ -1136,25 +1136,39 @@ def _tracked_by_git(path: Path) -> bool:
 def _links_followed(path: Path) -> Iterator[Path]:
     """Each symbolic link followed when *path* is opened, where it really is.
 
-    The topmost link is taken first, so nothing above it is a link and its
-    parent is a real directory. The path then continues at the link's target,
-    which may hold links of its own.
+    One component at a time from the root, the way the path is looked up when
+    the file is opened, so the directory in hand is always a real one: ``..``
+    steps to its parent, and a link's target is walked before the rest of the
+    path. Taking ``..`` out as text would skip a link that stands before it.
     """
-    for _ in range(40):  # as many links as the kernel follows in one lookup
-        link = next(
-            (p for p in reversed((path, *path.parents)) if p.is_symlink()), None
-        )
-        if link is None:
-            return
-        yield link
-        target = os.path.normpath(link.parent / os.readlink(link))
-        path = Path(target) / path.relative_to(link)
-    raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(path))
+    here = Path(path.anchor)
+    todo = list(reversed(path.parts[1:]))
+    followed = 0
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            here = here.parent
+            continue
+        step = here / part
+        if not step.is_symlink():
+            here = step
+            continue
+        followed += 1
+        if followed > 40:  # where the kernel gives up as well
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(step))
+        yield step
+        target = Path(os.readlink(step))
+        if target.is_absolute():
+            here = Path(target.anchor)
+            todo.extend(reversed(target.parts[1:]))
+        else:
+            todo.extend(reversed(target.parts))
 
 
 def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     """True when the project config is content of a git repository."""
-    literal = Path(os.path.abspath(Path(path).expanduser()))
+    # Not ``abspath``: it takes ``..`` out as text.
+    literal = Path.cwd() / Path(path).expanduser()
     # A tracked link is repository content wherever it points. Checking every
     # link followed on the way to the file keeps a checkout from borrowing the
     # grants in another workspace's config by committing a link into the
