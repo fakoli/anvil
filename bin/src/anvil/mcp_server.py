@@ -29,7 +29,7 @@ from anvil.cli._actor_output import (
     bundle_continuation_data,
     continuation_data,
 )
-from anvil.cli._helpers import _resolve_project_dir
+from anvil.cli._helpers import _lease_manager_kwargs, _resolve_project_dir
 from anvil.read_contracts import PrdScopedRefV1, ReadErrorCode
 from anvil.state.models import (
     RejectionQualityFinding,
@@ -1663,12 +1663,17 @@ def renew_claim(
 ) -> RenewResponse:
     """Renew a task claim, or an explicit target_kind=bundle coordinator claim.
 
-    A task-claim renewal with no observed progress since the last heartbeat
-    leaves the lease unchanged and returns renewed=false; a claim with no
-    expected files and no attestation context renews without that check.
-    Renewal is refused (ToolError) once the task claim exceeds its maximum
-    age; release and re-claim to continue.
+    Acts as a heartbeat: for task claims, the new expiry is
+    ``max(current expiry, now + extend_seconds)`` so a renewal never shortens an
+    existing lease. A task-claim renewal with no observed progress since the
+    last heartbeat leaves the lease unchanged and returns renewed=false; a claim
+    with no expected files and no attestation context renews without that
+    check. Renewal is refused (ToolError) once the task claim exceeds its
+    configured maximum age (``default_lease_minutes * max_claim_age_multiplier``,
+    matching ``anvil renew``); release and re-claim to continue.
     """
+    if extend_seconds <= 0:
+        raise ToolError("extend_seconds must be a positive integer.")
     actor = _exact_lifecycle_actor(actor)
     state_dir = _resolve_state_dir(cwd)
     backend = _open_backend(
@@ -1727,16 +1732,22 @@ def renew_claim(
                 "`anvil renew` so the owner reservation is extended first."
             )
 
-        lease_minutes = max(1, extend_seconds // 60)
+        cfg = _load_merged_config_optional(state_dir)
+        lease_kwargs = _lease_manager_kwargs(cfg, lease_override=None)
+        max_claim_age_minutes = lease_kwargs.get(
+            "max_claim_age_minutes",
+            240.0 * ClaimManager.DEFAULT_MAX_CLAIM_AGE_MULTIPLIER,
+        )
         manager = ClaimManager(
             backend,
             SystemClock(),
             actor=actor,
-            default_lease_minutes=lease_minutes,
+            default_lease_minutes=extend_seconds / 60.0,
+            max_claim_age_minutes=max_claim_age_minutes,
         )
 
         try:
-            renewal = manager.renew_with_result(active_claim.id)
+            renewal = manager.renew_with_result(active_claim.id, never_shorten=True)
         except ClaimError as exc:
             raise ToolError(str(exc)) from exc
 

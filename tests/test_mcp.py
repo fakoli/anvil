@@ -3089,6 +3089,175 @@ class TestRenewClaim:
         with pytest.raises(ToolError):
             _run(run())
 
+    @pytest.mark.parametrize("extend_seconds", [900, 60])
+    def test_heartbeat_never_shortens_long_lease(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extend_seconds: int
+    ) -> None:
+        """Issue #307: renew_claim is a heartbeat and never moves expiry earlier."""
+        from anvil.cli._helpers import _open_backend
+
+        state_dir = _init_state_dir(tmp_path)
+        _add_feature(state_dir)
+        _add_task(state_dir, task_id="T001", status="claimed")
+        _add_active_claim(
+            state_dir, claim_id="C001", task_id="T001", claimed_by="agent-x",
+            minutes_until_expiry=240,
+        )
+        backend = _open_backend(state_dir)
+        try:
+            initial_claim = backend.get_claim("C001")
+            assert initial_claim is not None
+            initial_expiry = initial_claim.lease_expires_at
+        finally:
+            backend.close()
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> Any:
+            async with Client(mcp) as c:
+                return _data(await c.call_tool("renew_claim", {
+                    "task_id": "T001",
+                    "actor": "agent-x",
+                    "extend_seconds": extend_seconds,
+                }))
+
+        resp = _run(run())
+        assert resp["renewed"] is True
+        assert datetime.fromisoformat(resp["lease_expires_at"]) == initial_expiry
+
+    def test_heartbeat_extends_short_lease(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Issue #307: renew_claim extends a lease shorter than extend_seconds."""
+        from anvil.cli._helpers import _open_backend
+
+        state_dir = _init_state_dir(tmp_path)
+        _add_feature(state_dir)
+        _add_task(state_dir, task_id="T001", status="claimed")
+        _add_active_claim(
+            state_dir, claim_id="C001", task_id="T001", claimed_by="agent-x",
+            minutes_until_expiry=5,
+        )
+        backend = _open_backend(state_dir)
+        try:
+            initial_claim = backend.get_claim("C001")
+            assert initial_claim is not None
+            initial_expiry = initial_claim.lease_expires_at
+        finally:
+            backend.close()
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> Any:
+            async with Client(mcp) as c:
+                return _data(await c.call_tool("renew_claim", {
+                    "task_id": "T001",
+                    "actor": "agent-x",
+                    "extend_seconds": 900,
+                }))
+
+        resp = _run(run())
+        assert resp["renewed"] is True
+        assert datetime.fromisoformat(resp["lease_expires_at"]) > initial_expiry
+
+    def test_max_age_follows_project_config_not_extend_seconds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Issue #307: max age is default_lease_minutes * max_claim_age_multiplier
+        from config, not 4 * extend_seconds."""
+        state_dir = _init_state_dir(tmp_path)
+        config_path = state_dir / "config.yaml"
+        config_path.write_text(
+            "project_name: demo\n"
+            "project_id: 11111111-1111-4111-8111-111111111111\n"
+            "default_lease_minutes: 30\n"
+            "max_claim_age_multiplier: 2\n",
+            encoding="utf-8",
+        )
+        _add_feature(state_dir)
+        _add_task(state_dir, task_id="T001", status="claimed")
+        _add_active_claim(
+            state_dir, claim_id="C001", task_id="T001", claimed_by="agent-x",
+            minutes_until_expiry=60,
+        )
+        now = datetime.now(UTC)
+
+        def _set_created(minutes_ago: int) -> None:
+            conn = sqlite3.connect(str(state_dir / "state.db"))
+            conn.execute(
+                "UPDATE claims SET created_at = ? WHERE id = 'C001'",
+                ((now - timedelta(minutes=minutes_ago)).isoformat(),),
+            )
+            conn.commit()
+            conn.close()
+
+        monkeypatch.chdir(tmp_path)
+
+        async def call(extend_seconds: int) -> Any:
+            async with Client(mcp) as c:
+                return _data(await c.call_tool("renew_claim", {
+                    "task_id": "T001",
+                    "actor": "agent-x",
+                    "extend_seconds": extend_seconds,
+                }))
+
+        # 45 min old < 30 * 2 = 60 min cap; extend_seconds=60 previously failed at 4 min.
+        _set_created(45)
+        resp = _run(call(60))
+        assert resp["renewed"] is True
+
+        # 65 min old >= 60 min cap -> refused with config-derived 60 min cap.
+        _set_created(65)
+        with pytest.raises(ToolError, match="max age of 60 min"):
+            _run(call(60))
+
+    def test_small_extend_seconds_succeeds_under_default_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Issue #307: default 240 * 4 = 960 min cap allows a 10m-old claim with extend_seconds=60."""
+        state_dir = _init_state_dir(tmp_path)
+        _add_feature(state_dir)
+        _add_task(state_dir, task_id="T001", status="claimed")
+        _add_active_claim(
+            state_dir, claim_id="C001", task_id="T001", claimed_by="agent-x",
+            minutes_until_expiry=60,
+        )
+        conn = sqlite3.connect(str(state_dir / "state.db"))
+        conn.execute(
+            "UPDATE claims SET created_at = ? WHERE id = 'C001'",
+            ((datetime.now(UTC) - timedelta(minutes=10)).isoformat(),),
+        )
+        conn.commit()
+        conn.close()
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> Any:
+            async with Client(mcp) as c:
+                return _data(await c.call_tool("renew_claim", {
+                    "task_id": "T001",
+                    "actor": "agent-x",
+                    "extend_seconds": 60,
+                }))
+
+        resp = _run(run())
+        assert resp["renewed"] is True
+
+    @pytest.mark.parametrize("bad_seconds", [0, -10])
+    def test_non_positive_extend_seconds_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_seconds: int
+    ) -> None:
+        _init_state_dir(tmp_path)
+        monkeypatch.chdir(tmp_path)
+
+        async def run() -> None:
+            async with Client(mcp) as c:
+                await c.call_tool("renew_claim", {
+                    "task_id": "T001",
+                    "actor": "agent-x",
+                    "extend_seconds": bad_seconds,
+                })
+
+        with pytest.raises(ToolError, match="positive integer"):
+            _run(run())
+
 
 # ===========================================================================
 # Tool 8: generate_work_packet

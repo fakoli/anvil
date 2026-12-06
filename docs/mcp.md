@@ -690,16 +690,20 @@ be active at the point of the call.
 | `target_kind`    | `"task" \| "bundle"` | no | `"task"` |
 | `cwd`            | `string \| null` | no | `Path.cwd()` |
 
-`extend_seconds` is converted to minutes (floor, minimum 1). For task claims, the lease
-moves to that interval (15 minutes by default) from the time of the call **only when
-progress is recorded since the last heartbeat**: a pending accepted progress attestation,
-or a `file_changed` event on one of the claim's expected files (a legacy claim with no
-expected files and no attestation context stays permissive). Without progress the call
-succeeds as a no-op: `renewed` is `false`, `progress.source` is `"none"`, and the lease is
-unchanged. Renewal is refused once the claim is older than four times the renewal interval
-(60 minutes at the default), so heartbeating alone cannot hold a task indefinitely. For
-bundle claims it adds that interval to the later of the current lease expiry or the current
-time, with no progress requirement.
+`extend_seconds` must be a positive integer (seconds). For task claims, `renew_claim`
+acts as a heartbeat: it computes `now + extend_seconds` (15 minutes from now by
+default) and sets the new lease expiry to `max(current expiry, now + extend_seconds)`,
+so a heartbeat never shortens an existing lease. This update happens **only when
+progress is recorded since the last heartbeat**: a pending accepted progress
+attestation, or a `file_changed` event on one of the claim's expected files (a
+legacy claim with no expected files and no attestation context stays permissive).
+Without progress the call succeeds as a no-op: `renewed` is `false`,
+`progress.source` is `"none"`, and the lease is unchanged. Renewal is refused once
+the claim exceeds its configured maximum age (`default_lease_minutes ×
+max_claim_age_multiplier` from project/global config, default 960 minutes = 16
+hours — matching `anvil renew`), so heartbeating alone cannot hold a task
+indefinitely. For bundle claims it adds that interval to the later of the current
+lease expiry or the current time, with no progress requirement.
 For a coordinator bundle lease, pass the bundle ID as `task_id` and set
 `target_kind="bundle"`.
 
