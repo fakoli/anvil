@@ -1226,7 +1226,7 @@ class _BoundedLoader(yaml.SafeLoader):
     def compose_node(self, parent: yaml.Node | None, index: int) -> yaml.Node | None:
         if self.check_event(yaml.AliasEvent):
             raise _CannotCheck("it uses a YAML alias (*name)")
-        if self._levels == _MIGRATED_CONFIG_NESTING_LIMIT:
+        if self._levels >= _MIGRATED_CONFIG_NESTING_LIMIT:
             raise _CannotCheck(
                 f"it is nested deeper than {_MIGRATED_CONFIG_NESTING_LIMIT} levels"
             )
