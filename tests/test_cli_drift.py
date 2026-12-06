@@ -559,11 +559,50 @@ class TestOrphanWorktreeFileLabel:
     def test_worktree_dir_is_path_not_file(self, tmp_path: Path) -> None:
         """An orphan worktree's directory must land in ``path``, with
         ``file`` left null (it is a directory, not a plan file)."""
+        from anvil.state.models import EventDraft
+
         _init_project(tmp_path)
         _init_git(tmp_path)
         _git(tmp_path, "branch", "agent/t099-ghost")
         wt_path = tmp_path.parent / "wt-t099-ghost"
         _git(tmp_path, "worktree", "add", str(wt_path), "agent/t099-ghost")
+        _seed_ready_task(tmp_path, task_id="T099")
+        b = _open(tmp_path)
+        try:
+            b.append(EventDraft(
+                timestamp=_NOW,
+                actor="test",
+                action="claim.created",
+                target_kind="claim",
+                target_id="C099",
+                payload_json={
+                    "id": "C099",
+                    "task_id": "T099",
+                    "claimed_by": "test",
+                    "claim_type": "task",
+                    "status": "active",
+                    "branch": "agent/t099-ghost",
+                    "worktree_path": str(wt_path),
+                    "expected_files": [],
+                    "created_at": _NOW.isoformat(),
+                    "lease_expires_at": (_NOW + timedelta(hours=1)).isoformat(),
+                    "last_heartbeat_at": _NOW.isoformat(),
+                },
+            ))
+            b.append(EventDraft(
+                timestamp=_NOW + timedelta(minutes=1),
+                actor="test",
+                action="claim.released",
+                target_kind="claim",
+                target_id="C099",
+                payload_json={
+                    "claim_id": "C099",
+                    "released_by": "test",
+                    "release_reason": "done",
+                },
+            ))
+        finally:
+            b.close()
         r = runner.invoke(
             app, ["drift", "--json", "--cwd", str(tmp_path)], catch_exceptions=False
         )

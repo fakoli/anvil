@@ -273,7 +273,7 @@ Discrepancy kinds it surfaces:
 
 - `orphan_branch` — `agent/*` branch with no matching claim (auto-fixable)
 - `orphan_packet` — work packet on disk with no task row (auto-fixable)
-- `orphan_worktree` — linked git worktree on an `agent/t…` branch with no live claim (auto-fixable: `--fix` removes it with `git worktree remove --force`, uncommitted files included). The main working tree is left out, and so is a checkout at the path a `--shared-tree` claim in the scanned state recorded; a linked worktree you made by hand on such a branch is reported like any other
+- `orphan_worktree` — linked git worktree recorded by a claim in state on an `agent/t…` branch with no live claim (auto-fixable: `--fix` removes clean worktrees with `git worktree remove`, and refuses dirty worktrees so uncommitted or untracked changes are preserved). The main working tree is left out, checkouts recorded by a `--shared-tree` claim are left out, and unrecorded linked worktrees you created by hand are never flagged or removed.
 - `stale_claim` — claim past its lease with no heartbeat (auto-fixable)
 - `missing_sync_mapping` — task is `done` but no mapping for a configured provider (manual: `anvil sync provider <id> --push --task <id>`)
 - `drift_sync_state` — mapping in `conflict` or `external_deleted`, or not synced within the freshness window (manual: pull or push)

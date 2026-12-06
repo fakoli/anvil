@@ -595,13 +595,43 @@ class ReconciliationEngine:
         }
         return worktrees, keys
 
+    def _recorded_isolated_worktree_keys(
+        self, worktrees: list[dict[str, str]],
+    ) -> set[str]:
+        """Normalized path keys of isolated worktrees recorded by claims in state."""
+        recorded: set[str] = set()
+        for claim in self._backend.list_claims():
+            wt_path = getattr(claim, "worktree_path", None)
+            if wt_path:
+                recorded.add(_path_key(wt_path))
+            meta = getattr(claim, "git_metadata", None)
+            if (
+                meta is not None
+                and getattr(meta, "mode", None) == "isolated"
+                and getattr(meta, "worktree_path", None)
+            ):
+                recorded.add(_path_key(meta.worktree_path))
+        # Backward compatibility: claims made before git paths kept trailing
+        # whitespace recorded a path under rstrip(). Match only when that
+        # shorter sibling path is not itself a listed worktree.
+        present_keys = {_path_key(wt["path"]) for wt in worktrees}
+        recorded |= {
+            _path_key(wt["path"])
+            for wt in worktrees
+            if (cut_key := _path_key(wt["path"].rstrip())) != _path_key(wt["path"])
+            and cut_key in recorded
+            and cut_key not in present_keys
+        }
+        return recorded
+
     def _scan_orphan_worktrees(
         self, checkouts: tuple[list[dict[str, str]], set[str]] | None = None,
     ) -> list[Discrepancy]:
-        """Worktrees pointing at ``agent/t*-*`` branches whose task is gone."""
+        """State-recorded isolated worktrees on ``agent/t*-*`` branches without an active claim."""
         if not _is_git_repo(self._checkout_root):
             return []
         worktrees, own = self._checkouts() if checkouts is None else checkouts
+        recorded_isolated = self._recorded_isolated_worktree_keys(worktrees)
         known_task_ids = {t.id.lower() for t in self._backend.list_tasks()}
         active_claims_by_task = {
             c.task_id.lower() for c in self._backend.list_active_claims()
@@ -609,7 +639,9 @@ class ReconciliationEngine:
         out: list[Discrepancy] = []
         for wt in worktrees:
             branch = wt.get("branch")
-            if branch is None or _path_key(wt["path"]) in own:
+            wt_path = wt["path"]
+            wt_key = _path_key(wt_path)
+            if branch is None or wt_key in own or wt_key not in recorded_isolated:
                 continue
             m = _AGENT_BRANCH_RE.match(branch)
             if m is None:
@@ -623,7 +655,6 @@ class ReconciliationEngine:
             # If the task is known but the claim is gone we still flag —
             # the worktree was created for an active claim and the claim
             # has been released; the directory is now leftover state.
-            wt_path = wt["path"]
             out.append(Discrepancy(
                 kind=DiscrepancyKind.orphan_worktree,
                 severity=Severity.warning,
@@ -638,7 +669,7 @@ class ReconciliationEngine:
                         else "no active claim holds this worktree."
                     )
                 ),
-                suggested_fix=f"git worktree remove --force {wt_path}",
+                suggested_fix=f"git worktree remove {wt_path}",
                 payload={
                     "task_id": task_id.upper(),
                     "branch": branch,
@@ -976,10 +1007,23 @@ class ReconciliationEngine:
 
     def _fix_orphan_worktree(self, d: Discrepancy) -> None:
         wt_path = d.payload.get("path") or d.target_id
-        _git_run(
-            ["git", "worktree", "remove", "--force", wt_path],
-            cwd=self._checkout_root,
-        )
+        try:
+            _git_run(
+                ["git", "worktree", "remove", wt_path],
+                cwd=self._checkout_root,
+            )
+        except RuntimeError as exc:
+            msg = str(exc)
+            if (
+                "modified or untracked files" in msg
+                or "use --force" in msg
+            ):
+                raise RuntimeError(
+                    f"refused to remove dirty orphan worktree {wt_path!r} "
+                    "(uncommitted or untracked changes preserved): commit, "
+                    "stash, or remove that directory manually"
+                ) from exc
+            raise
 
     def _fix_stale_claim(self, d: Discrepancy) -> None:
         """Force-release the stale claim via the existing event handler.

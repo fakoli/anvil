@@ -476,14 +476,66 @@ class TestOrphanWorktree:
         _git(repo, "worktree", "add", str(wt_path), branch)
         return wt_path
 
+    def _record_released_isolated_claim(
+        self,
+        b: SqliteBackend,
+        wt_path: Path,
+        *,
+        task_id: str = "T099",
+        claim_id: str = "C099",
+        branch: str = "agent/t099-bye",
+        feature_id: str = "F099",
+        base_event_id: int = 3,
+    ) -> None:
+        """Record a released isolated claim pointing at ``wt_path``."""
+        _setup_project(b)
+        _setup_task(
+            b,
+            task_id=task_id,
+            feature_id=feature_id,
+            status="ready",
+            base_event_id=base_event_id,
+        )
+        b.append(_make_event(
+            "claim.created",
+            {
+                "id": claim_id,
+                "task_id": task_id,
+                "claimed_by": "agent-test",
+                "claim_type": "task",
+                "status": "active",
+                "branch": branch,
+                "worktree_path": str(wt_path),
+                "expected_files": [],
+                "created_at": _T0.isoformat(),
+                "lease_expires_at": (_T0 + timedelta(hours=1)).isoformat(),
+                "last_heartbeat_at": _T0.isoformat(),
+            },
+            target_kind="claim",
+            target_id=claim_id,
+        ))
+        b.append(_make_event(
+            "claim.released",
+            {
+                "claim_id": claim_id,
+                "released_by": "agent-test",
+                "release_reason": "done",
+            },
+            target_kind="claim",
+            target_id=claim_id,
+            now=_T0 + timedelta(minutes=1),
+            actor="agent-test",
+        ))
+
     def test_orphan_worktree_detected_when_present(
         self, tmp_path: Path, git_repo_factory: GitRepoFactory
     ) -> None:
         repo = tmp_path / "repo"
         git_repo_factory(repo)
-        self._add_worktree(repo, "agent/t099-bye", "wt-t099")
+        wt = self._add_worktree(repo, "agent/t099-bye", "wt-t099")
         b = _make_backend(repo)
         try:
+            self._record_released_isolated_claim(b, wt)
             engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
             report = engine.scan()
             orphans = [d for d in report.discrepancies
@@ -491,8 +543,29 @@ class TestOrphanWorktree:
             assert orphans, "expected orphan_worktree to be detected"
             d = orphans[0]
             assert d.severity == Severity.warning
-            assert d.suggested_fix.startswith("git worktree remove --force ")
+            assert Path(d.payload["path"]) == wt
+            assert d.suggested_fix == f"git worktree remove {d.payload['path']}"
             assert d.payload["task_id"] == "T099"
+        finally:
+            b.close()
+
+    def test_unrecorded_worktree_on_agent_branch_is_not_flagged_or_removed(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory
+    ) -> None:
+        """A linked worktree on an ``agent/t*`` branch not recorded in state is left alone."""
+        repo = tmp_path / "repo"
+        git_repo_factory(repo)
+        wt = self._add_worktree(repo, "agent/t099-hand", "wt-hand")
+        (wt / "notes.txt").write_text("manual work\n", encoding="utf-8")
+        b = _make_backend(repo)
+        try:
+            engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
+            report = engine.scan()
+            assert [d for d in report.discrepancies
+                    if d.kind == DiscrepancyKind.orphan_worktree] == []
+            engine.fix(report, dry_run=False)
+            assert wt.exists()
+            assert (wt / "notes.txt").read_text(encoding="utf-8") == "manual work\n"
         finally:
             b.close()
 
@@ -619,6 +692,7 @@ class TestOrphanWorktree:
         wt = self._add_worktree(repo, "agent/t099-bye", "wt-t099")
         b = _make_backend(repo)
         try:
+            self._record_released_isolated_claim(b, wt)
             engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
             report = engine.scan()
             assert any(d.kind == DiscrepancyKind.orphan_worktree
@@ -629,6 +703,41 @@ class TestOrphanWorktree:
             assert applied and all(a.result == "applied" for a in applied), \
                 f"got: {[(a.result, a.error) for a in actions]}"
             assert not wt.exists()
+        finally:
+            b.close()
+
+    def test_dirty_orphan_worktree_is_refused_preserving_changes(
+        self, tmp_path: Path, git_repo_factory: GitRepoFactory
+    ) -> None:
+        """``sync --fix`` drops ``--force`` so dirty/untracked worktrees are preserved."""
+        repo = tmp_path / "repo"
+        git_repo_factory(repo)
+        wt = self._add_worktree(repo, "agent/t099-dirty", "wt-t099-dirty")
+        dirty_file = wt / "uncommitted.txt"
+        dirty_file.write_text("keep me\n", encoding="utf-8")
+        b = _make_backend(repo)
+        try:
+            self._record_released_isolated_claim(
+                b, wt, branch="agent/t099-dirty",
+            )
+            engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
+            report = engine.scan()
+            wt_discrepancy = next(
+                d for d in report.discrepancies if d.kind == DiscrepancyKind.orphan_worktree
+            )
+            assert Path(wt_discrepancy.payload["path"]) == wt
+            actions = engine.fix(report, dry_run=False)
+            wt_actions = [
+                a for a in actions if a.kind == DiscrepancyKind.orphan_worktree
+            ]
+            assert len(wt_actions) == 1
+            action = wt_actions[0]
+            assert action.result == "failed"
+            assert action.error is not None
+            assert wt_discrepancy.payload["path"] in action.error
+            assert "preserved" in action.error
+            assert wt.exists()
+            assert dirty_file.read_text(encoding="utf-8") == "keep me\n"
         finally:
             b.close()
 
@@ -645,6 +754,7 @@ class TestOrphanWorktree:
         leftover = self._add_worktree(repo, "agent/t099-bye", "own ")
         b = _make_backend(repo)
         try:
+            self._record_released_isolated_claim(b, leftover)
             engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
             actions = engine.fix(engine.scan(), dry_run=False)
             assert [a.result for a in actions
