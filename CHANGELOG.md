@@ -6,6 +6,20 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+### Security
+
+- The check that keeps a git-tracked project `config.yaml` from granting
+  `llm_allow_api`, `custom_base_url` or `custom_api_key_env` could be made to
+  answer "not tracked" for a tracked file: by files committed beside the
+  config that pass for a repository of their own, by a tracked config whose
+  name differs only in case on a case-insensitive volume, by a committed link
+  standing in for the state directory, or when `GIT_DIR`, `GIT_WORK_TREE`,
+  `GIT_INDEX_FILE` or `GIT_OBJECT_DIRECTORY` was set in the environment (as
+  git itself sets them inside its hooks). The check now names each
+  enclosing checkout explicitly instead of letting git search for one, matches
+  the path literally and without regard to case, and ignores those variables.
+  A config that is untracked, or kept in the home workspace, is unaffected.
+
 ### Added
 
 - `anvil install antigravity` installs anvil as a native Antigravity plugin. It

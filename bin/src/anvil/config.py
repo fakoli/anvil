@@ -1016,42 +1016,91 @@ def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
     return isinstance(value, str) and value.strip() != ""
 
 
-def _tracked_by_git(path: Path) -> bool:
-    """True when *path* is a file tracked by an enclosing git work tree.
+# Variables that point git at another repository, index or pathspec syntax.
+# Set inside a git hook or by a wrapper, any of them would make the probe below
+# answer about something other than the checkout that holds the file.
+_GIT_REDIRECTING_ENV: Final[frozenset[str]] = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_QUARANTINE_PATH",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    }
+)
 
-    "Not a repository", "not tracked" and "git is not installed" all mean the
-    file did not arrive as repository content. Any other failure is treated as
+
+def _tracked_in_work_tree(root: Path, relative: str) -> bool:
+    """True unless the checkout rooted at *root* reports *relative* untracked.
+
+    The repository is named with ``--git-dir`` and ``--work-tree``, so git never
+    searches for one. The path is matched literally and without regard to
+    case: on a case-insensitive volume a repository that tracks
+    ``Config.yaml`` is opened as ``config.yaml``, and over-matching errs
+    towards "tracked". "No match", a ``.git`` entry that is not a repository
+    and "git is not installed" mean False. Any other failure is treated as
     tracked so an unexpected git error can never widen what is trusted.
     """
     import subprocess
 
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTING_ENV}
+    env["LC_ALL"] = "C"  # the stderr match below needs untranslated messages
     try:
         result = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [
                 "git",
                 "-c",
                 "core.fsmonitor=false",
+                f"--git-dir={root / '.git'}",
+                f"--work-tree={root}",
                 "ls-files",
                 "--error-unmatch",
                 "--",
-                path.name,
+                f":(icase,literal){relative}",
             ],
-            cwd=path.parent,
+            cwd=root,
+            env=env,
             capture_output=True,
             text=True,
+            # Git echoes the pathspec back as raw bytes; a name that is not
+            # valid text must not turn into a decode error here.
+            errors="surrogateescape",
             timeout=5,
             check=False,
         )
     except FileNotFoundError:
         return False
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return True
     if result.returncode == 0:
         return True
     stderr = result.stderr.lower()
-    if result.returncode == 1 or "not a git repository" in stderr:
-        return False
-    return True
+    return not (result.returncode == 1 or "not a git repository" in stderr)
+
+
+def _tracked_by_git(path: Path) -> bool:
+    """True when *path* is tracked by a git checkout that encloses it.
+
+    Every directory above the file that holds a ``.git`` entry is asked in
+    turn. Git's own search for the repository is not used: it starts in the
+    file's directory, whose contents a repository controls, and files
+    committed there can pass for a repository of their own in which the config
+    is unknown. A ``.git`` entry cannot arrive that way, because git refuses
+    to track a path with that name.
+    """
+    return any(
+        os.path.lexists(root / ".git")
+        and _tracked_in_work_tree(root, path.relative_to(root).as_posix())
+        for root in path.parents
+    )
 
 
 def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
@@ -1059,8 +1108,13 @@ def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     literal = Path(os.path.abspath(Path(path).expanduser()))
     # A tracked link is repository content wherever it points. Checking the
     # literal path first keeps a checkout from borrowing the grants in another
-    # workspace's config by committing a link into the operator's home state.
-    if literal != resolved and _tracked_by_git(literal):
+    # workspace's config by committing a link into the operator's home state:
+    # the file itself as a link, or the state directory or any other
+    # directory on the way to it.
+    if literal != resolved and any(
+        link.is_symlink() and _tracked_by_git(link)
+        for link in (literal, *literal.parents)
+    ):
         return True
     home_state = (_home_dir() / ".anvil").resolve()
     if resolved.is_relative_to(home_state):
