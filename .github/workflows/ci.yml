@@ -182,11 +182,12 @@ jobs:
         run: uv run --locked ruff check ..
 
       - name: Enforce total planning and scoring types
+        working-directory: bin
         run: >-
-          uv run --project bin --locked mypy
-          bin/src/anvil/mcp_server.py
-          bin/src/anvil/planning/scoring.py
-          bin/src/anvil/cli/plan.py
+          uv run --locked mypy
+          src/anvil/mcp_server.py
+          src/anvil/planning/scoring.py
+          src/anvil/cli/plan.py
 
       # Coordination benchmark smoke: drives the real anvil CLI against
       # a live SQLite state engine. Uses the venv materialized by `uv sync`
@@ -244,6 +245,33 @@ jobs:
       # validation note in mkdocs.yml; plan item D5).
       - name: Build docs site
         run: uvx --with-requirements docs/requirements.txt mkdocs build --strict
+
+  macos-config-checks:
+    name: macos config checks
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Run repository-controlled config checks on APFS
+        run: >-
+          uv run --project bin --locked --python 3.11 pytest
+          tests/test_config_repository_controlled.py
+          -q
+          --basetemp "${{ runner.temp }}/anvil-macos-config-checks"
 
   pi-sandbox:
     name: pi sandbox (image + unattended dogfood loop)

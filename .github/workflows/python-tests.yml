@@ -81,6 +81,15 @@ jobs:
           tests/test_long_running_delivery.py
           tests/test_long_running_installation.py
           tests/test_mcp_stdio.py
+          tests/test_config_repository_controlled.py
+          tests/test_db_file_removal.py
+          tests/test_local_event_repair.py
+          tests/test_install.py
+          tests/test_observed_files.py
+          tests/test_surface_key.py
+          tests/test_jev.py
+          tests/test_cli_sync.py
+          tests/test_worktree_setup.py
           tests/test_root_sets.py::test_enrollment_without_flock_refuses_before_owner_changes
           tests/test_root_sets.py::test_shared_json_reader_requires_bounded_regular_utf8
           tests/test_root_sets.py::test_mcp_root_lifecycle_refuses_without_changing_custody

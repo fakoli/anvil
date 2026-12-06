@@ -27,7 +27,9 @@ from typer.core import TyperGroup
 from anvil.git_ops.worktree import canonical_git_root
 from anvil.state.file_inspection import (
     MAX_SCHEMA_PROBE_RESPONSE_BYTES,  # noqa: F401 - compatibility for transport tests
-    BoundedSchemaProbe,
+)
+from anvil.state.file_inspection import (
+    BoundedSchemaProbe as BoundedSchemaProbe,
 )
 
 try:
