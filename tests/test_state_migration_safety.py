@@ -452,10 +452,12 @@ def test_migration_holds_event_lock_through_backup(tmp_path, monkeypatch):
 
 
 def test_open_writer_refuses_changed_schema_before_event_append(tmp_path):
+    from anvil.state.schema import SCHEMA_VERSION
+
     backend = _backend(tmp_path)
     try:
         with closing(sqlite3.connect(tmp_path / "state.db")) as connection:
-            connection.execute("PRAGMA user_version = 27")
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
         before = (tmp_path / "events.jsonl").read_bytes()
         with pytest.raises(SchemaMismatch):
             backend.append(_event("state.initialized", {}, target_kind="project", target_id="proj"))

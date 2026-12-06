@@ -99,12 +99,15 @@ def test_supported_upgrade_preserves_legacy_claims_and_authoritative_log(tmp_pat
 
 
 def test_future_schema_refuses_before_ddl_or_log_changes(tmp_path):
+    from anvil.state.schema import SCHEMA_VERSION
+
+    future_version = SCHEMA_VERSION + 1
     backend, _, _ = _seed_claim(tmp_path)
     backend.close()
     with sqlite3.connect(tmp_path / "state.db") as connection:
         connection.execute("ALTER TABLE bundle_claims DROP COLUMN expected_scope_digest")
         connection.execute("ALTER TABLE tasks DROP COLUMN closure")
-        connection.execute("PRAGMA user_version = 27")
+        connection.execute(f"PRAGMA user_version = {future_version}")
     before_database = (tmp_path / "state.db").read_bytes()
     before_log = (tmp_path / "events.jsonl").read_bytes()
     backend = SqliteBackend(
@@ -114,8 +117,8 @@ def test_future_schema_refuses_before_ddl_or_log_changes(tmp_path):
     try:
         with pytest.raises(SchemaMismatch) as error:
             backend.initialize()
-        assert error.value.actual == 27
-        assert error.value.expected == 26
+        assert error.value.actual == future_version
+        assert error.value.expected == SCHEMA_VERSION
         assert (tmp_path / "state.db").read_bytes() == before_database
         assert (tmp_path / "events.jsonl").read_bytes() == before_log
     finally:
