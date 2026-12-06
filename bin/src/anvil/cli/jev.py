@@ -17,7 +17,14 @@ import yaml
 
 from anvil.cli._helpers import _require_state_dir, _resolve_project_dir, _resolve_state_dir
 from anvil.cli._json import JSON_OPTION, emit_success, fail
-from anvil.config import Config, global_config_path, load_merged_config
+from anvil.config import (
+    _MIGRATED_CONFIG_READ_LIMIT,
+    Config,
+    _CannotCheck,
+    global_config_path,
+    load_merged_config,
+    parse_bounded_yaml,
+)
 from anvil.jev import CAPABILITIES, JevConfig
 from anvil.jev import evaluate as call_jev
 
@@ -194,10 +201,16 @@ def _save_settings(
     from anvil.cli._sample import SampleSeedError
     from anvil.cli.scan import _atomic_replace_prd
 
-    original = path.read_bytes()
+    with path.open("rb") as fh:
+        original = fh.read(_MIGRATED_CONFIG_READ_LIMIT + 1)
+    if len(original) > _MIGRATED_CONFIG_READ_LIMIT:
+        raise ValueError("invalid_config")
     if expected is not None and load_merged_config(path) != expected:
         raise ValueError("config_changed")
-    data = yaml.safe_load(original)
+    try:
+        data = parse_bounded_yaml(original)
+    except (yaml.YAMLError, _CannotCheck):
+        raise ValueError("invalid_config") from None
     if not isinstance(data, dict):
         raise ValueError("invalid_config")
     data["jev"] = {**asdict(config), "capabilities": list(config.capabilities)}
