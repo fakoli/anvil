@@ -1041,18 +1041,20 @@ _GIT_REDIRECTING_ENV: Final[frozenset[str]] = frozenset(
 def _tracked_in_work_tree(root: Path, relative: str) -> bool:
     """True unless the checkout rooted at *root* reports *relative* untracked.
 
-    The repository is named with ``--git-dir`` and ``--work-tree``, so git never
-    searches for one. The path is matched literally and without regard to
-    case: on a case-insensitive volume a repository that tracks
-    ``Config.yaml`` is opened as ``config.yaml``, and over-matching errs
-    towards "tracked". "No match", a ``.git`` entry that is not a repository
-    and "git is not installed" mean False. Any other failure is treated as
-    tracked so an unexpected git error can never widen what is trusted.
+    Called only for a directory that holds a ``.git`` entry. The repository is
+    named with ``--git-dir`` and ``--work-tree``, so git never searches for one.
+    The path is matched literally and without regard to case: on a
+    case-insensitive volume a repository that tracks ``Config.yaml`` is opened
+    as ``config.yaml``, and over-matching errs towards "tracked".
+
+    Only git's own "no file matches" means False. Everything else counts as
+    tracked: git is not installed, the ``.git`` entry cannot be read as a
+    repository, the call times out. What cannot be checked is not trusted.
     """
     import subprocess
 
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTING_ENV}
-    env["LC_ALL"] = "C"  # the stderr match below needs untranslated messages
+    env["LC_ALL"] = "C"  # the stderr match below needs the untranslated message
     try:
         result = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [
@@ -1068,22 +1070,20 @@ def _tracked_in_work_tree(root: Path, relative: str) -> bool:
             ],
             cwd=root,
             env=env,
+            # Bytes: git echoes the pathspec back as it is, and a name that is
+            # not valid text must not turn into a decode error here.
             capture_output=True,
-            text=True,
-            # Git echoes the pathspec back as raw bytes; a name that is not
-            # valid text must not turn into a decode error here.
-            errors="surrogateescape",
             timeout=5,
             check=False,
         )
-    except FileNotFoundError:
-        return False
     except (OSError, subprocess.SubprocessError, ValueError):
         return True
-    if result.returncode == 0:
-        return True
-    stderr = result.stderr.lower()
-    return not (result.returncode == 1 or "not a git repository" in stderr)
+    # Exit status 1 alone is not enough: a stand-in for a missing git (the
+    # macOS developer-tools stub, a wrapper script) can exit 1 as well.
+    untracked = (
+        result.returncode == 1 and b"did not match any file" in result.stderr
+    )
+    return not untracked
 
 
 def _tracked_by_git(path: Path) -> bool:
@@ -1111,8 +1111,11 @@ def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     # workspace's config by committing a link into the operator's home state:
     # the file itself as a link, or the state directory or any other
     # directory on the way to it.
+    # Each link is looked up where it really is (its parent resolved), so a
+    # tracked link is still found when the checkout is reached through a link
+    # of the operator's.
     if literal != resolved and any(
-        link.is_symlink() and _tracked_by_git(link)
+        link.is_symlink() and _tracked_by_git(link.parent.resolve() / link.name)
         for link in (literal, *literal.parents)
     ):
         return True
@@ -1151,7 +1154,8 @@ def repository_controlled_keys_hint(config: Config | None) -> str:
         return ""
     names = ", ".join(config.repository_controlled_keys_ignored)
     return (
-        f"\n\nNote: this project's config.yaml is tracked by git, so its {names} "
+        f"\n\nNote: this project's config.yaml is tracked by git, or git could "
+        f"not say whether it is, so its {names} "
         "setting(s) were ignored — a repository must not be able to authorize API "
         "use, pick the endpoint, or name the credential variable on your behalf. "
         f"Set them in {global_config_path()} (or CUSTOM_LLM_BASE_URL / "

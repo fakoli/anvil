@@ -13,12 +13,21 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   answer "not tracked" for a tracked file: by files committed beside the
   config that pass for a repository of their own, by a tracked config whose
   name differs only in case on a case-insensitive volume, by a committed link
-  standing in for the state directory, or when `GIT_DIR`, `GIT_WORK_TREE`,
+  standing in for the state directory, when `GIT_DIR`, `GIT_WORK_TREE`,
   `GIT_INDEX_FILE` or `GIT_OBJECT_DIRECTORY` was set in the environment (as
-  git itself sets them inside its hooks). The check now names each
+  git itself sets them inside its hooks), or when git was not installed or
+  could not read the checkout's `.git` entry. The check now names each
   enclosing checkout explicitly instead of letting git search for one, matches
-  the path literally and without regard to case, and ignores those variables.
-  A config that is untracked, or kept in the home workspace, is unaffected.
+  the path literally and without regard to case, ignores those variables, and
+  takes only git's own "no file matches" as "not tracked". A config kept in
+  the home workspace is unaffected. For an untracked project config three
+  things change. It counts as tracked when git gives no answer for a
+  directory above it that holds a `.git` entry (git is not installed, or the
+  entry cannot be read as a repository); the note printed with a refused API
+  call says so. It counts as tracked when the checkout tracks a file whose
+  path differs from its own only in case, on any volume. And in a
+  checkout owned by another user it is now honoured, where git's ownership
+  refusal used to make it count as tracked.
 
 ### Added
 

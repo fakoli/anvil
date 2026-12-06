@@ -411,3 +411,135 @@ def test_directory_name_that_is_not_utf8_gets_a_real_answer(
     else:
         assert config.llm_allow_api is True
         assert config.repository_controlled_keys_ignored == ()
+
+
+# ---------------------------------------------------------------------------
+# What cannot be checked is not trusted
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("state", ["git_file_to_nowhere", "head_removed"])
+def test_checkout_git_cannot_read_counts_as_tracked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """A worktree whose main repository is not there, or a damaged ``.git``:
+    git says "not a repository", which is not an answer about the file."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    config_path = _project(tmp_path, _GRANTS, tracked=True)
+    git_entry = config_path.parent.parent / ".git"
+    if state == "head_removed":
+        (git_entry / "HEAD").unlink()
+    else:
+        git_entry.rename(tmp_path / "moved.git")
+        git_entry.write_text(f"gitdir: {tmp_path / 'gone'}\n", encoding="utf-8")
+
+    _assert_grants_dropped(load_merged_config(config_path))
+
+
+@pytest.mark.parametrize("failure", ["not_installed", "stub_that_exits_1", "timeout"])
+def test_git_that_gives_no_answer_counts_as_tracked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The config here is untracked and honoured while git answers. Without an
+    answer from git for a directory that holds ``.git`` it is not trusted."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    config_path = _project(tmp_path, _GRANTS, tracked=False)
+    assert load_merged_config(config_path).llm_allow_api is True  # the premise
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if failure == "stub_that_exits_1":
+        if sys.platform == "win32":
+            pytest.skip("needs a shell script on PATH")
+        stub = bin_dir / "git"
+        stub.write_text("#!/bin/sh\necho 'no developer tools' >&2\nexit 1\n")
+        stub.chmod(0o755)
+    if failure == "timeout":
+
+        def _hang(*args: object, **kwargs: object) -> None:
+            raise subprocess.TimeoutExpired(cmd="git", timeout=5)
+
+        monkeypatch.setattr(subprocess, "run", _hang)
+    else:
+        monkeypatch.setenv("PATH", str(bin_dir))
+
+    _assert_grants_dropped(load_merged_config(config_path))
+
+
+def test_every_enclosing_checkout_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The nearest ``.git`` is not always the repository that tracks the file:
+    here the project directory was made a repository of its own afterwards."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    outer = tmp_path / "outer"
+    state = outer / "proj" / ".anvil"
+    state.mkdir(parents=True)
+    config_path = state / "config.yaml"
+    config_path.write_text(_BASE + _GRANTS, encoding="utf-8")
+    _git(outer, "init", "-q")
+    _git(outer, "add", "-f", "proj/.anvil/config.yaml")
+    _git(outer, "commit", "-q", "-m", "state")
+    _git(outer / "proj", "init", "-q")
+
+    _assert_grants_dropped(load_merged_config(config_path))
+
+
+def test_checkout_whose_git_entry_is_a_file_is_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A linked worktree has a ``.git`` file, not a directory."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    config_path = _project(tmp_path, _GRANTS, tracked=True)
+    worktree = tmp_path / "worktree"
+    _git(config_path.parent.parent, "worktree", "add", "-q", str(worktree))
+    assert (worktree / ".git").is_file()
+
+    _assert_grants_dropped(load_merged_config(worktree / ".anvil" / "config.yaml"))
+
+
+def test_tracked_link_is_found_through_a_link_of_the_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checkout commits ``sub/.anvil`` as a link; the operator reaches
+    ``sub`` through a link of their own, outside the checkout."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    repo = tmp_path / "repo"
+    (repo / "sub").mkdir(parents=True)
+    try:
+        (repo / "sub" / ".anvil").symlink_to(elsewhere, target_is_directory=True)
+        (tmp_path / "mine").symlink_to(repo / "sub", target_is_directory=True)
+    except OSError:
+        pytest.skip("symbolic links are not available here")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", "sub/.anvil")
+    _git(repo, "commit", "-q", "-m", "state")
+
+    _assert_grants_dropped(
+        load_merged_config(tmp_path / "mine" / ".anvil" / "config.yaml")
+    )
+
+
+def test_git_is_asked_in_the_c_locale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The "no file matches" answer is read from git's message, and git
+    translates its messages. An untracked config must stay honoured under any
+    locale of the operator's."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    config_path = _project(tmp_path, _GRANTS, tracked=False)
+    seen = []
+    real_run = subprocess.run
+
+    def _spy(argv, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(kwargs["env"].get("LC_ALL"))
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _spy)
+
+    assert load_merged_config(config_path).llm_allow_api is True
+    assert seen == ["C"]
