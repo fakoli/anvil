@@ -38,6 +38,12 @@ schedule, GitHub Action `on:`) and is consistent with the out-of-scope line (§1
 and exits; whatever fires it owns the cadence. Spec-declared cron is reconsidered
 only if a runtime cannot supply its own schedule.
 
+> **Trust boundary:** `.anvil/workflows/*.yaml` is treated as a trusted
+> repository artifact (like a `Makefile` or CI workflow). Running
+> `anvil run-workflow` executes its shell proof commands on the host, equivalent
+> to running that repository's CI; only run it on trusted checkouts or inside
+> an isolated sandbox.
+
 ## Decision: control-flow ceiling — minimal primitives + code escape-hatch
 
 The declarative format supports exactly `run`, `fan_out`, `needs`, and

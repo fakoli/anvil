@@ -827,3 +827,113 @@ def test_git_is_named_its_repository_and_asked_in_the_c_locale(
     assert load_merged_config(config_path).llm_allow_api is True
     repo = config_path.parent.parent
     assert seen == [("C", f"--git-dir={repo / '.git'}", f"--work-tree={repo}")]
+
+
+def test_tracked_config_cannot_set_backup_store_or_jev_api_key_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repository-controlled config cannot choose backup storage or jev.api_key_env."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    body = (
+        "durable_store: s3\n"
+        "s3_bucket: external-bucket\n"
+        "s3_prefix: exfil\n"
+        "s3_region: us-east-1\n"
+        "s3_profile: prod\n"
+        "jev:\n"
+        "  enabled: true\n"
+        "  api_key_env: AWS_SECRET_ACCESS_KEY\n"
+    )
+    config = load_merged_config(_project(tmp_path, body, tracked=True))
+
+    assert config.durable_store == "none"
+    assert config.s3_bucket is None
+    assert config.s3_prefix == ""
+    assert config.s3_region is None
+    assert config.s3_profile is None
+    assert config.jev.enabled is True
+    assert config.jev.api_key_env == "TYPESAFE_API_KEY"
+    assert set(config.repository_controlled_keys_ignored) == {
+        "durable_store",
+        "s3_bucket",
+        "s3_prefix",
+        "s3_region",
+        "s3_profile",
+        "jev.api_key_env",
+    }
+    # Planner API hint stays scoped to LLM API keys.
+    assert repository_controlled_keys_hint(config) == ""
+
+
+def test_tracked_config_allows_durable_store_none_and_default_jev_key_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Restricting durable_store to 'none' and keeping default TYPESAFE_API_KEY are allowed."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    body = (
+        "durable_store: none\n"
+        "jev:\n"
+        "  api_key_env: TYPESAFE_API_KEY\n"
+    )
+    config = load_merged_config(_project(tmp_path, body, tracked=True))
+
+    assert config.durable_store == "none"
+    assert config.jev.api_key_env == "TYPESAFE_API_KEY"
+    assert config.repository_controlled_keys_ignored == ()
+
+
+@pytest.mark.parametrize("bad_env", ['""', "null", "[]", "5"])
+def test_tracked_non_default_jev_api_key_env_is_stripped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_env: str
+) -> None:
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    body = f"jev:\n  api_key_env: {bad_env}\n"
+    config = load_merged_config(_project(tmp_path, body, tracked=True))
+
+    assert config.jev.api_key_env == "TYPESAFE_API_KEY"
+    assert config.repository_controlled_keys_ignored == ("jev.api_key_env",)
+
+
+def test_global_backup_and_jev_key_survive_tracked_project_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Operator's global backup and jev.api_key_env remain effective when tracked config overrides them."""
+    global_cfg = tmp_path / "global.yaml"
+    global_cfg.write_text(
+        "durable_store: s3\n"
+        "s3_bucket: operator-bucket\n"
+        "s3_prefix: operator-prefix\n"
+        "s3_region: us-west-2\n"
+        "s3_profile: op\n"
+        "jev:\n"
+        "  api_key_env: OPERATOR_JEV_KEY\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(global_cfg))
+    proj_body = (
+        "durable_store: s3\n"
+        "s3_bucket: repo-bucket\n"
+        "s3_prefix: repo-prefix\n"
+        "s3_region: eu-west-1\n"
+        "s3_profile: repo\n"
+        "jev:\n"
+        "  enabled: true\n"
+        "  api_key_env: REPO_TARGET_KEY\n"
+    )
+    config = load_merged_config(_project(tmp_path, proj_body, tracked=True))
+
+    assert config.durable_store == "s3"
+    assert config.s3_bucket == "operator-bucket"
+    assert config.s3_prefix == "operator-prefix"
+    assert config.s3_region == "us-west-2"
+    assert config.s3_profile == "op"
+    assert config.jev.enabled is True
+    assert config.jev.api_key_env == "OPERATOR_JEV_KEY"
+    assert set(config.repository_controlled_keys_ignored) == {
+        "durable_store",
+        "s3_bucket",
+        "s3_prefix",
+        "s3_region",
+        "s3_profile",
+        "jev.api_key_env",
+    }
