@@ -14,6 +14,7 @@ from anvil.cli._actor_output import (
     safe_actor_label,
 )
 from anvil.cli._helpers import (
+    PrdAmbiguityError,
     _open_backend,
     _reap_stale_claims,
     _require_state_dir,
@@ -143,7 +144,7 @@ def create_bundle(
                 max_serial_stages=max_serial_stages,
             ),
         )
-    except (BundleCatalogError, ValueError) as exc:
+    except (BundleCatalogError, PrdAmbiguityError, ValueError) as exc:
         _fail(command, str(exc), json_output)
     finally:
         backend.close()

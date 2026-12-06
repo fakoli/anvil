@@ -321,3 +321,61 @@ def test_build_hook_requires_explicit_release_mode_for_plain_artifact(
     assert dirty["build_kind"] == "source_artifact"
     assert dirty["dirty"] is True
     assert dirty["display_version"].endswith(".dirty")
+
+
+def test_git_release_tags_agree_with_changelog_headings() -> None:
+    """Every tagged release (vX.Y.Z) must have a matching CHANGELOG heading and date."""
+    import datetime as dt
+
+    root = _plugin_root()
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(root),
+            "for-each-ref",
+            "--format=%(refname:short) %(creatordate:iso-strict)",
+            "refs/tags/v*",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=10,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        pytest.skip("no git release tags available in this checkout")
+
+    changelog_text = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    headings = dict(
+        re.findall(
+            r"^## \[(\d+\.\d+\.\d+)\] - (\d{4}-\d{2}-\d{2})$",
+            changelog_text,
+            flags=re.MULTILINE,
+        )
+    )
+    pre_changelog_tags = {"0.1.1", "0.1.2"}
+    one_day_delta_tags = {"0.3.1", "0.6.25"}
+    checked = 0
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        tag_name, timestamp = parts[0], parts[1]
+        version = tag_name.removeprefix("v")
+        if version in pre_changelog_tags or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            continue
+        assert version in headings, (
+            f"Git tag {tag_name} has no matching heading in CHANGELOG.md"
+        )
+        tag_date = dt.datetime.fromisoformat(timestamp).date()
+        heading_date = dt.date.fromisoformat(headings[version])
+        delta = abs((tag_date - heading_date).days)
+        allowed = 1 if version in one_day_delta_tags else 0
+        assert delta <= allowed, (
+            f"Tag {tag_name} date {tag_date} disagrees with CHANGELOG.md "
+            f"heading date {heading_date}"
+        )
+        checked += 1
+    assert checked > 0

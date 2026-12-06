@@ -359,3 +359,92 @@ def test_mcp_submit_persists_observed_files(tmp_path: Path, monkeypatch: Any) ->
         assert ev.observed_files == ["src/a.py"]
     finally:
         backend.close()
+
+
+def test_mcp_submit_when_git_observation_skipped_leaves_observed_files_none(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """MCP `submit_completion_evidence` skips observation gracefully in non-git dirs."""
+    import asyncio
+    import json
+
+    from fastmcp import Client
+    from typer.testing import CliRunner
+
+    from anvil.cli import app
+    from anvil.cli._helpers import _open_backend, _resolve_state_dir
+    from anvil.mcp_server import mcp
+
+    runner = CliRunner()
+    monkeypatch.chdir(tmp_path)
+    assert runner.invoke(app, ["init", "--name", "McpNoGitTest"]).exit_code == 0
+    state_dir = _resolve_state_dir(tmp_path)
+    (state_dir / "prd.md").write_text(
+        "# PRD\n\n"
+        "## Summary\n\nMCP skip observation test.\n\n"
+        "## Goals\n\n- Skip.\n\n"
+        "## Requirements\n\n- R001: Works without git.\n\n"
+        "## Features\n\n### F001: F\n\n**Requirements:** R001\n\n"
+        "## Tasks\n\n### T001: T\n\n**Feature:** F001\n\nBody.\n\n"
+        "**Acceptance criteria:**\n\n- Ok.\n\n**Verification:**\n\n- `echo ok`\n",
+        encoding="utf-8",
+    )
+    for cmd in (
+        ["prd", "parse"],
+        ["prd", "review"],
+        ["prd", "review", "--approve"],
+        ["plan", "--no-llm"],
+        ["score"],
+        ["review", "tasks"],
+    ):
+        assert runner.invoke(app, cmd).exit_code == 0
+
+    assert runner.invoke(app, ["claim", "T001", "--actor", "agent-mcp"]).exit_code == 0
+
+    from anvil.cli import packet_apply as packet_apply_mod
+
+    observed_calls: list[dict[str, Any]] = []
+    real_observe = packet_apply_mod._observed_files_block
+
+    def _spy_observe(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = real_observe(*args, **kwargs)
+        observed_calls.append(result)
+        return result
+
+    monkeypatch.setattr(packet_apply_mod, "_observed_files_block", _spy_observe)
+
+    async def submit_task() -> Any:
+        async with Client(mcp) as client:
+            res = await client.call_tool(
+                "submit_completion_evidence",
+                {
+                    "task_id": "T001",
+                    "actor": "agent-mcp",
+                    "commands_run": ["echo ok"],
+                    "files_changed": ["src/a.py"],
+                    "cwd": str(tmp_path),
+                },
+            )
+            return res.structured_content
+
+    resp = asyncio.run(submit_task())
+    assert len(observed_calls) == 1
+    assert "skipped" in observed_calls[0]
+    assert resp["observed_files"] is None
+
+    events = [
+        json.loads(line)
+        for line in (state_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    submitted = [ev for ev in events if ev["action"] == "evidence.submitted"]
+    assert len(submitted) == 1
+    assert "observed_files" not in submitted[0]["payload_json"]
+
+    backend = _open_backend(state_dir)
+    try:
+        ev = backend.get_latest_evidence("T001")
+        assert ev is not None
+        assert ev.observed_files is None
+    finally:
+        backend.close()

@@ -3084,3 +3084,149 @@ class TestIssue302RemoteWinsPendingAndPushRefusal:
             and e["payload_json"].get("resolution") == expected_push_res
             for e in events
         )
+
+    @pytest.mark.parametrize("moved_side", ["remote", "local"])
+    def test_existing_conflict_stays_pending_on_single_side_movement(
+        self,
+        initialized_project: Path,
+        patched_registry: dict[str, Any],
+        moved_side: str,
+    ) -> None:
+        """An existing ``SyncState.conflict`` stays pending across single-side movement."""
+        from datetime import datetime as _dt
+
+        from anvil.cli._helpers import _open_backend
+        from anvil.state.models import EventDraft as _EventDraft
+
+        now = _dt.now(UTC)
+        remote_ts = now - timedelta(minutes=30) if moved_side == "remote" else now - timedelta(hours=3)
+        store: dict[str, Any] = {
+            "42": {
+                "title": "REMOTE EDIT",
+                "body": "remote body",
+                "last_modified": remote_ts,
+            }
+        }
+        patched_registry[_TEST_PROVIDER_ID] = self._make_memory_provider_cls(store)
+        _seed_task(initialized_project, title="original", now=now - timedelta(hours=4))
+        _seed_sync_mapping(
+            initialized_project,
+            last_synced_at=now - timedelta(hours=2),
+            sync_state=SyncState.conflict,
+        )
+        if moved_side == "local":
+            b = _open_backend(initialized_project / ".anvil")
+            try:
+                b.append(_EventDraft(
+                    timestamp=now - timedelta(hours=1),
+                    actor="test",
+                    action="task.status_changed",
+                    target_kind="task",
+                    target_id="T001",
+                    payload_json={"task_id": "T001", "from": "ready", "to": "in_progress"},
+                ))
+            finally:
+                b.close()
+
+        r_pull = runner.invoke(
+            app,
+            ["sync", "provider", _TEST_PROVIDER_ID, "--pull", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r_pull.exit_code == 0, r_pull.output
+        mapping = _read_sync_mapping(initialized_project, task_id="T001")
+        assert mapping is not None
+        assert str(mapping.sync_state) == "conflict"
+        events = _read_events_jsonl(initialized_project)
+        assert any(
+            e["action"] == "sync.pull.deferred"
+            and e["payload_json"].get("resolution") == "conflict_pending"
+            for e in events
+        )
+        assert "sync.pull.completed" not in _actions_in_events(initialized_project)
+
+    def test_bump_and_apply_remote_preserve_non_default_prd_id(
+        self,
+        initialized_project: Path,
+        patched_registry: dict[str, Any],
+    ) -> None:
+        """``_bump_mapping_state`` and ``_apply_remote_to_local`` preserve ``prd_id``."""
+        from datetime import datetime as _dt
+
+        from anvil.cli._helpers import _open_backend
+        from tests.conftest import append_exact_approved_prd
+
+        now = _dt.now(UTC)
+        store: dict[str, Any] = {
+            "42": {
+                "title": "REMOTE UPDATED",
+                "body": "remote body",
+                "last_modified": now - timedelta(minutes=15),
+            }
+        }
+        patched_registry[_TEST_PROVIDER_ID] = self._make_memory_provider_cls(store)
+        _seed_task(
+            initialized_project,
+            task_id="auth:T001",
+            feature_id="auth:F001",
+            prd_id="auth",
+            title="original",
+            now=now - timedelta(hours=4),
+        )
+        b = _open_backend(initialized_project / ".anvil")
+        try:
+            proj = b.get_project()
+            assert proj is not None
+            append_exact_approved_prd(
+                b,
+                timestamp=now - timedelta(hours=4),
+                project_id=proj.id,
+                prd_id="auth",
+                title="Auth",
+                parsed_payload={
+                    "is_default": False,
+                    "summary": "Auth PRD",
+                    "goals": ["Auth"],
+                    "non_goals": [],
+                    "requirements": [],
+                    "acceptance_criteria": [],
+                    "risks": [],
+                    "open_questions": [],
+                },
+            )
+            b.apply_sync_mapping(
+                SyncMapping(
+                    task_id="auth:T001",
+                    prd_id="auth",
+                    external_system=ExternalSystem.github_issues,
+                    external_id="42",
+                    external_url=None,
+                    last_synced_at=now - timedelta(hours=1),
+                    sync_state=SyncState.in_sync,
+                    conflict_resolution_strategy=ConflictResolutionStrategy.prompt,
+                    provider_metadata={},
+                ),
+                actor="test",
+            )
+        finally:
+            b.close()
+
+        # 1. Remote-only move calls _apply_remote_to_local -> preserves prd_id="auth".
+        r_apply = runner.invoke(
+            app,
+            ["sync", "provider", _TEST_PROVIDER_ID, "--pull", "--prd", "auth", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r_apply.exit_code == 0, r_apply.output
+        m1 = _read_sync_mapping(initialized_project, task_id="auth:T001")
+        assert m1 is not None and m1.prd_id == "auth"
+
+        # 2. Clean pull calls _bump_mapping_state -> preserves prd_id="auth".
+        r_clean = runner.invoke(
+            app,
+            ["sync", "provider", _TEST_PROVIDER_ID, "--pull", "--prd", "auth", "--cwd", str(initialized_project)],
+            catch_exceptions=False,
+        )
+        assert r_clean.exit_code == 0, r_clean.output
+        m2 = _read_sync_mapping(initialized_project, task_id="auth:T001")
+        assert m2 is not None and m2.prd_id == "auth"
