@@ -401,9 +401,10 @@ Behaviour:
   or cannot be loaded as a YAML mapping, the command fails with
   `migration_failed`, the dry run included, and copies nothing. The same
   happens when settings have to be taken out and the rest cannot be written
-  back: it holds an `!!omap`, `!!pairs` or `!!set` value, which would not
-  read back as it was, it takes more than 1048576 characters, or the write
-  fails for another reason (an integer too long to print, for one). Change
+  back: it holds a non-empty `!!omap` or `!!pairs` value or a `!!set` (the
+  value types found to read back changed), it takes more than 1048576
+  characters, or the write fails for another reason (an integer too long to
+  print, for one). Change
   the file, or move it aside and migrate without it. A config git does not
   track is not read at all: it is copied as it is, whatever it holds.
 

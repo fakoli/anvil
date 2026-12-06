@@ -842,6 +842,11 @@ _NOT_WRITTEN_BACK_AS_READ = {
     "omap": ("!!omap [{a: 1}, {b: 2}]", "!!omap, !!pairs or !!set"),
     "pairs": ("!!pairs [{a: 1}, {b: 2}]", "!!omap, !!pairs or !!set"),
     "set": ("!!set {7, 15}", "!!omap, !!pairs or !!set"),
+    # A set is refused whatever it holds: one of text iterates in an order
+    # that differs from one run to the next.
+    "empty_set": ("!!set {}", "!!omap, !!pairs or !!set"),
+    "set_of_one": ("!!set {a}", "!!omap, !!pairs or !!set"),
+    "set_of_text": ("!!set {a, b, c}", "!!omap, !!pairs or !!set"),
     "long_integer": ("0x" + "f" * 5000, "ValueError"),
 }
 
@@ -877,6 +882,24 @@ def test_tracked_config_with_such_a_value_and_nothing_to_hold_back_is_copied(
     data = json.loads(_run(repo, "--yes").stdout)["data"]
 
     assert (Path(data["target"]) / "config.yaml").read_text(encoding="utf-8") == body
+
+
+@pytest.mark.parametrize("tag", ["!!omap", "!!pairs"])
+def test_empty_list_of_pairs_does_not_stop_the_migration(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tag: str
+) -> None:
+    """It loads as an empty list and is written as one: nothing in it can change."""
+    import yaml
+
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "proj"
+    _legacy_with_config(repo, _GRANTING_CONFIG + f"notes: {tag} []\n", how="tracked")
+
+    data = json.loads(_run(repo, "--yes").stdout)["data"]
+
+    assert data["operator_settings_not_copied"] == _OPERATOR_ONLY
+    written = (Path(data["target"]) / "config.yaml").read_text(encoding="utf-8")
+    assert yaml.safe_load(written)["notes"] == []
 
 
 def test_text_that_is_not_ascii_arrives_as_it_was(
@@ -967,6 +990,10 @@ def test_the_limits_are_the_documented_ones_and_exact(
         check(_GRANTING_CONFIG + "x: " + "[" * 31 + "a" + "]" * 31 + "\n")
     with pytest.raises(ValueError, match="nested deeper than 32 levels"):
         check(_GRANTING_CONFIG + "? " + "[" * 32 + "]" * 32 + "\n: x\n")
+    # A key at the 33rd level is refused there, before what it holds is read.
+    assert list(check(_GRANTING_CONFIG + "x: " + "[" * 29 + "{k: v}" + "]" * 29 + "\n")) == _OPERATOR_ONLY
+    with pytest.raises(ValueError, match="nested deeper than 32 levels"):
+        check(_GRANTING_CONFIG + "x: " + "[" * 30 + "{? [[*a]] : v}" + "]" * 30 + "\n")
     # Writing back: the buffer takes the limit and not one character more.
     written = config_module._BoundedText()
     written.write("x" * 1048576)
