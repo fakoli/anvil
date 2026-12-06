@@ -2284,6 +2284,13 @@ class Evidence(BaseModel):
     def _validate_utc(cls, v: datetime.datetime) -> datetime.datetime:
         return _require_utc(v, "submitted_at")
 
+    @model_serializer(mode="wrap")
+    def _omit_legacy_observed_files(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("observed_files") is None:
+            data.pop("observed_files", None)
+        return data
+
 
 class RejectionQualityFinding(BaseModel):
     """One bounded typed quality finding attached to a rejected attempt."""
@@ -2349,13 +2356,9 @@ def supporting_evidence_digest(evidence: Evidence) -> str:
     """Return the stable digest binding a review to persisted evidence bytes."""
     from anvil.state.hashing import domain_separated_sha256
 
-    dumped = evidence.model_dump(mode="json")
-    # Preserve pre-v27 review digests when observed_files is absent/None.
-    if evidence.observed_files is None:
-        dumped.pop("observed_files", None)
     return domain_separated_sha256(
         b"anvil.task-review-evidence.v1\0",
-        dumped,
+        evidence.model_dump(mode="json"),
     )
 
 

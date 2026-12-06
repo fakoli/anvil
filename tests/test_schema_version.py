@@ -340,6 +340,79 @@ def test_v27_observed_files_replay_equivalence(
         rebuilt.close()
 
 
+def test_v27_omits_null_observed_files_and_preserves_invalidation_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Evidence.model_dump omits observed_files when None, preserving pre-v27
+    acceptance-invalidation binding digests across live apply and replay."""
+    from datetime import UTC, datetime
+
+    from anvil.cli._helpers import _open_backend, _resolve_project_dir
+    from anvil.clock import SystemClock
+    from anvil.state.models import Evidence
+    from anvil.state.payloads import AcceptedAttemptInvalidation
+    from anvil.state.snapshot import serialize_state
+    from anvil.state.sqlite import SqliteBackend
+
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    legacy_ev = Evidence(
+        id="EV0001",
+        task_id="T001",
+        claim_id="C001",
+        submitted_at=now,
+        submitted_by="agent-a",
+    )
+    assert "observed_files" not in legacy_ev.model_dump(mode="json")
+    v27_ev = legacy_ev.model_copy(update={"observed_files": ["src/a.py"]})
+    assert v27_ev.model_dump(mode="json")["observed_files"] == ["src/a.py"]
+
+    state_dir = _setup_cli_project(tmp_path, monkeypatch, num_tasks=1)
+    assert _invoke(tmp_path, ["claim", "T001", "--actor", "agent-a"]).exit_code == 0
+    sub_res = _invoke(
+        tmp_path,
+        ["submit", "T001", "--actor", "agent-a", "--commands", "echo ok", "--files-changed", "src/a.py"],
+    )
+    assert sub_res.exit_code == 0, sub_res.output
+    app_res = _invoke(tmp_path, ["apply", "T001", "--approve", "--reviewer", "human"])
+    assert app_res.exit_code == 0, app_res.output
+
+    events_path = state_dir / "events.jsonl"
+    live = _open_backend(state_dir, project_root=_resolve_project_dir(tmp_path))
+    try:
+        binding = live.acceptance_invalidation_binding("T001")
+        reference = AcceptedAttemptInvalidation(
+            accepted_event_id=binding["accepted_event_id"],
+            binding_digest=binding["binding_digest"],
+            decision_id="invalidation-v27-regression",
+            reason="Preserve pre-v27 acceptance invalidation binding replay.",
+            evidence_gap_reference="review/gap.json",
+            evidence_gap_sha256="a" * 64,
+            evidence_gap_reviewed_by="human",
+            confirmed=True,
+        )
+        live.invalidate_task_acceptance(
+            task_id="T001",
+            reviewer="human",
+            reference=reference,
+            timestamp=now,
+        )
+        live_snapshot = serialize_state(live)
+    finally:
+        live.close()
+
+    rebuilt = SqliteBackend(
+        db_path=str(state_dir / "rebuilt.db"),
+        events_path=str(events_path),
+        clock=SystemClock(),
+        project_root=_resolve_project_dir(tmp_path),
+    )
+    try:
+        rebuilt.replay_from_empty(str(events_path))
+        assert serialize_state(rebuilt) == live_snapshot
+    finally:
+        rebuilt.close()
+
+
 # ---------------------------------------------------------------------------
 # status surfaces schema_version
 # ---------------------------------------------------------------------------

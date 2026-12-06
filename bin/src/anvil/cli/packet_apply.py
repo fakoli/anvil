@@ -1295,9 +1295,10 @@ def submit(
             claim=task_claim,
             reported_files=files_list,
         )
+        raw_observed = observed_files.get("files")
         persisted_observed_files: list[str] | None = (
-            [str(path) for path in observed_files["files"]]
-            if isinstance(observed_files.get("files"), list)
+            [str(path) for path in raw_observed]
+            if isinstance(raw_observed, list)
             else None
         )
 

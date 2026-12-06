@@ -169,10 +169,7 @@ def serialize_state(backend: Backend) -> dict[str, Any]:
             for r in sorted(backend.list_reviews(), key=lambda r: r.id)
         ],
         "evidence": [
-            e.model_dump(
-                mode="json",
-                exclude={"observed_files"} if e.observed_files is None else set(),
-            )
+            e.model_dump(mode="json")
             for e in sorted(backend.list_evidence(), key=lambda e: e.id)
         ],
         # requirements: the FULL lineage (live + superseded), not just the live

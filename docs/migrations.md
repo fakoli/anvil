@@ -312,13 +312,13 @@ migrate the backend. For operators who want the migration to be deliberate,
 explicit, backed-up, dry-run-by-default command. It does **not** introduce a new
 migration framework — it runs the ordered, idempotent `_MIGRATIONS` chain from
 every supported historical version through the current `SCHEMA_VERSION`
-(currently v26, including the integrated v23 withdrawal, v24 closure and v25 scoped-grant steps) that already lives in
+(currently v27, including the integrated v23 withdrawal, v24 closure, v25 scoped-grant, and v27 observed-files steps) that already lives in
 `SqliteBackend._check_schema_version`.
 
 ```bash
 # Inspect what would happen (dry run — mutates nothing):
 $ anvil migrate state
-Schema migration  : v3 -> v26
+Schema migration  : v3 -> v27
 Will back up      : /repo/.anvil/state.db
             to    : /repo/.anvil/state.db.pre-schema-migration.bak
 
@@ -326,7 +326,7 @@ Dry run — nothing written. Re-run with --yes to apply.
 
 # Apply it:
 $ anvil migrate state --yes
-Migrated state.db v3 -> v26.
+Migrated state.db v3 -> v27.
 Backup written to /repo/.anvil/state.db.pre-schema-migration.bak.
 ```
 
@@ -451,7 +451,7 @@ adds an `adoptable_legacy_workspace` field (and a note) when one exists.
 Any non-additive schema change (renaming a column, dropping a table, changing
 a column's type, adding a NOT NULL with no default) requires:
 
-1. Bump `SCHEMA_VERSION` (one step at a time — v26 → v27, never v26 → v28).
+1. Bump `SCHEMA_VERSION` (one step at a time — v27 → v28, never v27 → v29).
 2. Add an `_m_to_v<N+1>(self, conn)` helper on `SqliteBackend` in
    `state/sqlite.py` that performs the step idempotently.
 3. Append `(N, _m_to_v<N+1>)` to `SqliteBackend._MIGRATIONS`.
