@@ -40,9 +40,11 @@ from anvil.state.models import (
 from anvil.state.rollup import BundleRollupEntry
 
 if TYPE_CHECKING:
+    from anvil.bundles.manager import BundleManager
     from anvil.claims.command_proof_artifact import LoadedClaimCommandProof
     from anvil.cli._helpers import IngestedPrdSource
     from anvil.state.models import ClaimCommandProof
+    from anvil.state.sqlite import SqliteBackend
 
 # ---------------------------------------------------------------------------
 # FastMCP instance
@@ -775,7 +777,9 @@ def _resolve_prd_id(backend: Any, prd_id: str | None = None) -> str:
         raise ToolError(exc.message) from exc
 
 
-def _open_backend(state_dir: Path, project_root: Path | None = None):  # type: ignore[return]
+def _open_backend(
+    state_dir: Path, project_root: Path | None = None
+) -> SqliteBackend:
     """Open a fresh SqliteBackend for the given state_dir.
 
     Raises ToolError if the project is uninitialized or its schema is
@@ -1183,7 +1187,7 @@ def get_task(task_id: str) -> dict[str, Any]:
             )
         from anvil.planning.scoring import review_tier
 
-        data = json.loads(task.model_dump_json())
+        data: dict[str, Any] = json.loads(task.model_dump_json())
         data["review_tier"] = review_tier(
             task, config=_load_merged_config_optional(state_dir)
         )
@@ -4735,7 +4739,7 @@ def _bundle_manager(
     cwd: str | None = None,
     *,
     new_claim: bool = False,
-):
+) -> BundleManager:
     from anvil.bundles.manager import BundleManager
     from anvil.cli._helpers import _resolve_project_root
     from anvil.clock import SystemClock

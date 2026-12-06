@@ -310,11 +310,14 @@ class _RepeatedKey(ValueError):
     """A JSON object names the same key more than once."""
 
 
-def _read(path: Path) -> str:
+def _read(path: Path, *, newline: str | None = None) -> str:
     """The file's text, or a ValueError that names the file: the caller reports
     it in one line, where the bare error would be a traceback or name no file."""
     try:
-        return path.read_text(encoding="utf-8")
+        if newline is None:
+            return path.read_text(encoding="utf-8")
+        with path.open("r", encoding="utf-8", newline=newline) as fh:
+            return fh.read()
     except UnicodeDecodeError as exc:
         raise ValueError(f"{path} is not UTF-8 text; anvil will not rewrite it.") from exc
     except OSError as exc:
@@ -780,7 +783,7 @@ def _run_or_print(
 # for our block (it must be a well-formed pair). DOTALL for the body, MULTILINE
 # for the line anchors.
 _BLOCK_RE = re.compile(
-    re.escape(_BLOCK_BEGIN) + r"\n.*?\n[ \t]*" + re.escape(_BLOCK_END) + r"[ \t]*",
+    re.escape(_BLOCK_BEGIN) + r"\r?\n.*?\r?\n[ \t]*" + re.escape(_BLOCK_END) + r"[ \t]*",
     re.DOTALL,
 )
 
@@ -799,10 +802,12 @@ def _merge_instruction(path: Path, content: str) -> str:
     # Our own content must be marker-free, else the wrapped block self-collides.
     if _BLOCK_BEGIN in content or _BLOCK_END in content:
         raise ValueError("anvil's instruction content contains a managed-block marker")
-    block = f"{_BLOCK_BEGIN}\n{content.strip()}\n{_BLOCK_END}\n"
     if not path.is_file():
-        return block
-    existing = _read(path)
+        return f"{_BLOCK_BEGIN}\n{content.strip()}\n{_BLOCK_END}\n"
+    existing = _read(path, newline="")
+    eol = "\r\n" if "\r\n" in existing else "\n"
+    body_text = content.strip().replace("\r\n", "\n").replace("\n", eol)
+    block = f"{_BLOCK_BEGIN}{eol}{body_text}{eol}{_BLOCK_END}{eol}"
     matches = list(_BLOCK_RE.finditer(existing))
     stray = (_BLOCK_BEGIN in existing or _BLOCK_END in existing) and not matches
     if len(matches) > 1 or stray:
@@ -812,9 +817,9 @@ def _merge_instruction(path: Path, content: str) -> str:
         )
     if matches:  # exactly one: replace it in place, byte-faithful around it
         m = matches[0]
-        return existing[: m.start()] + block.rstrip("\n") + existing[m.end() :]
-    body = existing.rstrip("\n")
-    return f"{body}\n\n{block}" if body else block
+        return existing[: m.start()] + block.removesuffix(eol) + existing[m.end() :]
+    body = existing.rstrip("\r\n")
+    return f"{body}{eol}{eol}{block}" if body else block
 
 
 def _strip_instruction(text: str) -> str | None:
@@ -826,8 +831,9 @@ def _strip_instruction(text: str) -> str | None:
         return text  # nothing well-formed of ours; leave it exactly as-is
     before, after = text[: m.start()], text[m.end() :]
     if not after.strip():  # our block was appended at EOF — drop the "\n\n" seam
-        before = before.rstrip("\n")
-        return before + "\n" if before else None
+        eol = "\r\n" if "\r\n" in before else "\n"
+        before = before.rstrip("\r\n")
+        return before + eol if before else None
     remaining = before + after  # block was mid-file — rejoin the user's bytes as-is
     return remaining if remaining.strip() else None
 
@@ -1175,15 +1181,22 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             # whether they wrote it before OR after our install. Never blanket-
             # delete a file the user may have adopted.
             # surrogateescape: bytes around the block that are not UTF-8 go
-            # back out as they came in.
-            text = path.read_text(encoding="utf-8", errors="surrogateescape")
+            # back out as they came in. newline="" preserves existing LF vs CRLF
+            # line endings verbatim on Windows.
+            with path.open(
+                "r", encoding="utf-8", errors="surrogateescape", newline=""
+            ) as fh:
+                text = fh.read()
             remaining = _strip_instruction(text)
             note = None
             if remaining is None:
                 _remove(path)
                 action = "deleted"
             elif remaining != text:
-                path.write_text(remaining, encoding="utf-8", errors="surrogateescape")
+                with path.open(
+                    "w", encoding="utf-8", errors="surrogateescape", newline=""
+                ) as fh:
+                    fh.write(remaining)
                 action = "stripped"
             elif re.search("[\udc80-\udcff]", text):
                 # No block found, and the file is not UTF-8. Saved whole in
@@ -1645,7 +1658,8 @@ def install(
             if instr["action"] in ("wrote", "merged"):
                 instr_dest = Path(instr["path"])
                 instr_dest.parent.mkdir(parents=True, exist_ok=True)
-                instr_dest.write_text(instr["content"], encoding="utf-8")
+                with instr_dest.open("w", encoding="utf-8", newline="") as fh:
+                    fh.write(instr["content"])
             for a in auto_writes:
                 a["dir"].mkdir(parents=True, exist_ok=True)
                 (a["dir"] / "automation.toml").write_text(a["toml"], encoding="utf-8")
