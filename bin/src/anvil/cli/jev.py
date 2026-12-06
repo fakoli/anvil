@@ -201,7 +201,8 @@ def _save_settings(
     from anvil.cli._sample import SampleSeedError
     from anvil.cli.scan import _atomic_replace_prd
 
-    original = path.read_bytes()
+    with path.open("rb") as fh:
+        original = fh.read(_MIGRATED_CONFIG_READ_LIMIT + 1)
     if len(original) > _MIGRATED_CONFIG_READ_LIMIT:
         raise ValueError("invalid_config")
     if expected is not None and load_merged_config(path) != expected:

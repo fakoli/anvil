@@ -976,9 +976,9 @@ def test_config_readers_enforce_size_alias_merge_and_nesting_bounds(
         with pytest.raises(ValueError):
             _save_settings(cfg_path, JevConfig())
 
-    for small_bad in (alias_body, merge_body, deep_mapping, deep_alias):
+    for bad_input in (oversize_body, alias_body, merge_body, deep_mapping, deep_alias):
         with pytest.raises(ValueError, match="invalid YAML"):
-            execution_config_mapping(small_bad.encode("utf-8"))
+            execution_config_mapping(bad_input.encode("utf-8"))
 
     valid_path = _project(tmp_path / "valid", base, tracked=False)
     assert load_config(valid_path).project_name == "Bounded"

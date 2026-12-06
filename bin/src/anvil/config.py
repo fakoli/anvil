@@ -1337,8 +1337,12 @@ class _BoundedText(io.StringIO):
         return super().write(text)
 
 
-def parse_bounded_yaml(content: str | bytes) -> object:
-    """Parse YAML *content* using :class:`_BoundedLoader` without aliases or deep nesting."""
+def parse_bounded_yaml(
+    content: str | bytes, *, read_limit: int = _MIGRATED_CONFIG_READ_LIMIT
+) -> object:
+    """Parse YAML *content* using :class:`_BoundedLoader` within *read_limit*."""
+    if len(content) > read_limit:
+        raise _CannotCheck(f"it is larger than {read_limit} characters")
     return yaml.load(content, Loader=_BoundedLoader)  # noqa: S506
 
 
@@ -1348,9 +1352,7 @@ def _read_bounded_yaml_file(
     """Read UTF-8 text from *target* up to *read_limit* characters and parse bounded YAML."""
     with target.open(encoding="utf-8") as fh:
         text = fh.read(read_limit + 1)
-    if len(text) > read_limit:
-        raise _CannotCheck(f"it is larger than {read_limit} characters")
-    return parse_bounded_yaml(text)
+    return parse_bounded_yaml(text, read_limit=read_limit)
 
 
 def strip_operator_only_settings(
