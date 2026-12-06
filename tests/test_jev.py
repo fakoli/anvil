@@ -5,6 +5,7 @@ import json
 import multiprocessing
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -572,3 +573,31 @@ def test_start_notice_racing_the_deadline_is_still_reported(monkeypatch):
     )
     assert reached.value and report["reason"] == "timeout"
     assert report["request_started"] is True
+
+
+def test_save_settings_counts_utf8_characters_not_raw_bytes(tmp_path: Path) -> None:
+    """_save_settings enforces _MIGRATED_CONFIG_READ_LIMIT in UTF-8 characters."""
+    from anvil.cli.jev import _save_settings
+    from anvil.config import _MIGRATED_CONFIG_READ_LIMIT
+    from anvil.jev import JevConfig
+
+    cfg_dir = tmp_path / ".anvil"
+    cfg_dir.mkdir()
+    cfg_path = cfg_dir / "config.yaml"
+    header = "project_name: Utf8\nproject_id: utf8-1\n#"
+    # Each U+00E9 is 2 UTF-8 bytes; total > _MIGRATED_CONFIG_READ_LIMIT bytes,
+    # well under _MIGRATED_CONFIG_READ_LIMIT characters.
+    within_chars = header + ("\u00e9" * (_MIGRATED_CONFIG_READ_LIMIT - 20_000)) + "\n"
+    assert len(within_chars.encode("utf-8")) > _MIGRATED_CONFIG_READ_LIMIT
+    assert len(within_chars) <= _MIGRATED_CONFIG_READ_LIMIT
+    cfg_path.write_text(within_chars, encoding="utf-8")
+
+    _save_settings(cfg_path, JevConfig(enabled=True))
+    assert "enabled: true" in cfg_path.read_text(encoding="utf-8")
+
+    over_chars = header + ("\u00e9" * _MIGRATED_CONFIG_READ_LIMIT) + "\n"
+    assert len(over_chars) > _MIGRATED_CONFIG_READ_LIMIT
+    cfg_path.write_text(over_chars, encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid_config"):
+        _save_settings(cfg_path, JevConfig(enabled=False))
+

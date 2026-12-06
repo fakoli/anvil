@@ -15,6 +15,8 @@ import errno
 import io
 import logging
 import os
+import stat
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -1096,49 +1098,79 @@ def _tracked_in_work_tree(root: Path, relative: str) -> bool:
 
     Called only for a directory that holds a ``.git`` entry. The repository is
     named with ``--git-dir`` and ``--work-tree``, so git never searches for one.
-    The path is matched literally and without regard to case: on a
-    case-insensitive volume a repository that tracks ``Config.yaml`` is opened
-    as ``config.yaml``, and over-matching errs towards "tracked".
+    The path is matched literally and without regard to case across NFC and NFD
+    Unicode normalizations: on case-insensitive or decomposing volumes a
+    repository tracking ``Config.yaml`` (or NFC/NFD spellings) still matches
+    when opened under another spelling, and over-matching errs toward
+    "tracked".
 
-    Only exit status 1 together with git's "did not match" message for this
-    very pathspec means False. Everything else counts as tracked: git is not
-    installed, the ``.git`` entry cannot be read as a repository, the call
-    times out. What cannot be checked is not trusted.
+    After ``ls-files`` reports "did not match", an ownership probe runs without
+    ``--git-dir``/``--work-tree`` so a checkout owned by another OS user (where
+    Git's ``safe.directory`` rule refuses) also fails closed as tracked. Only
+    exit status 1 together with git's "did not match" message across all forms
+    AND a clean ownership probe means False. Everything else counts as tracked:
+    git is not installed, the ``.git`` entry cannot be read, or a call times
+    out. What cannot be checked is not trusted.
     """
     import subprocess
 
-    pathspec = f":(icase,literal){relative}"
     env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTING_ENV}
     env["LC_ALL"] = "C"  # the stderr match below needs the untranslated message
+    forms = list(
+        dict.fromkeys(
+            (
+                relative,
+                unicodedata.normalize("NFC", relative),
+                unicodedata.normalize("NFD", relative),
+            )
+        )
+    )
+    for form in forms:
+        pathspec = f":(icase,literal){form}"
+        try:
+            result = subprocess.run(  # noqa: S603 — fixed argv, no shell
+                [
+                    "git",
+                    "-c",
+                    "core.fsmonitor=false",
+                    f"--git-dir={root / '.git'}",
+                    f"--work-tree={root}",
+                    "ls-files",
+                    "--error-unmatch",
+                    "--",
+                    pathspec,
+                ],
+                cwd=root,
+                env=env,
+                # Bytes: git echoes the pathspec back as it is, and a name that is
+                # not valid text must not turn into a decode error here.
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return True
+        # Exit status 1 alone is not enough: a stand-in for a missing git (the
+        # macOS developer-tools stub, a wrapper script) can exit 1 as well. Nor
+        # are the words alone: a directory name can hold them, and a wrapper can
+        # print its arguments.
+        no_match = (
+            b"error: pathspec '" + os.fsencode(pathspec) + b"' did not match any file"
+        )
+        if not (result.returncode == 1 and no_match in result.stderr):
+            return True
     try:
-        result = subprocess.run(  # noqa: S603 — fixed argv, no shell
-            [
-                "git",
-                "-c",
-                "core.fsmonitor=false",
-                f"--git-dir={root / '.git'}",
-                f"--work-tree={root}",
-                "ls-files",
-                "--error-unmatch",
-                "--",
-                pathspec,
-            ],
+        own = subprocess.run(  # noqa: S603 — fixed argv, no shell
+            ["git", "-c", "core.fsmonitor=false", "rev-parse", "--git-dir"],
             cwd=root,
             env=env,
-            # Bytes: git echoes the pathspec back as it is, and a name that is
-            # not valid text must not turn into a decode error here.
             capture_output=True,
             timeout=5,
             check=False,
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return True
-    # Exit status 1 alone is not enough: a stand-in for a missing git (the
-    # macOS developer-tools stub, a wrapper script) can exit 1 as well. Nor
-    # are the words alone: a directory name can hold them, and a wrapper can
-    # print its arguments.
-    no_match = b"error: pathspec '" + os.fsencode(pathspec) + b"' did not match any file"
-    return not (result.returncode == 1 and no_match in result.stderr)
+    return own.returncode != 0
 
 
 def _tracked_by_git(path: Path) -> bool:
@@ -1158,8 +1190,27 @@ def _tracked_by_git(path: Path) -> bool:
     )
 
 
+def _is_link_or_junction(step: Path) -> bool:
+    """True when *step* is a symbolic link or Windows directory junction/reparse point."""
+    if step.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None and isjunction(step):
+        return True
+    if os.name == "nt":
+        try:
+            info = os.lstat(step)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return bool(
+            getattr(info, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        )
+    return False
+
+
 def _links_followed(path: Path) -> Iterator[Path]:
-    """Each symbolic link followed when *path* is opened, where it really is.
+    """Each symbolic link or Windows junction followed when *path* is opened.
 
     One component at a time from the root, the way the path is looked up when
     the file is opened, so the directory in hand is always a real one: ``..``
@@ -1175,14 +1226,25 @@ def _links_followed(path: Path) -> Iterator[Path]:
             here = here.parent
             continue
         step = here / part
-        if not step.is_symlink():
+        if not _is_link_or_junction(step):
             here = step
             continue
         followed += 1
         if followed > 40:  # where the kernel gives up as well
             raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(step))
         yield step
-        target = Path(os.readlink(step))
+        try:
+            raw_target = os.readlink(step)
+        except ValueError as exc:
+            raise OSError(errno.EINVAL, "unreadable link target", str(step)) from exc
+        if os.name == "nt":
+            if raw_target.startswith("\\\\?\\Volume{"):
+                raise OSError(errno.EINVAL, "unresolvable volume reparse target", str(step))
+            if raw_target.startswith("\\\\?\\UNC\\"):
+                raw_target = "\\" + raw_target[7:]
+            elif raw_target.startswith("\\\\?\\"):
+                raw_target = raw_target[4:]
+        target = Path(raw_target)
         if target.is_absolute():
             here = Path(target.anchor)
             todo.extend(reversed(target.parts[1:]))
@@ -1636,6 +1698,23 @@ def load_merged_config(
     project_data, ignored = _drop_repository_controlled_keys(
         project_data, path, resolved
     )
+    # A freshly initialized project config writes jev.api_key_env: TYPESAFE_API_KEY
+    # as its built-in default (not stripped as a custom override). When the
+    # config is repository-controlled and a global config supplies a custom
+    # jev.api_key_env, keep the operator's global value instead of resetting to default.
+    global_jev = global_data.get("jev")
+    project_jev = project_data.get("jev")
+    if (
+        isinstance(global_jev, dict)
+        and "api_key_env" in global_jev
+        and isinstance(project_jev, dict)
+        and project_jev.get("api_key_env") == _DEFAULT_JEV_API_KEY_ENV
+        and (ignored or _is_repository_controlled(path, resolved))
+    ):
+        project_data = {
+            **project_data,
+            "jev": {k: v for k, v in project_jev.items() if k != "api_key_env"},
+        }
 
     # Shallow merge: project keys win over global keys. config.yaml is a flat
     # mapping of scalars plus the single nested ``sync`` block; a project that
@@ -1646,11 +1725,13 @@ def load_merged_config(
     # ``worktree_setup`` and ``jev`` are merged per sub-key: a project that sets
     # only non-privileged sub-keys keeps the operator's global ``commands`` or
     # ``api_key_env``.
-    merged["worktree_setup"] = _merge_worktree_setup(
+    merged["worktree_setup"] = _merge_mapping_section(
         global_data.get("worktree_setup"), project_data.get("worktree_setup")
     )
     if "jev" in global_data or "jev" in project_data:
-        merged["jev"] = _merge_jev(global_data.get("jev"), project_data.get("jev"))
+        merged["jev"] = _merge_mapping_section(
+            global_data.get("jev"), project_data.get("jev")
+        )
 
     _validate_required(merged, resolved)
     return _with_ignored_keys(_build_config(merged, resolved), ignored)
@@ -2249,28 +2330,13 @@ def _parse_sync_providers(
     return tuple(out)
 
 
-def _merge_jev(global_value: object, project_value: object) -> object:
-    """Merge the ``jev`` block per sub-key, project over global.
+def _merge_mapping_section(global_value: object, project_value: object) -> object:
+    """Merge a nested config mapping per sub-key, project over global.
 
-    Preserves the operator's global ``api_key_env`` when a repository-controlled
-    project config sets only other ``jev`` fields or had its ``api_key_env``
-    stripped, while still letting malformed non-dict values surface.
-    """
-    if project_value is None:
-        return global_value if global_value is not None else None
-    if global_value is None or not isinstance(project_value, dict):
-        return project_value
-    if not isinstance(global_value, dict):
-        return global_value
-    return {**global_value, **project_value}
-
-
-def _merge_worktree_setup(global_value: object, project_value: object) -> object:
-    """Merge the ``worktree_setup`` block per sub-key, project over global.
-
-    A value that is not a mapping is returned as it is so
-    :func:`_parse_worktree_setup` reports it: one layer never hides a
-    malformed block in the other.
+    Used for ``jev`` and ``worktree_setup`` so a tracked project setting only
+    non-privileged sub-keys preserves the operator's global ``api_key_env`` or
+    ``commands``, while returning non-dict values unchanged so validators can
+    report malformed blocks cleanly.
     """
     if project_value is None:
         return global_value

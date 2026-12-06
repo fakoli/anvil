@@ -202,13 +202,19 @@ def _save_settings(
     from anvil.cli.scan import _atomic_replace_prd
 
     with path.open("rb") as fh:
-        original = fh.read(_MIGRATED_CONFIG_READ_LIMIT + 1)
-    if len(original) > _MIGRATED_CONFIG_READ_LIMIT:
+        original = fh.read(4 * _MIGRATED_CONFIG_READ_LIMIT + 1)
+    if len(original) > 4 * _MIGRATED_CONFIG_READ_LIMIT:
+        raise ValueError("invalid_config")
+    try:
+        decoded = original.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("invalid_config") from None
+    if len(decoded) > _MIGRATED_CONFIG_READ_LIMIT:
         raise ValueError("invalid_config")
     if expected is not None and load_merged_config(path) != expected:
         raise ValueError("config_changed")
     try:
-        data = parse_bounded_yaml(original)
+        data = parse_bounded_yaml(decoded)
     except (yaml.YAMLError, _CannotCheck):
         raise ValueError("invalid_config") from None
     if not isinstance(data, dict):

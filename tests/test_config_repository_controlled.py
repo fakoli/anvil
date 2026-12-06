@@ -830,7 +830,10 @@ def test_git_is_named_its_repository_and_asked_in_the_c_locale(
 
     assert load_merged_config(config_path).llm_allow_api is True
     repo = config_path.parent.parent
-    assert seen == [("C", f"--git-dir={repo / '.git'}", f"--work-tree={repo}")]
+    assert seen == [
+        ("C", f"--git-dir={repo / '.git'}", f"--work-tree={repo}"),
+        ("C", "rev-parse", "--git-dir"),
+    ]
 
 
 def test_tracked_config_cannot_set_backup_store_or_jev_api_key_env(
@@ -988,3 +991,180 @@ def test_config_readers_enforce_size_alias_merge_and_nesting_bounds(
     assert load_config(valid_path).project_name == "Bounded"
     assert load_merged_config(valid_path).project_name == "Bounded"
     assert execution_config_mapping(base.encode("utf-8"))["project_name"] == "Bounded"
+
+
+def test_tracked_in_work_tree_probes_nfc_and_nfd_and_fails_closed_on_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_tracked_in_work_tree checks NFC/NFD forms and fails closed on safe.directory."""
+    from anvil.config import _tracked_in_work_tree
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    relative = "caf\u00e9/.anvil/config.yaml"
+    seen_argv: list[list[str]] = []
+
+    def fake_run_nfd_match(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        seen_argv.append(argv)
+        spec = argv[-1]
+        if "e\u0301" in spec:
+            return subprocess.CompletedProcess(argv, 0, b"cafe/.anvil/config.yaml\n", b"")
+        return subprocess.CompletedProcess(
+            argv,
+            1,
+            b"",
+            b"error: pathspec '" + os.fsencode(spec) + b"' did not match any file(s) known to git\n",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run_nfd_match)
+    assert _tracked_in_work_tree(root, relative) is True
+    assert any("\u00e9" in cmd[-1] for cmd in seen_argv)
+    assert any("e\u0301" in cmd[-1] for cmd in seen_argv)
+
+    def fake_run_dubious_ownership(
+        argv: list[str], **_kwargs: object
+    ) -> subprocess.CompletedProcess[bytes]:
+        if "ls-files" in argv:
+            spec = argv[-1]
+            return subprocess.CompletedProcess(
+                argv,
+                1,
+                b"",
+                b"error: pathspec '" + os.fsencode(spec) + b"' did not match any file(s) known to git\n",
+            )
+        assert "rev-parse" in argv
+        return subprocess.CompletedProcess(
+            argv, 128, b"", b"fatal: detected dubious ownership in repository\n"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run_dubious_ownership)
+    assert _tracked_in_work_tree(root, relative) is True
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS NFD/NFC test requires macOS")
+@pytest.mark.parametrize("precompose", ["true", "false"])
+def test_apfs_unicode_nfc_nfd_tracked_config_is_detected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, precompose: str
+) -> None:
+    """Committed NFC paths remain treated as tracked when opened via NFD on APFS."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "repo"
+    nfc_dir = repo / "caf\u00e9" / ".anvil"
+    nfc_dir.mkdir(parents=True)
+    (nfc_dir / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "config", "core.precomposeunicode", precompose)
+    _git(repo, "add", "-f", "caf\u00e9/.anvil/config.yaml")
+    _git(repo, "commit", "-q", "-m", "unicode config")
+
+    nfd_cfg = repo / "cafe\u0301" / ".anvil" / "config.yaml"
+    _assert_grants_dropped(load_merged_config(nfd_cfg))
+
+
+def test_links_followed_handles_junctions_extended_prefixes_and_unreadable_targets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_links_followed follows directory junctions, normalizes \\\\?\\ prefixes, and fails closed."""
+    from anvil import config as cfg_mod
+
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "repo"
+    (repo / ".anvil").mkdir(parents=True)
+    target_cfg = repo / ".anvil" / "config.yaml"
+    target_cfg.write_text(_BASE + _GRANTS, encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".anvil/config.yaml")
+    _git(repo, "commit", "-q", "-m", "tracked")
+
+    junc = tmp_path / "junc"
+    monkeypatch.setattr(
+        cfg_mod,
+        "_is_link_or_junction",
+        lambda step: step == junc,
+    )
+    monkeypatch.setattr(cfg_mod.os, "readlink", lambda _p: str(repo / ".anvil"))
+    followed = list(cfg_mod._links_followed(junc / "config.yaml"))
+    assert followed == [junc]
+
+    if os.name == "nt":
+        monkeypatch.setattr(cfg_mod.os, "readlink", lambda _p: f"\\\\?\\{repo / '.anvil'}")
+        assert list(cfg_mod._links_followed(junc / "config.yaml")) == [junc]
+
+    monkeypatch.setattr(
+        cfg_mod.os,
+        "readlink",
+        lambda _p: (_ for _ in ()).throw(ValueError("unsupported reparse tag")),
+    )
+    assert cfg_mod._is_repository_controlled(junc / "config.yaml", tmp_path / "outside.yaml") is True
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows NTFS junction test")
+def test_windows_ntfs_directory_junction_tracked_config_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config reached through an NTFS directory junction into a tracked repo is dropped."""
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    repo = tmp_path / "repo"
+    (repo / ".anvil").mkdir(parents=True)
+    (repo / ".anvil" / "config.yaml").write_text(_BASE + _GRANTS, encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-f", ".anvil/config.yaml")
+    _git(repo, "commit", "-q", "-m", "tracked")
+
+    junc = tmp_path / "state-junc"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junc), str(repo / ".anvil")],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    from anvil.config import _links_followed
+
+    cfg_via_junc = junc / "config.yaml"
+    assert list(_links_followed(cfg_via_junc)) == [junc]
+    _assert_grants_dropped(load_merged_config(cfg_via_junc))
+
+
+@pytest.mark.parametrize("bad_durable", ["5", "[]", "true"])
+@pytest.mark.parametrize("loader", [load_config, load_merged_config])
+def test_non_string_durable_store_is_dropped_and_stripped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_durable: str, loader: object
+) -> None:
+    """Non-string durable_store counts as an operator grant on strip/load when tracked,
+    and fails validation on untracked configs."""
+    from anvil.config import strip_operator_only_settings
+
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "absent.yaml"))
+    tracked_cfg = _project(tmp_path / "tracked", f"durable_store: {bad_durable}\n", tracked=True)
+    copy_path = tmp_path / "copy.yaml"
+    copy_path.write_text(tracked_cfg.read_text(encoding="utf-8"), encoding="utf-8")
+
+    stripped = strip_operator_only_settings(tracked_cfg, copy_path)
+    assert "durable_store" in stripped
+    assert load_config(copy_path).durable_store == "none"
+
+    loaded = loader(tracked_cfg)  # type: ignore[operator]
+    assert loaded.durable_store == "none"
+    assert "durable_store" in loaded.repository_controlled_keys_ignored
+
+    untracked_cfg = _project(
+        tmp_path / "untracked", f"durable_store: {bad_durable}\n", tracked=False
+    )
+    with pytest.raises(ValueError, match="durable_store"):
+        loader(untracked_cfg)  # type: ignore[operator]
+
+
+def test_tracked_default_jev_api_key_env_does_not_clobber_custom_global_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Default jev.api_key_env: TYPESAFE_API_KEY in a tracked config preserves global key."""
+    global_cfg = tmp_path / "global.yaml"
+    global_cfg.write_text("jev:\n  api_key_env: OPERATOR_JEV_KEY\n", encoding="utf-8")
+    monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(global_cfg))
+
+    proj_body = "jev:\n  enabled: true\n  api_key_env: TYPESAFE_API_KEY\n"
+    config = load_merged_config(_project(tmp_path, proj_body, tracked=True))
+
+    assert config.jev.enabled is True
+    assert config.jev.api_key_env == "OPERATOR_JEV_KEY"
+    assert config.repository_controlled_keys_ignored == ()
