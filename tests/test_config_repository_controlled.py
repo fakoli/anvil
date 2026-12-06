@@ -638,6 +638,10 @@ def test_stand_in_for_git_is_not_an_answer(
     _assert_grants_dropped(load_merged_config(config_path))
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Win32 resolves '..' lexically before symlink traversal",
+)
 def test_tracked_link_before_a_parent_step_is_still_followed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

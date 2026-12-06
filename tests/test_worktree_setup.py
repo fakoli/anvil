@@ -788,8 +788,14 @@ class TestCopyAndLink:
         result = _setup(repo, worktree, link=["secrets/alias"])
 
         assert result["linked"] == ["secrets/alias"]
-        assert os.readlink(worktree / "secrets" / "alias") == os.path.realpath(
-            repo / "secrets" / "real"
+        link_target = os.readlink(worktree / "secrets" / "alias")
+        if os.name == "nt":
+            if link_target.startswith("\\\\?\\UNC\\"):
+                link_target = "\\" + link_target[7:]
+            elif link_target.startswith("\\\\?\\"):
+                link_target = link_target[4:]
+        assert os.path.normcase(link_target) == os.path.normcase(
+            os.path.realpath(repo / "secrets" / "real")
         )
 
     def test_copy_never_writes_over_what_appears_at_the_destination(
@@ -1000,6 +1006,13 @@ class TestCommands:
         # The partial first line left by the cut is dropped, not printed.
         assert output.startswith("[output truncated]\nAPI_KEY=[REDACTED]\n")
         assert output.endswith("y" * 69)
+
+    def test_output_excerpt_normalizes_crlf_and_masks_bare_cr(self) -> None:
+        import io
+
+        buf = io.BytesIO(b"line one \r\nline two\rprogress\n")
+        excerpt = setup_mod._output_excerpt(buf)
+        assert excerpt == "line one \nline two?progress"
 
     def test_command_strings_are_redacted_wherever_they_are_reported(
         self, repo: Path

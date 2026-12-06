@@ -1597,7 +1597,9 @@ def test_install_records_the_server_of_its_latest_write(sandbox: dict[str, Path]
     _install_cursor()
     first = json.loads(cfg.read_text())["mcpServers"]["anvil"]
     result = runner.invoke(
-        app, ["install", "cursor", "--write", "--uv-run"], catch_exceptions=False
+        app,
+        ["install", "cursor", "--write", "--uv-run", "--root", str(sandbox["project"] / "alt")],
+        catch_exceptions=False,
     )
     assert result.exit_code == 0, result.stdout + result.stderr
     latest = json.loads(cfg.read_text())["mcpServers"]["anvil"]

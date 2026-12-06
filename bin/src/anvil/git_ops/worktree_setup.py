@@ -491,7 +491,10 @@ def _output_excerpt(spool: IO[bytes]) -> str:
     """Bounded, redacted tail of a command's output, safe to print."""
     size = spool.seek(0, os.SEEK_END)
     spool.seek(max(0, size - _REDACTION_WINDOW_BYTES))
-    text = spool.read().decode("utf-8", errors="replace")
+    # Collapse Windows CRLF line endings before control-char filtering so
+    # cmd.exe / Windows stdout lines don't end with '?' or inflate excerpt cuts;
+    # lone '\r' overwrites remain masked to '?'.
+    text = spool.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
     if size > _REDACTION_WINDOW_BYTES:
         text = text.partition("\n")[2] or text  # the window starts mid-line
     # Install scripts are third-party text: keep it from driving the terminal.

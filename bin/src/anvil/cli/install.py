@@ -780,7 +780,7 @@ def _run_or_print(
 # for our block (it must be a well-formed pair). DOTALL for the body, MULTILINE
 # for the line anchors.
 _BLOCK_RE = re.compile(
-    re.escape(_BLOCK_BEGIN) + r"\n.*?\n[ \t]*" + re.escape(_BLOCK_END) + r"[ \t]*",
+    re.escape(_BLOCK_BEGIN) + r"\r?\n.*?\r?\n[ \t]*" + re.escape(_BLOCK_END) + r"[ \t]*",
     re.DOTALL,
 )
 
@@ -826,8 +826,9 @@ def _strip_instruction(text: str) -> str | None:
         return text  # nothing well-formed of ours; leave it exactly as-is
     before, after = text[: m.start()], text[m.end() :]
     if not after.strip():  # our block was appended at EOF — drop the "\n\n" seam
-        before = before.rstrip("\n")
-        return before + "\n" if before else None
+        eol = "\r\n" if "\r\n" in before else "\n"
+        before = before.rstrip("\r\n")
+        return before + eol if before else None
     remaining = before + after  # block was mid-file — rejoin the user's bytes as-is
     return remaining if remaining.strip() else None
 
@@ -1175,15 +1176,22 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
             # whether they wrote it before OR after our install. Never blanket-
             # delete a file the user may have adopted.
             # surrogateescape: bytes around the block that are not UTF-8 go
-            # back out as they came in.
-            text = path.read_text(encoding="utf-8", errors="surrogateescape")
+            # back out as they came in. newline="" preserves existing LF vs CRLF
+            # line endings verbatim on Windows.
+            with path.open(
+                "r", encoding="utf-8", errors="surrogateescape", newline=""
+            ) as fh:
+                text = fh.read()
             remaining = _strip_instruction(text)
             note = None
             if remaining is None:
                 _remove(path)
                 action = "deleted"
             elif remaining != text:
-                path.write_text(remaining, encoding="utf-8", errors="surrogateescape")
+                with path.open(
+                    "w", encoding="utf-8", errors="surrogateescape", newline=""
+                ) as fh:
+                    fh.write(remaining)
                 action = "stripped"
             elif re.search("[\udc80-\udcff]", text):
                 # No block found, and the file is not UTF-8. Saved whole in
