@@ -1217,7 +1217,8 @@ def worktree_setup_commands_hint(config: Config | None) -> str:
     ):
         return ""
     return (
-        "this project's config.yaml is tracked by git, so its "
+        "this project's config.yaml is tracked by git, or git could not say "
+        "whether it is, so its "
         "worktree_setup.commands setting was ignored — a repository must not be "
         "able to run commands on your machine when you claim a task. Set it in "
         f"{global_config_path()}, or keep the project config untracked."
