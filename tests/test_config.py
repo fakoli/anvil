@@ -838,6 +838,32 @@ class TestReadEventsStorage:
         with pytest.raises(ValueError, match="events_storage"):
             read_events_storage(config_path)
 
+    def test_oversize_alias_merge_and_deep_nesting_fall_back_to_local(
+        self, tmp_path: Path
+    ) -> None:
+        from anvil.config import (
+            _MIGRATED_CONFIG_NESTING_LIMIT,
+            _MIGRATED_CONFIG_READ_LIMIT,
+        )
+
+        oversize = _write_config(
+            tmp_path / "oversize.yaml",
+            _minimal_yaml() + "events_storage: git\n" + ("#" * (_MIGRATED_CONFIG_READ_LIMIT + 1)),
+        )
+        alias_cfg = _write_config(
+            tmp_path / "alias.yaml",
+            "events_storage: git\na: &x 1\nb: *x\n",
+        )
+        merge_cfg = _write_config(
+            tmp_path / "merge.yaml",
+            "events_storage: git\na: &x\n  k: 1\nb:\n  <<: *x\n",
+        )
+        nested_body = "root: " + ("[" * (_MIGRATED_CONFIG_NESTING_LIMIT + 1)) + "1" + ("]" * (_MIGRATED_CONFIG_NESTING_LIMIT + 1)) + "\n"
+        nested_cfg = _write_config(tmp_path / "nested.yaml", "events_storage: git\n" + nested_body)
+
+        for bad_path in (oversize, alias_cfg, merge_cfg, nested_cfg):
+            assert read_events_storage(bad_path) == "local"
+
 
 # ---------------------------------------------------------------------------
 # Global-config layer (T016/B17 — ~/.config/anvil with project override)
