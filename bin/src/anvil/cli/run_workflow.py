@@ -13,7 +13,12 @@ from pathlib import Path
 
 import typer
 
-from anvil.cli._helpers import _open_backend, _require_state_dir, _resolve_state_dir
+from anvil.cli._helpers import (
+    _open_backend,
+    _require_state_dir,
+    _resolve_project_dir,
+    _resolve_state_dir,
+)
 from anvil.workflows.parse import WorkflowParseError, parse_workflow
 from anvil.workflows.proof import CommandProof
 from anvil.workflows.runner import StepOutcome
@@ -21,7 +26,7 @@ from anvil.workflows.runner import run_workflow as _run_workflow
 from anvil.workflows.schema import Step
 
 
-def _default_executor(step: Step) -> StepOutcome:
+def _default_executor(step: Step, *, cwd: Path | None = None) -> StepOutcome:
     """Execute a step's declared ``proof`` commands as the work/verification.
 
     Running a step's ``run:`` prompt is a harness concern (an agent); this
@@ -41,7 +46,12 @@ def _default_executor(step: Step) -> StepOutcome:
         # boundary as a CI step or Makefile. The .anvil/workflows/*.yaml file is
         # a committed, trusted artifact, not untrusted input. If workflows ever
         # accept third-party files, gate this behind an explicit --allow-exec.
-        result = subprocess.run(proof.command, shell=True, check=False)  # noqa: S602
+        result = subprocess.run(  # noqa: S602
+            proof.command,
+            shell=True,
+            cwd=str(cwd) if cwd is not None else None,
+            check=False,
+        )
         proofs.append(CommandProof(command=proof.command, exit_code=result.returncode))
     return StepOutcome(commands_run=commands, proofs=proofs)
 
@@ -52,9 +62,8 @@ def run_workflow(
         None,
         "--cwd",
         help=(
-            "Project directory. Defaults to ANVIL_ROOT when set, else the current "
-            "working directory. Step proof commands always run in the current "
-            "working directory."
+            "Project directory. Defaults to ANVIL_ROOT when set, else the "
+            "current working directory."
         ),
         hidden=True,
     ),
@@ -93,14 +102,15 @@ def run_workflow(
     )
 
     actor = os.environ.get("USER") or os.environ.get("USERNAME") or "agent"
-    backend = _open_backend(state_dir)
+    project_dir = _resolve_project_dir(cwd)
+    backend = _open_backend(state_dir, project_root=project_dir)
     try:
         try:
             require_canonical_prd_claim_binding(state_dir, backend.get_prd())
             records = _run_workflow(
                 backend,
                 workflow,
-                executor=_default_executor,
+                executor=lambda step: _default_executor(step, cwd=project_dir),
                 actor=actor,
                 clock=SystemClock(),
                 claim_pre_log_check=lambda: require_canonical_prd_claim_binding(

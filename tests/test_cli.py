@@ -14355,6 +14355,79 @@ class TestObservedFilesSubmitApply:
         by_env = runner.invoke(app, ["apply", "T001", "--json"], catch_exceptions=False)
         assert _observed_part(by_env, own) == own
 
+    def test_decoupled_anvil_root_runs_merge_check_submit_and_apply_gates_in_project_dir(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With ANVIL_ROOT set and no --cwd, merge-check, submit claim-gate, and apply
+        merge/claim gates all resolve against the ANVIL_ROOT project directory."""
+        contract_prd = (
+            "# Project: Merge Check Contract\n\n"
+            "## Summary\n\nS.\n\n## Goals\n\n- G.\n\n"
+            "## Requirements\n\n- R001: R.\n\n"
+            "## Features\n\n### F001: Feature\n\n**Requirements:** R001\n\n"
+            "## Tasks\n\n### T001: Task\n\n**Feature:** F001\n"
+            "**Claims:** measured_ok (measurement: demo)\n\n"
+            "Work.\n\n**Acceptance criteria:**\n\n- Done.\n\n"
+            "**Verification:**\n\n- `echo merged-ok`\n\n"
+            "**Artifact assertions:**\n\n```yaml\n"
+            "- artifact: evidence/result.json\n"
+            "  claim: measured_ok\n"
+            "  assertions:\n"
+            "    - path: status\n"
+            "      op: equals\n"
+            "      value: measured\n"
+            "```\n"
+        )
+        project = tmp_path / "project"
+        _setup_merge_check_project(project, contract_prd)
+        claim = _claim_with_commit(project, "T001", {"docs/extra.md": "y\n"})
+        (project / "evidence").mkdir()
+        (project / "evidence" / "result.json").write_text(
+            json.dumps({"status": "measured"}), encoding="utf-8"
+        )
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.chdir(elsewhere)
+        monkeypatch.setenv("ANVIL_ROOT", str(project))
+
+        mc = runner.invoke(app, ["merge-check", "T001", "--json"], catch_exceptions=False)
+        assert mc.exit_code == 0, mc.output
+        mc_data = json.loads(mc.stdout)["data"]
+        assert mc_data["branch"] == claim["branch"]
+        assert mc_data["behind_count"] == 0
+
+        sub = runner.invoke(
+            app,
+            [
+                "submit", "T001",
+                "--commands", "echo merged-ok",
+                "--files-changed", "docs/extra.md",
+                "--actor", "agent-t001",
+                "--json",
+            ],
+            catch_exceptions=False,
+        )
+        assert sub.exit_code == 0, sub.output
+        sub_claims = {
+            c["claim"]: c["verdict"]
+            for c in json.loads(sub.stdout)["data"]["claim_verdict"]["claims"]
+        }
+        assert sub_claims["measured_ok"] == "passed"
+
+        ap = runner.invoke(
+            app,
+            ["apply", "T001", "--json"],
+            catch_exceptions=False,
+        )
+        assert ap.exit_code == 0, ap.output
+        ap_data = json.loads(ap.stdout)["data"]
+        assert ap_data["merge_check"]["branch"] == claim["branch"]
+        assert ap_data["merge_check"]["behind_count"] == 0
+        ap_claims = {
+            c["claim"]: c["verdict"] for c in ap_data["claim_verdict"]["claims"]
+        }
+        assert ap_claims["measured_ok"] == "passed"
+
     @pytest.mark.skipif(os.name == "nt", reason="needs a symlink")
     def test_an_absolute_reported_path_under_the_project_is_the_file_git_names(
         self, tmp_path: Path
