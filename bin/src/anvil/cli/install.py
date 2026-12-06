@@ -1237,13 +1237,13 @@ def _rollback(harness: str, *, keep_install_record: bool = False) -> dict[str, A
 
 
 def _link_refusal(label: str, dest: Path, scope: str) -> str | None:
-    """Why ``--write`` must not go through ``dest``, or None when it may."""
+    """Why ``dest`` must not be read or written, or None when it may."""
     if dest.is_symlink() and not dest.exists():
-        return f"{label} target {dest} is a broken symlink; refusing to write."
+        return f"{label} target {dest} is a broken symlink; refusing."
     if scope == "project" and not dest.resolve().is_relative_to(_project_root().resolve()):
         return (
             f"{label} target {dest} resolves outside the project "
-            f"({dest.resolve()}) through a symlink; refusing to write. "
+            f"({dest.resolve()}) through a symlink; refusing. "
             "Replace the link with a regular file and re-run."
         )
     return None
@@ -1264,6 +1264,9 @@ def _plan_actions(
         mcp = {"path": None, "action": "skipped", "content": None, "note": h.note}
     else:
         mcp_dest = _resolve(h.mcp_path, h.mcp_scope)
+        refusal = _link_refusal("MCP config", mcp_dest, h.mcp_scope)
+        if refusal is not None:
+            raise ValueError(refusal)
         existed = mcp_dest.is_file()
         content = _merge_json(mcp_dest, h.mcp_client, use_uv_run=use_uv_run, root=root)
         mcp = {
@@ -1282,6 +1285,9 @@ def _plan_actions(
     agents_src = _data_dir() / "AGENTS.md"
     if not h.writes_instructions or not agents_src.is_file():
         return mcp, {"path": str(instr_dest), "action": "skipped", "content": None}
+    refusal = _link_refusal("instruction", instr_dest, h.instr_scope)
+    if refusal is not None:
+        raise ValueError(refusal)
     agents_text = agents_src.read_text(encoding="utf-8")
     instr = {
         "path": str(instr_dest),
@@ -1493,15 +1499,10 @@ def install(
 
     try:
         mcp, instr = _plan_actions(h, use_uv_run=use_uv_run, root=root)
-    except (OSError, ValueError) as e:  # ambiguous markers, self-collision, unmergeable config
+    except (OSError, ValueError) as e:  # marker/link/unmergeable config errors
         msg = str(e)
         if isinstance(e, OSError):  # e.g. the file's directory cannot be searched
             msg = f"{e.filename or 'a file'} cannot be read ({e.strerror or e})."
-        if write and isinstance(e, _UnmergeableConfig) and h.mcp_path is not None:
-            # The config was read through a link --write refuses anyway (see
-            # below); that is the thing to report, not the file's contents.
-            dest = _resolve(h.mcp_path, h.mcp_scope)
-            msg = _link_refusal("MCP config", dest, h.mcp_scope) or msg
         if json_output:
             fail(_COMMAND, msg, code="bad_request", exit_code=2)
         typer.echo(f"Error: {msg}", err=True)
