@@ -11,9 +11,11 @@ breaking existing callers (add keyword-only args with defaults only).
 from __future__ import annotations
 
 import dataclasses
+import errno
 import logging
 import os
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final, Literal, overload
@@ -1016,52 +1018,145 @@ def _grants_operator_only_key(data: dict[str, object], key: str) -> bool:
     return isinstance(value, str) and value.strip() != ""
 
 
-def _tracked_by_git(path: Path) -> bool:
-    """True when *path* is a file tracked by an enclosing git work tree.
+# Variables that point git at another repository, index or pathspec syntax.
+# Set inside a git hook or by a wrapper, any of them would make the probe below
+# answer about something other than the checkout that holds the file.
+_GIT_REDIRECTING_ENV: Final[frozenset[str]] = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_QUARANTINE_PATH",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    }
+)
 
-    "Not a repository", "not tracked" and "git is not installed" all mean the
-    file did not arrive as repository content. Any other failure is treated as
-    tracked so an unexpected git error can never widen what is trusted.
+
+def _tracked_in_work_tree(root: Path, relative: str) -> bool:
+    """True unless the checkout rooted at *root* reports *relative* untracked.
+
+    Called only for a directory that holds a ``.git`` entry. The repository is
+    named with ``--git-dir`` and ``--work-tree``, so git never searches for one.
+    The path is matched literally and without regard to case: on a
+    case-insensitive volume a repository that tracks ``Config.yaml`` is opened
+    as ``config.yaml``, and over-matching errs towards "tracked".
+
+    Only exit status 1 together with git's "did not match" message for this
+    very pathspec means False. Everything else counts as tracked: git is not
+    installed, the ``.git`` entry cannot be read as a repository, the call
+    times out. What cannot be checked is not trusted.
     """
     import subprocess
 
+    pathspec = f":(icase,literal){relative}"
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REDIRECTING_ENV}
+    env["LC_ALL"] = "C"  # the stderr match below needs the untranslated message
     try:
         result = subprocess.run(  # noqa: S603 — fixed argv, no shell
             [
                 "git",
                 "-c",
                 "core.fsmonitor=false",
+                f"--git-dir={root / '.git'}",
+                f"--work-tree={root}",
                 "ls-files",
                 "--error-unmatch",
                 "--",
-                path.name,
+                pathspec,
             ],
-            cwd=path.parent,
+            cwd=root,
+            env=env,
+            # Bytes: git echoes the pathspec back as it is, and a name that is
+            # not valid text must not turn into a decode error here.
             capture_output=True,
-            text=True,
             timeout=5,
             check=False,
         )
-    except FileNotFoundError:
-        return False
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         return True
-    if result.returncode == 0:
-        return True
-    stderr = result.stderr.lower()
-    if result.returncode == 1 or "not a git repository" in stderr:
-        return False
-    return True
+    # Exit status 1 alone is not enough: a stand-in for a missing git (the
+    # macOS developer-tools stub, a wrapper script) can exit 1 as well. Nor
+    # are the words alone: a directory name can hold them, and a wrapper can
+    # print its arguments.
+    no_match = b"error: pathspec '" + os.fsencode(pathspec) + b"' did not match any file"
+    return not (result.returncode == 1 and no_match in result.stderr)
+
+
+def _tracked_by_git(path: Path) -> bool:
+    """True when *path* is tracked by a git checkout that encloses it.
+
+    Every directory above the file that holds a ``.git`` entry is asked in
+    turn. Git's own search for the repository is not used: it starts in the
+    file's directory, whose contents a repository controls, and files
+    committed there can pass for a repository of their own in which the config
+    is unknown. A ``.git`` entry cannot arrive that way, because git refuses
+    to track a path with that name.
+    """
+    return any(
+        os.path.lexists(root / ".git")
+        and _tracked_in_work_tree(root, path.relative_to(root).as_posix())
+        for root in path.parents
+    )
+
+
+def _links_followed(path: Path) -> Iterator[Path]:
+    """Each symbolic link followed when *path* is opened, where it really is.
+
+    One component at a time from the root, the way the path is looked up when
+    the file is opened, so the directory in hand is always a real one: ``..``
+    steps to its parent, and a link's target is walked before the rest of the
+    path. Taking ``..`` out as text would skip a link that stands before it.
+    """
+    here = Path(path.anchor)
+    todo = list(reversed(path.parts[1:]))
+    followed = 0
+    while todo:
+        part = todo.pop()
+        if part == "..":
+            here = here.parent
+            continue
+        step = here / part
+        if not step.is_symlink():
+            here = step
+            continue
+        followed += 1
+        if followed > 40:  # where the kernel gives up as well
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(step))
+        yield step
+        target = Path(os.readlink(step))
+        if target.is_absolute():
+            here = Path(target.anchor)
+            todo.extend(reversed(target.parts[1:]))
+        else:
+            todo.extend(reversed(target.parts))
 
 
 def _is_repository_controlled(path: str | Path, resolved: Path) -> bool:
     """True when the project config is content of a git repository."""
-    literal = Path(os.path.abspath(Path(path).expanduser()))
-    # A tracked link is repository content wherever it points. Checking the
-    # literal path first keeps a checkout from borrowing the grants in another
-    # workspace's config by committing a link into the operator's home state.
-    if literal != resolved and _tracked_by_git(literal):
-        return True
+    # A tracked link is repository content wherever it points. Checking every
+    # link followed on the way to the file keeps a checkout from borrowing the
+    # grants in another workspace's config by committing a link into the
+    # operator's home state: the file itself as a link, or the state directory
+    # or any other directory on the way to it, also when the checkout is
+    # reached through a link of the operator's.
+    try:
+        # Not ``abspath``: it takes ``..`` out as text. The working directory
+        # is asked for only when the path needs it: it may no longer exist.
+        literal = Path(path).expanduser()
+        if not literal.is_absolute():
+            literal = Path.cwd() / literal
+        if any(_tracked_by_git(link) for link in _links_followed(literal)):
+            return True
+    except OSError:
+        return True  # links that cannot be followed: not trusted
     home_state = (_home_dir() / ".anvil").resolve()
     if resolved.is_relative_to(home_state):
         return False  # home workspace: the operator's own file, never a checkout
@@ -1097,7 +1192,8 @@ def repository_controlled_keys_hint(config: Config | None) -> str:
         return ""
     names = ", ".join(config.repository_controlled_keys_ignored)
     return (
-        f"\n\nNote: this project's config.yaml is tracked by git, so its {names} "
+        f"\n\nNote: this project's config.yaml is tracked by git, or git could "
+        f"not say whether it is, so its {names} "
         "setting(s) were ignored — a repository must not be able to authorize API "
         "use, pick the endpoint, or name the credential variable on your behalf. "
         f"Set them in {global_config_path()} (or CUSTOM_LLM_BASE_URL / "
