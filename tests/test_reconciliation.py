@@ -543,7 +543,8 @@ class TestOrphanWorktree:
             assert orphans, "expected orphan_worktree to be detected"
             d = orphans[0]
             assert d.severity == Severity.warning
-            assert d.suggested_fix == f"git worktree remove {wt}"
+            assert Path(d.payload["path"]) == wt
+            assert d.suggested_fix == f"git worktree remove {d.payload['path']}"
             assert d.payload["task_id"] == "T099"
         finally:
             b.close()
@@ -721,6 +722,10 @@ class TestOrphanWorktree:
             )
             engine = ReconciliationEngine(b, state_dir=repo, clock=_make_clock())
             report = engine.scan()
+            wt_discrepancy = next(
+                d for d in report.discrepancies if d.kind == DiscrepancyKind.orphan_worktree
+            )
+            assert Path(wt_discrepancy.payload["path"]) == wt
             actions = engine.fix(report, dry_run=False)
             wt_actions = [
                 a for a in actions if a.kind == DiscrepancyKind.orphan_worktree
@@ -729,7 +734,7 @@ class TestOrphanWorktree:
             action = wt_actions[0]
             assert action.result == "failed"
             assert action.error is not None
-            assert str(wt) in action.error
+            assert wt_discrepancy.payload["path"] in action.error
             assert "preserved" in action.error
             assert wt.exists()
             assert dirty_file.read_text(encoding="utf-8") == "keep me\n"
