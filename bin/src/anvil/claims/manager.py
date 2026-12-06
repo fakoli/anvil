@@ -1239,7 +1239,9 @@ class ClaimManager:
         )
         return pending is not None or self._has_progress_since(claim)
 
-    def renew_with_result(self, claim_id: str) -> RenewResult:
+    def renew_with_result(
+        self, claim_id: str, *, never_shorten: bool = False
+    ) -> RenewResult:
         """Heartbeat a claim — extend the lease and record last_heartbeat_at.
 
         Gates:
@@ -1375,7 +1377,12 @@ class ClaimManager:
                 progress_source="none",
             )
 
-        new_expires = now + datetime.timedelta(minutes=self._default_lease)
+        candidate_expires = now + datetime.timedelta(minutes=self._default_lease)
+        new_expires = (
+            max(claim.lease_expires_at, candidate_expires)
+            if never_shorten
+            else candidate_expires
+        )
 
         # Emit claim.renewed event.
         # append() may return None for an idempotent no-op (already-renewed
