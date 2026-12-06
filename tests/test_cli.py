@@ -11225,6 +11225,347 @@ class TestT019PrdScopedCliCommands:
         assert "No PRD found in state" not in combined, combined
 
 
+class TestSubmitPrdFlag:
+    """#355: `anvil submit --prd` / `$ANVIL_PRD` task qualification and guards."""
+
+    @staticmethod
+    def _init_multi_prd(tmp_path: Path) -> None:
+        _do_init(tmp_path)
+        _write_prd(tmp_path, _FULL_PRD_CONTENT)
+        assert _invoke_cmd(tmp_path, ["prd", "parse"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["prd", "review"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["prd", "review", "--approve"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["plan", "--no-llm"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["score"]).exit_code == 0
+        assert _invoke_cmd(tmp_path, ["review", "tasks"]).exit_code == 0
+
+        named_prds = {
+            "auth": (
+                "# Project: Auth Service\n\n"
+                "## Summary\n\nAuth module.\n\n"
+                "## Goals\n\n- Secure sessions.\n\n"
+                "## Requirements\n\n"
+                "- R001: Validate tokens.\n"
+                "- R002: Refresh sessions.\n\n"
+                "## Acceptance Criteria\n\n"
+                "- Auth endpoints return expected status codes.\n\n"
+                "## Features\n\n"
+                "### F001: Token Validation\n\n"
+                "Validate bearer tokens.\n\n"
+                "**Requirements:** R001\n\n"
+                "### F002: Session Refresh\n\n"
+                "Refresh expired sessions.\n\n"
+                "**Requirements:** R002\n\n"
+                "## Tasks\n\n"
+                "### T001: Validate tokens\n\n"
+                "**Feature:** F001\n"
+                "**Priority:** medium\n"
+                "**Likely files:** src/auth/tokens.py\n\n"
+                "**Acceptance criteria:**\n\n"
+                "- Invalid tokens return 401.\n\n"
+                "**Verification:**\n\n"
+                "- `pytest tests/test_tokens.py -v`\n\n"
+                "### T002: Refresh sessions\n\n"
+                "**Feature:** F002\n"
+                "**Priority:** low\n"
+                "**Likely files:** src/auth/sessions.py\n\n"
+                "**Acceptance criteria:**\n\n"
+                "- Refresh rotates tokens.\n\n"
+                "**Verification:**\n\n"
+                "- `pytest tests/test_sessions.py -v`\n"
+            ),
+            "billing": (
+                "# Project: Billing Service\n\n"
+                "## Summary\n\nBilling module.\n\n"
+                "## Goals\n\n- Track invoices.\n\n"
+                "## Requirements\n\n"
+                "- R001: Generate invoices.\n"
+                "- R002: Process receipts.\n\n"
+                "## Acceptance Criteria\n\n"
+                "- Invoices balance accurately.\n\n"
+                "## Features\n\n"
+                "### F001: Invoice Generation\n\n"
+                "Generate PDF invoices.\n\n"
+                "**Requirements:** R001\n\n"
+                "### F002: Receipt Processing\n\n"
+                "Record payment receipts.\n\n"
+                "**Requirements:** R002\n\n"
+                "## Tasks\n\n"
+                "### T001: Generate invoices\n\n"
+                "**Feature:** F001\n"
+                "**Priority:** high\n"
+                "**Likely files:** src/billing/invoices.py\n\n"
+                "**Acceptance criteria:**\n\n"
+                "- Invoice totals match line items.\n\n"
+                "**Verification:**\n\n"
+                "- `pytest tests/test_invoices.py -v`\n\n"
+                "### T002: Process receipts\n\n"
+                "**Feature:** F002\n"
+                "**Priority:** high\n"
+                "**Likely files:** src/billing/receipts.py\n\n"
+                "**Acceptance criteria:**\n\n"
+                "- Receipts are idempotent.\n\n"
+                "**Verification:**\n\n"
+                "- `pytest tests/test_receipts.py -v`\n"
+            ),
+        }
+        for prd_id, content in named_prds.items():
+            _write_named_prd(tmp_path, prd_id, content)
+            assert _invoke_cmd(tmp_path, ["prd", "parse", "--prd", prd_id]).exit_code == 0
+            assert _invoke_cmd(tmp_path, ["prd", "review", "--prd", prd_id]).exit_code == 0
+            assert _invoke_cmd(
+                tmp_path, ["prd", "review", "--approve", "--prd", prd_id]
+            ).exit_code == 0
+            assert _invoke_cmd(tmp_path, ["plan", "--prd", prd_id, "--no-llm"]).exit_code == 0
+            assert _invoke_cmd(tmp_path, ["score", "--prd", prd_id]).exit_code == 0
+            assert _invoke_cmd(
+                tmp_path, ["review", "tasks", "--prd", prd_id]
+            ).exit_code == 0
+
+    @staticmethod
+    def _claim_task(tmp_path: Path, task_id: str, actor: str) -> None:
+        res = _invoke_cmd(tmp_path, ["claim", task_id, "--actor", actor])
+        assert res.exit_code == 0, f"claim {task_id} failed: {res.output}\n{res.stderr}"
+
+    def test_submit_prd_qualifies_bare_id_and_scopes_next_ready(
+        self, tmp_path: Path
+    ) -> None:
+        """`submit T001 --prd auth` submits `auth:T001` and scopes `next_ready`."""
+        self._init_multi_prd(tmp_path)
+        self._claim_task(tmp_path, "T001", actor="default-agent")
+        self._claim_task(tmp_path, "auth:T001", actor="agent-auth")
+
+        result = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "T001",
+                "--prd",
+                "auth",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "agent-auth",
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.output)["data"]
+        assert data["task"]["id"] == "auth:T001"
+        assert data["task"]["status"] == "needs_review"
+        assert _get_task_status(tmp_path, "T001") == "claimed"
+        assert _active_claim_count(tmp_path, "T001") == 1
+        assert _active_claim_count(tmp_path, "auth:T001") == 0
+        assert data["next_ready"] is not None, data
+        assert data["next_ready"]["id"] == "auth:T002", data["next_ready"]
+
+    def test_submit_prd_human_output_uses_qualified_id(self, tmp_path: Path) -> None:
+        """Human output prints the qualified task id when bare `T001` + `--prd` is used."""
+        self._init_multi_prd(tmp_path)
+        self._claim_task(tmp_path, "auth:T001", actor="agent-auth")
+
+        result = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "T001",
+                "--prd",
+                "auth",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "agent-auth",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "auth:T001" in result.output
+        assert _get_task_status(tmp_path, "auth:T001") == "needs_review"
+
+    def test_submit_anvil_prd_env_qualifies_bare_id(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`$ANVIL_PRD` resolves bare `T001` identically to `--prd`."""
+        self._init_multi_prd(tmp_path)
+        self._claim_task(tmp_path, "auth:T001", actor="agent-auth")
+        monkeypatch.setenv("ANVIL_PRD", "auth")
+
+        result = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "T001",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "agent-auth",
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["data"]["task"]["id"] == "auth:T001"
+
+    def test_submit_prd_sentinel_prd_matches_default_without_prefix(
+        self, tmp_path: Path
+    ) -> None:
+        """`--prd prd` collapses to `'default'` and does not add `default:` prefix."""
+        self._init_multi_prd(tmp_path)
+        self._claim_task(tmp_path, "T001", actor="agent-default")
+
+        result = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "T001",
+                "--prd",
+                "prd",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/main.py",
+                "--actor",
+                "agent-default",
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["data"]["task"]["id"] == "T001"
+        assert _get_task_status(tmp_path, "T001") == "needs_review"
+
+    def test_submit_already_qualified_task_id_does_not_double_prefix(
+        self, tmp_path: Path
+    ) -> None:
+        """`submit auth:T001 --prd auth` keeps `auth:T001` intact."""
+        self._init_multi_prd(tmp_path)
+        self._claim_task(tmp_path, "auth:T001", actor="agent-auth")
+
+        result = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "auth:T001",
+                "--prd",
+                "auth",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "agent-auth",
+                "--json",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output)["data"]["task"]["id"] == "auth:T001"
+
+    def test_submit_explicit_cross_prd_mismatch_refuses_before_claim_check(
+        self, tmp_path: Path
+    ) -> None:
+        """`submit auth:T001 --prd billing` rejects cross-PRD refs cleanly."""
+        self._init_multi_prd(tmp_path)
+        self._claim_task(tmp_path, "auth:T001", actor="agent-auth")
+
+        json_res = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "auth:T001",
+                "--prd",
+                "billing",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "wrong-actor",
+                "--json",
+            ],
+        )
+        assert json_res.exit_code == 1, json_res.output
+        err = json.loads(json_res.output)["error"]
+        assert err["code"] == "prd_mismatch"
+        assert "belongs to PRD 'auth'" in err["message"]
+        assert "not 'billing'" in err["message"]
+
+        human_res = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "auth:T001",
+                "--prd",
+                "billing",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "agent-auth",
+            ],
+        )
+        assert human_res.exit_code == 1, human_res.output
+        combined = human_res.output + (human_res.stderr or "")
+        assert "belongs to PRD 'auth'" in combined
+        assert _active_claim_count(tmp_path, "auth:T001") == 1
+        assert _get_task_status(tmp_path, "auth:T001") == "claimed"
+
+    def test_submit_prd_preserves_actor_mismatch_and_missing_claim_guards(
+        self, tmp_path: Path
+    ) -> None:
+        """`--prd auth` preserves actor ownership checks and isolates from default `T001`."""
+        self._init_multi_prd(tmp_path)
+        self._claim_task(tmp_path, "T001", actor="agent-default")
+
+        # Bare `T001 --prd auth` must NOT submit default `T001` when `auth:T001` is unclaimed.
+        unclaimed = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "T001",
+                "--prd",
+                "auth",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "agent-default",
+                "--json",
+            ],
+        )
+        assert unclaimed.exit_code == 1, unclaimed.output
+        unclaimed_err = json.loads(unclaimed.output)["error"]
+        assert unclaimed_err["code"] == "no_active_claim"
+        assert "auth:T001" in unclaimed_err["message"]
+        assert _active_claim_count(tmp_path, "T001") == 1
+
+        # Claim `auth:T001` as agent-auth; foreign actor is refused with `actor_mismatch`.
+        self._claim_task(tmp_path, "auth:T001", actor="agent-auth")
+        wrong_actor = _invoke_cmd(
+            tmp_path,
+            [
+                "submit",
+                "T001",
+                "--prd",
+                "auth",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "src/auth.py",
+                "--actor",
+                "other-agent",
+                "--json",
+            ],
+        )
+        assert wrong_actor.exit_code == 1, wrong_actor.output
+        assert json.loads(wrong_actor.output)["error"]["code"] == "actor_mismatch"
+        assert _active_claim_count(tmp_path, "auth:T001") == 1
+
+
 # ---------------------------------------------------------------------------
 # replay command
 # ---------------------------------------------------------------------------
