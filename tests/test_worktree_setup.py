@@ -200,6 +200,16 @@ class TestConfigValidation:
         with pytest.raises(ValueError, match=message):
             load_config(_plain_config(tmp_path, body))
 
+    def test_command_that_cannot_be_written_as_utf8_fails_at_load(
+        self, tmp_path: Path
+    ) -> None:
+        """Half of a surrogate pair, as an escape pasted from JSON leaves it.
+        Run, it would end the claim in a traceback when the report is printed."""
+        body = 'worktree_setup:\n  commands: ["echo \\ud83d done"]\n'
+        with pytest.raises(ValueError, match="cannot be written as UTF-8") as raised:
+            load_config(_plain_config(tmp_path, body))
+        str(raised.value).encode()  # the message itself can be printed
+
     @pytest.mark.parametrize("key", ["copy", "link"])
     @pytest.mark.parametrize(
         "entry",
@@ -751,6 +761,88 @@ class TestCopyAndLink:
         assert result is not None
         assert "anvil state directory" in _reasons(result)["secrets/item.txt"]
 
+    def test_link_points_at_the_real_directory(
+        self, repo: Path, tmp_path: Path
+    ) -> None:
+        """Not at the entry as written: what was checked is what is linked,
+        whatever the entry's own link is pointed at afterwards."""
+        _require_symlinks(tmp_path)
+        (repo / "secrets" / "real").mkdir()
+        (repo / "secrets" / "alias").symlink_to("real", target_is_directory=True)
+        worktree = _worktree(repo)
+
+        result = _setup(repo, worktree, link=["secrets/alias"])
+
+        assert result["linked"] == ["secrets/alias"]
+        assert os.readlink(worktree / "secrets" / "alias") == os.path.realpath(
+            repo / "secrets" / "real"
+        )
+
+    def test_copy_never_writes_over_what_appears_at_the_destination(
+        self, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "source"
+        source.write_text("new\n", encoding="utf-8")
+        dest = tmp_path / "dest"
+        dest.write_text("already here\n", encoding="utf-8")
+
+        with pytest.raises(FileExistsError):
+            setup_mod._copy_file(source, dest)
+
+        assert dest.read_text(encoding="utf-8") == "already here\n"
+
+    @pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="needs O_NOFOLLOW")
+    def test_copy_does_not_follow_a_link_put_in_place_of_the_source(
+        self, tmp_path: Path
+    ) -> None:
+        """The source was resolved and checked before; a link there now was
+        swapped in afterwards."""
+        (tmp_path / "elsewhere").write_text("not for the worktree\n", encoding="utf-8")
+        source = tmp_path / "source"
+        source.symlink_to(tmp_path / "elsewhere")
+        dest = tmp_path / "dest"
+
+        with pytest.raises(OSError):
+            setup_mod._copy_file(source, dest)
+
+        assert not os.path.lexists(dest)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+    def test_copy_refuses_a_fifo_put_in_place_of_the_source(
+        self, tmp_path: Path
+    ) -> None:
+        source = tmp_path / "source"
+        os.mkfifo(source)
+        dest = tmp_path / "dest"
+
+        with pytest.raises(OSError, match="not a regular file"):
+            setup_mod._copy_file(source, dest)
+
+        assert not os.path.lexists(dest)
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+    def test_copy_is_private_until_the_bytes_are_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A secret file is never readable by others half-written, whatever
+        mode the source has."""
+        source = tmp_path / "source"
+        source.write_text("TOKEN=1\n", encoding="utf-8")
+        os.chmod(source, 0o644)
+        dest = tmp_path / "dest"
+        during: list[int] = []
+        real_copy = setup_mod.shutil.copyfileobj
+
+        def spy(reader: Any, writer: Any) -> None:
+            during.append(stat.S_IMODE(os.stat(dest).st_mode))
+            real_copy(reader, writer)
+
+        monkeypatch.setattr(setup_mod.shutil, "copyfileobj", spy)
+        setup_mod._copy_file(source, dest)
+
+        assert during == [0o600]
+        assert stat.S_IMODE(os.stat(dest).st_mode) == 0o644
+
     def test_copy_resolves_an_in_tree_link_to_a_regular_file(
         self, repo: Path, tmp_path: Path
     ) -> None:
@@ -1184,6 +1276,27 @@ class TestClaim:
         _git(project, "worktree", "remove", str(worktree))
         assert not worktree.exists()
         assert (project / "node_modules" / "item.txt").exists()
+
+    def test_claim_refuses_a_link_into_its_own_state_directory(
+        self, project: Path, tmp_path: Path
+    ) -> None:
+        """The claim hands setup the state directory it resolved, so a link in
+        the main checkout that leads there is not passed on to the worktree."""
+        _require_symlinks(tmp_path)
+        (project / "secrets" / "state").symlink_to(
+            project / ".anvil", target_is_directory=True
+        )
+        _append_config(project, "worktree_setup:\n  link: ['secrets/state']\n")
+
+        result = runner.invoke(app, ["claim", "T001", "--worktree", "--json"])
+
+        assert result.exit_code == 0, result.output
+        data = json.loads(result.stdout)["data"]
+        assert data["worktree_setup"]["linked"] == []
+        assert "anvil state directory" in _reasons(data["worktree_setup"])[
+            "secrets/state"
+        ]
+        assert not os.path.lexists(Path(data["worktree"]) / "secrets" / "state")
 
     def test_text_output_lists_the_steps(self, project: Path) -> None:
         _append_config(

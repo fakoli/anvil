@@ -1066,17 +1066,19 @@ timed out and for every `copy` or `link` entry that was refused; the one
 `copy` or `link` skip without a warning is a source that does not exist in
 the main checkout. With `--json` these warnings are collected in
 `data.warnings` instead of being printed. Interrupting setup (Ctrl-C) kills
-the running command and everything it started, still prints the claim, and
-exits `130`; a `SIGTERM` does the same and exits `143`. Either way the claim
-is held and has to be released like any other.
+the running command together with its process group (on Windows, its process
+tree), still prints the claim, and exits `130`; a `SIGTERM` does the same and
+exits `143`. Either way the claim is held and has to be released like any
+other.
 
 With `--json` the same record is `data.worktree_setup`:
 
 - `copied`, `linked`, `ran`: the entries that were applied.
 - `skipped`: `step`, `entry`, `reason`. `step` is `copy`, `link`, `command`
   (a command that was not run) or `setup` (setup as a whole was not applied).
-- `failed`: `command`, `status`, `exit_code`, `output`. `status` is `exit N`,
-  `timeout`, `could not start`, `interrupted` (Ctrl-C), `terminated`
+- `failed`: `command`, `status`, `exit_code`, `output`. `status` is `exit N`
+  (on POSIX a negative `N` is the number of the signal that ended the
+  command), `timeout`, `could not start`, `interrupted` (Ctrl-C), `terminated`
   (`SIGTERM`), `error` (an unexpected failure), or `could not copy` /
   `could not link` (an I/O error such as a full disk; `command` is then
   `copy <path>` or `link <path>`). An interruption or unexpected error
@@ -1121,8 +1123,9 @@ Trust rules:
   it.
 - **Entries are project-relative POSIX paths.** No absolute path, drive
   letter, backslash, or `.` / `..` component, and nothing under `.git` or
-  `.anvil`. A malformed block (an unknown key such as `command`, or a path
-  that breaks these rules) fails the whole config load: anvil then runs with
+  `.anvil`. A malformed block (an unknown key such as `command`, a path
+  that breaks these rules, or a command that cannot be written as UTF-8)
+  fails the whole config load: anvil then runs with
   defaults, so every other setting in that file is ignored too until the
   block is fixed.
 - **Sources stay inside the main checkout.** A missing source is skipped. A
@@ -1138,8 +1141,9 @@ Trust rules:
   `git worktree remove` keeps working. A `.gitignore` pattern ending in `/`
   (`node_modules/`) matches directories only, not a symbolic link of that
   name: write `node_modules` to be able to link it.
-- **Commands** run through the shell with stdin closed, each under a
-  10-minute timeout. What a command writes is not checked: keep its output
+- **Commands** run through the shell with nothing to read on stdin (the null
+  device, so no prompt can wait for an answer), each under a 10-minute
+  timeout. What a command writes is not checked: keep its output
   git-ignored, or the files show up as untracked work on the task branch.
 - **A linked directory is shared, not copied.** What one worktree writes into
   a linked `node_modules` is seen by the main checkout and every other
@@ -1161,6 +1165,13 @@ Limits:
   raised timeout. A kill that cannot be caught (`SIGKILL`, or any forced
   termination on Windows) leaves no report beyond the stderr line printed
   before the first step.
+- **A detached process outlives its command.** On POSIX each command runs in
+  a session of its own, and a timeout or an interruption kills that process
+  group. A process that has left the group (started with `setsid`, or a
+  daemon that detaches itself) is not reached and keeps running. For the same
+  reason a kill of anvil that cannot be caught, or one aimed at anvil's own
+  process group, leaves the running command behind, and nothing enforces its
+  timeout any more.
 - **Root-set claims get no setup.** `anvil roots claim` creates worktrees
   too; `worktree_setup` is not applied to them.
 - Where symbolic links cannot be created (Windows without the privilege), a

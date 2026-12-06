@@ -365,9 +365,10 @@ def _run_command(command: str, worktree: Path) -> dict[str, Any] | None:
     """Run one setup command from the worktree root; ``None`` on exit 0.
 
     Same shell semantics as merge-check's verification commands
-    (``shell=True``). stdin is closed and, on POSIX, the command gets its own
-    session: no terminal to prompt on, and a timeout or an interrupt kills
-    the whole process group instead of only the shell. A failure is returned
+    (``shell=True``). stdin is the null device and, on POSIX, the command gets
+    its own session: no terminal to prompt on, and a timeout or an interrupt
+    kills the whole process group instead of only the shell. A process that
+    leaves that group (``setsid``) is not reached. A failure is returned
     as ``{"status", "exit_code", "output"}``.
     """
     with tempfile.TemporaryFile() as spool:
@@ -402,7 +403,7 @@ def _run_command(command: str, worktree: Path) -> dict[str, Any] | None:
 
 
 def _kill(process: subprocess.Popen[bytes]) -> None:
-    """Kill *process* and everything it started, then reap it."""
+    """Kill *process* with its process group (Windows: its tree), then reap it."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
         if _WINDOWS:
             # /T: the whole tree, or the shell's children would outlive it.

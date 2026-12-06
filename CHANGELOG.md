@@ -83,9 +83,9 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
   review decision, and it covers committed changes only. `submit` does not
   fetch.
 - `worktree_setup` config block: after `anvil claim` creates a worktree it
-  copies untracked files (`copy`), links directories (`link`) and runs setup
-  commands (`commands`) from the main checkout, so the worktree is usable
-  straight away. `merge-check --run-checks` applies the same setup to its
+  copies untracked files from the main checkout (`copy`), links directories
+  of the main checkout (`link`) and runs setup commands in the new worktree
+  (`commands`), so the worktree is usable straight away. `merge-check --run-checks` applies the same setup to its
   throwaway worktree. A failed step never fails the claim; it is reported as
   a warning and in a `worktree_setup` record, and so is a `copy` or `link`
   entry that was refused. Ctrl-C or a `SIGTERM` during setup still reports

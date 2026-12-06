@@ -2096,6 +2096,17 @@ def _parse_worktree_setup(raw: object, config_path: Path) -> WorktreeSetup:
                 )
             if key != "commands":
                 _validate_worktree_setup_path(item, label, config_path)
+                continue
+            try:
+                item.encode()
+            except UnicodeEncodeError:
+                # Half of a surrogate pair, as a "\ud83d" escape leaves it:
+                # the report that names the command could not be printed.
+                raise ValueError(
+                    f"Config file {config_path}: {label} {item!r} holds a "
+                    "character that cannot be written as UTF-8 (half of a "
+                    "surrogate pair)."
+                ) from None
         values[key] = tuple(items)
     return WorktreeSetup(**values)
 
