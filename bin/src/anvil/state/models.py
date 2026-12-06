@@ -2275,11 +2275,21 @@ class Evidence(BaseModel):
     category: EvidenceCategory = EvidenceCategory.completion
     submitted_at: datetime.datetime
     submitted_by: str
+    # Issue #299: repository-observed changed files captured at submission
+    # (None when skipped or recorded prior to v27).
+    observed_files: list[str] | None = None
 
     @field_validator("submitted_at", mode="after")
     @classmethod
     def _validate_utc(cls, v: datetime.datetime) -> datetime.datetime:
         return _require_utc(v, "submitted_at")
+
+    @model_serializer(mode="wrap")
+    def _omit_legacy_observed_files(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("observed_files") is None:
+            data.pop("observed_files", None)
+        return data
 
 
 class RejectionQualityFinding(BaseModel):

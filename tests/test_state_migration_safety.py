@@ -387,7 +387,7 @@ def test_preview_apply_and_repeat_keep_exact_log_and_standalone_backup(tmp_path,
     result = _invoke(tmp_path, monkeypatch, ["migrate", "state", "--yes", "--json"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)["data"]
-    assert (data["from_version"], data["to_version"], data["applied"]) == (25, 26, True)
+    assert (data["from_version"], data["to_version"], data["applied"]) == (25, 27, True)
     assert (state / "events.jsonl").read_bytes() == before["events.jsonl"]
     assert Path(data["backup"] + ".events.jsonl").read_bytes() == before["events.jsonl"]
     assert Path(data["backup"] + ".config.yaml").read_bytes() == before["config.yaml"]
@@ -452,10 +452,12 @@ def test_migration_holds_event_lock_through_backup(tmp_path, monkeypatch):
 
 
 def test_open_writer_refuses_changed_schema_before_event_append(tmp_path):
+    from anvil.state.schema import SCHEMA_VERSION
+
     backend = _backend(tmp_path)
     try:
         with closing(sqlite3.connect(tmp_path / "state.db")) as connection:
-            connection.execute("PRAGMA user_version = 27")
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
         before = (tmp_path / "events.jsonl").read_bytes()
         with pytest.raises(SchemaMismatch):
             backend.append(_event("state.initialized", {}, target_kind="project", target_id="proj"))

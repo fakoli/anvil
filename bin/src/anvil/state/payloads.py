@@ -1352,6 +1352,9 @@ class EvidenceSubmittedPayload(BaseModel):
     # optional so historical and ordinary single-root evidence keep their
     # existing representation.
     root_set_evidence: dict[str, Any] | None = None
+    # Issue #299 — changed files observed from git at submission (omitted/None
+    # when git observation was skipped or predates schema v27).
+    observed_files: list[StrictStr] | None = None
 
     @model_validator(mode="after")
     def _validate_claim_command_proof_batch(self) -> EvidenceSubmittedPayload:

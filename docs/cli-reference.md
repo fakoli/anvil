@@ -835,8 +835,9 @@ anvil list --type bugfix
 format. Sections: title, feature, status, priority, review tier, scores
 breakdown (all six dimensions plus explanation), dependencies, conflict
 groups, acceptance
-criteria, verification commands, likely files, active claim (if any), and
-the 10 most recent events targeting this task.
+criteria, verification commands, likely files, observed files (when recorded
+on the latest evidence), active claim (if any), and the 10 most recent events
+targeting this task (`--json` also includes `"observed_files"`).
 
 **Positional arguments:**
 
@@ -1692,8 +1693,12 @@ An `expected_files` entry is one file path; a directory or a pattern covers
 nothing but itself. A renamed file is listed under its old and its new path.
 
 The report is advisory. It never changes the exit code or refuses the
-submission, and it stores nothing: it is read from git each time and is not
-written to the evidence or the event log. Only committed changes count, so
+submission. When `submit` observes changed files on the claim branch, it persists
+the `files` list (`observed_files`, capped at 200 entries) on both the evidence
+record and the `evidence.submitted` event (omitted/`null` when observation is
+skipped), and `anvil show` surfaces it; binding the list into signed
+`AcceptanceProof`s is not part of submission. `apply` re-reads the branch from
+git rather than mutating stored evidence. Only committed changes count, so
 work that is still uncommitted is not observed. `submit` does not fetch; the
 base is read from the refs as they stand.
 

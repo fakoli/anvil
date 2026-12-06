@@ -2301,6 +2301,10 @@ def show(
 
         # Fetch recent events for this task via the Backend protocol.
         recent_events = backend.list_events(target_id=task.id, target_kind="task", limit=10)
+        latest_evidence = backend.get_latest_evidence(task.id)
+        observed_files = (
+            latest_evidence.observed_files if latest_evidence is not None else None
+        )
     finally:
         backend.close()
 
@@ -2324,6 +2328,7 @@ def show(
                     {"action": ev_action, "timestamp": str(ev_ts)}
                     for ev_action, ev_ts in recent_events
                 ],
+                "observed_files": observed_files,
             },
         )
         return
@@ -2387,6 +2392,14 @@ def show(
             typer.echo(f"  {f}")
     else:
         typer.echo("  (none specified)")
+
+    if observed_files is not None:
+        _section("Observed Files")
+        if observed_files:
+            for f in observed_files:
+                typer.echo(f"  {f}")
+        else:
+            typer.echo("  (none)")
 
     _section("Active Claims")
     if task_claims:
