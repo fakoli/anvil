@@ -131,11 +131,19 @@ def test_loader_takes_out_what_the_rule_takes_out_and_asks_git_only_then(
         config_module, "_is_repository_controlled", lambda path, _: asked.append(path) or True
     )
     path = tmp_path / "config.yaml"
-    granting = {"project_name": "demo", "llm_allow_api": True, "custom_base_url": "u"}
+    granting = {
+        "project_name": "demo",
+        "llm_allow_api": True,
+        "custom_base_url": "u",
+        "worktree_setup": {"copy": [".env"], "commands": ["make"]},
+    }
 
     dropped = config_module._drop_repository_controlled_keys(granting, path, path)
     assert dropped == config_module._without_operator_only_keys(granting)
-    assert dropped == ({"project_name": "demo"}, ("llm_allow_api", "custom_base_url"))
+    assert dropped == (
+        {"project_name": "demo", "worktree_setup": {"copy": [".env"]}},
+        ("llm_allow_api", "custom_base_url", "worktree_setup.commands"),
+    )
     assert asked == [path]
 
     plain = {"project_name": "demo", "llm_allow_api": False}
