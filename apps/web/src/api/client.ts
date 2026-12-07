@@ -2,9 +2,15 @@ import { validateBearerToken, validateHostUrl } from "../state/hosts";
 import type {
   ActionConfirmation,
   ApiV2ErrorEnvelope,
+  BundleCheckpointConfirmRequestV2,
+  BundleCheckpointOutcomeV2,
+  BundleCheckpointPreviewRequestV2,
   BundleClaimConfirmRequestV2,
   BundleClaimOutcomeV2,
   BundleClaimPreviewRequestV2,
+  BundleCreateConfirmRequestV2,
+  BundleCreateOutcomeV2,
+  BundleCreatePreviewRequestV2,
   BundlesResponseV2,
   CatalogResponseV2,
   ClaimRenewConfirmRequestV2,
@@ -21,12 +27,24 @@ import type {
   InboxResponseV2,
   MergeCheckResponseV2,
   MetadataPreviewRequest,
+  PlanConfirmRequestV2,
+  PlanOutcomeV2,
+  PlanPreviewRequestV2,
   PrdActionConfirmRequestV2,
   PrdActionPreviewRequestV2,
+  PrdCreateConfirmRequestV2,
+  PrdCreatePreviewRequestV2,
   PrdDocumentResponseV2,
   PrdReviseRequestV2,
   PreviewResponseV2,
   RepositorySnapshotResponseV2,
+  ReviewTasksConfirmRequestV2,
+  ReviewTasksOutcomeV2,
+  ReviewTasksPreviewRequestV2,
+  ScoreConfirmRequestV2,
+  ScoreJobListResponseV2,
+  ScoreJobStatusV2,
+  ScorePreviewRequestV2,
   SettingsConfirmRequestV2,
   SettingsPreviewResponseV2,
   SettingsUpdateOutcomeV2,
@@ -84,6 +102,35 @@ export function encodeBundleId(bundleId: string): string {
     throw new ApiV2ClientError(400, "invalid_identifier", "Invalid bundle_id identifier.");
   }
   return encodeURIComponent(bundleId);
+}
+
+function assertValidJobId(jobId: string): string {
+  if (!SAFE_PRD_TASK_ID_RE.test(jobId) || jobId.includes("..")) {
+    throw new ApiV2ClientError(400, "invalid_identifier", "Invalid job_id identifier.");
+  }
+  return encodeURIComponent(jobId);
+}
+
+function assertValidPrUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("@")) {
+    throw new ApiV2ClientError(400, "invalid_request", "Invalid PR URL.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ApiV2ClientError(400, "invalid_request", "Malformed PR URL.");
+  }
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !parsed.hostname ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
+    throw new ApiV2ClientError(400, "invalid_request", "PR URL must be http(s) without userinfo.");
+  }
+  return trimmed;
 }
 
 function defaultErrorMessageForStatus(status: number): string {
@@ -462,6 +509,245 @@ export class AnvilApiClient {
     return this.requestJson<BundleClaimOutcomeV2>(
       "POST",
       `/api/v2/repositories/${repo}/bundles/${bundle}/claim/confirm`,
+      body,
+      options,
+    );
+  }
+
+  async previewPrdCreate(
+    repositoryId: string,
+    body: PrdCreatePreviewRequestV2,
+    options?: RequestOptions,
+  ): Promise<PreviewResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const prdId = assertValidPrdOrTaskId(body.prd_id, "prd_id");
+    if (prdId === "prd" || prdId === "create") {
+      throw new ApiV2ClientError(
+        400,
+        "invalid_identifier",
+        "Reserved prd_id identifier; use a campaign slug.",
+      );
+    }
+    return this.requestJson<PreviewResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/prds/create/preview`,
+      { ...body, prd_id: prdId },
+      options,
+    );
+  }
+
+  async confirmPrdCreate(
+    repositoryId: string,
+    body: PrdCreateConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<PrdDocumentResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    return this.requestJson<PrdDocumentResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/prds/create/confirm`,
+      body,
+      options,
+    );
+  }
+
+  async previewScore(
+    repositoryId: string,
+    body: ScorePreviewRequestV2,
+    options?: RequestOptions,
+  ): Promise<PreviewResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    if (body.prd_id !== undefined && body.prd_id !== null) {
+      assertValidPrdOrTaskId(body.prd_id, "prd_id");
+    }
+    if (body.task_id !== undefined && body.task_id !== null) {
+      assertValidPrdOrTaskId(body.task_id, "task_id");
+    }
+    return this.requestJson<PreviewResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/score/preview`,
+      body,
+      options,
+    );
+  }
+
+  async confirmScore(
+    repositoryId: string,
+    body: ScoreConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<ScoreJobStatusV2> {
+    const repo = assertValidRepoId(repositoryId);
+    return this.requestJson<ScoreJobStatusV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/score/confirm`,
+      body,
+      options,
+    );
+  }
+
+  async listScoreJobs(
+    repositoryId: string,
+    options?: RequestOptions,
+  ): Promise<ScoreJobListResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    return this.requestJson<ScoreJobListResponseV2>(
+      "GET",
+      `/api/v2/repositories/${repo}/score/jobs`,
+      undefined,
+      options,
+    );
+  }
+
+  async getScoreJob(
+    repositoryId: string,
+    jobId: string,
+    options?: RequestOptions,
+  ): Promise<ScoreJobStatusV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const job = assertValidJobId(jobId);
+    return this.requestJson<ScoreJobStatusV2>(
+      "GET",
+      `/api/v2/repositories/${repo}/score/jobs/${job}`,
+      undefined,
+      options,
+    );
+  }
+
+  async previewPlan(
+    repositoryId: string,
+    body: PlanPreviewRequestV2 = {},
+    options?: RequestOptions,
+  ): Promise<PreviewResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    if (body.prd_id !== undefined && body.prd_id !== null) {
+      assertValidPrdOrTaskId(body.prd_id, "prd_id");
+    }
+    return this.requestJson<PreviewResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/plan/preview`,
+      body,
+      options,
+    );
+  }
+
+  async confirmPlan(
+    repositoryId: string,
+    body: PlanConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<PlanOutcomeV2> {
+    const repo = assertValidRepoId(repositoryId);
+    return this.requestJson<PlanOutcomeV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/plan/confirm`,
+      body,
+      options,
+    );
+  }
+
+  async previewReviewTasks(
+    repositoryId: string,
+    body: ReviewTasksPreviewRequestV2 = {},
+    options?: RequestOptions,
+  ): Promise<PreviewResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    if (body.prd_id !== undefined && body.prd_id !== null) {
+      assertValidPrdOrTaskId(body.prd_id, "prd_id");
+    }
+    if (Array.isArray(body.task_ids)) {
+      for (const tid of body.task_ids) {
+        assertValidPrdOrTaskId(tid, "task_id");
+      }
+    }
+    return this.requestJson<PreviewResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/review-tasks/preview`,
+      body,
+      options,
+    );
+  }
+
+  async confirmReviewTasks(
+    repositoryId: string,
+    body: ReviewTasksConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<ReviewTasksOutcomeV2> {
+    const repo = assertValidRepoId(repositoryId);
+    return this.requestJson<ReviewTasksOutcomeV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/review-tasks/confirm`,
+      body,
+      options,
+    );
+  }
+
+  async previewBundleCreate(
+    repositoryId: string,
+    body: BundleCreatePreviewRequestV2,
+    options?: RequestOptions,
+  ): Promise<PreviewResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    encodeBundleId(body.bundle_id);
+    if (body.prd_id !== undefined) {
+      assertValidPrdOrTaskId(body.prd_id, "prd_id");
+    }
+    for (const tid of body.task_ids) {
+      assertValidPrdOrTaskId(tid, "task_id");
+    }
+    return this.requestJson<PreviewResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/bundles/create/preview`,
+      body,
+      options,
+    );
+  }
+
+  async confirmBundleCreate(
+    repositoryId: string,
+    body: BundleCreateConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<BundleCreateOutcomeV2> {
+    const repo = assertValidRepoId(repositoryId);
+    return this.requestJson<BundleCreateOutcomeV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/bundles/create/confirm`,
+      body,
+      options,
+    );
+  }
+
+  async previewBundleCheckpoint(
+    repositoryId: string,
+    bundleId: string,
+    body: BundleCheckpointPreviewRequestV2 = {},
+    options?: RequestOptions,
+  ): Promise<PreviewResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const bundle = encodeBundleId(bundleId);
+    const normalizedBody: BundleCheckpointPreviewRequestV2 = {
+      ...body,
+      bundle_id: bundleId,
+    };
+    if (typeof body.pr_url === "string" && body.pr_url.trim().length > 0) {
+      normalizedBody.pr_url = assertValidPrUrl(body.pr_url);
+    }
+    return this.requestJson<PreviewResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/bundles/${bundle}/checkpoint/preview`,
+      normalizedBody,
+      options,
+    );
+  }
+
+  async confirmBundleCheckpoint(
+    repositoryId: string,
+    bundleId: string,
+    body: BundleCheckpointConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<BundleCheckpointOutcomeV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const bundle = encodeBundleId(bundleId);
+    return this.requestJson<BundleCheckpointOutcomeV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/bundles/${bundle}/checkpoint/confirm`,
       body,
       options,
     );

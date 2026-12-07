@@ -1738,3 +1738,18 @@ textarea {
   border-color: var(--accent);
   color: var(--accent-fg);
 }
+
+.score-job-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.rail-inline-btn.is-selected-chip {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--ink-primary);
+}
