@@ -2517,7 +2517,7 @@ jev:
   model: jev-1.13.0                 # pinned; no automatic model upgrades
   api_key_env: TYPESAFE_API_KEY     # environment reference, never a literal key
   timeout_seconds: 5
-llm_reasoning_effort: medium        # codex/openai: low|medium|high|xhigh|max
+llm_reasoning_effort: medium        # agy/codex/openai: low|medium|high|xhigh|max
 openai_reasoning_budget: 0          # additional Responses output tokens; explicit opt-in
 llm_tier:                           # Claude only: opus|sonnet|haiku
 llm_model:                          # explicit model id (overrides tier)

@@ -89,6 +89,7 @@ from anvil.planning.subscription import (
     run_agy,
     run_codex,
     subscription_env,
+    validate_agy_model,
 )
 
 if TYPE_CHECKING:
@@ -912,10 +913,12 @@ class AgySubscriptionProvider:
     def __init__(
         self, *, model: str | None = None, reasoning_effort: ReasoningEffort = "medium",
     ) -> None:
-        cleaned = model.strip() if isinstance(model, str) else None
-        if model is not None and not cleaned:
-            raise LLMProviderError("Antigravity model name cannot be blank.")
-        self._model = cleaned
+        if model is not None:
+            try:
+                model = validate_agy_model(model)
+            except SubscriptionError as exc:
+                raise LLMProviderError(str(exc)) from exc
+        self._model = model
         self._reasoning_effort = reasoning_effort
         if reasoning_effort not in REASONING_EFFORTS:
             raise LLMProviderError("Reasoning effort must be low, medium, high, xhigh, or max.")
@@ -939,11 +942,14 @@ class AgySubscriptionProvider:
                 )
         except SubscriptionError as exc:
             raise LLMProviderError(str(exc)) from exc
-        return LLMResponse(
-            text=result.text, input_tokens=result.input_tokens,
-            cached_input_tokens=result.cached_input_tokens, output_tokens=result.output_tokens,
-            model=self._model or "agy-default", finish_reason="completed",
-        )
+        try:
+            return LLMResponse(
+                text=result.text, input_tokens=result.input_tokens,
+                cached_input_tokens=result.cached_input_tokens, output_tokens=result.output_tokens,
+                model=self._model or "agy-default", finish_reason="completed",
+            )
+        except ValidationError as exc:
+            raise LLMProviderError(f"Antigravity response failed schema validation: {exc}") from exc
 
 
 class CodexSubscriptionProvider:
