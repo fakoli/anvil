@@ -1463,3 +1463,220 @@ def test_v2_claim_telemetry_conflicts_and_merge_check_reads(
             server, f"/api/v2/repositories/{repo_entry.id}/tasks/default/T999/merge-check"
         )
         assert st_mc_missing == 404
+
+
+def test_v2_host_diagnostics_redaction_policy_and_bounded_logs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anvil import __version__ as anvil_version
+    from anvil.api.models import ScoreJobStatusV2
+    from anvil.api.score_jobs import ScoreJobManager
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("ANVIL_STATE_LAYOUT", raising=False)
+    monkeypatch.delenv("ANVIL_ROOT", raising=False)
+    monkeypatch.delenv("ANVIL_PRD", raising=False)
+
+    clock = FrozenClock(datetime(2026, 12, 7, 14, 0, tzinfo=UTC))
+    native_repo = tmp_path / "native-repo"
+    _init_git_repo(native_repo)
+    native_state = _resolve_state_dir(native_repo)
+    native_state.mkdir(parents=True, exist_ok=True)
+    backend = _new_backend(native_state, native_repo, clock)
+    _seed_project(backend, "proj-host", "Host Diag Repo")
+    _ingest_prd(
+        native_repo,
+        native_state,
+        prd_id="default",
+        title="Host PRD",
+        markdown=(
+            "# Host PRD\n\n## Summary\nHost test.\n\n## Goals\n- Test host endpoint.\n\n"
+            "## Requirements\n- R001: Host diagnostics.\n\n"
+            "## Features\n\n### F001: Host\n**Requirements:** R001\nHost.\n\n"
+            "## Tasks\n\n### T001: Sample task\n**Feature:** F001\nSample.\n\n"
+            "**Acceptance criteria:**\n- Works\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    # Append an event whose reason contains credentials, URL userinfo, and sensitive paths
+    secret_reason = (
+        f"Authorization: Bearer tok_secret_123456789012 "
+        f"sk-abcdefghijklmnopqrstuvwxyz123456 "
+        f"ghp_abcdefghijklmnopqrstuvwxyz1234 "
+        f"https://alice:hunter2@example.test/pr/9 "
+        f"at {native_repo}/bin/secret.py and {fake_home}/.anvil/secret "
+        "and /var/private/alice/.config/anvil/keys.yaml"
+    )
+    backend.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor=f"agent at {native_repo}/worker",
+            action="task.status_changed",
+            target_kind="task",
+            target_id="T001",
+            payload_json={
+                "task_id": "T001",
+                "from": "drafted",
+                "to": "reviewed",
+                "reason": secret_reason,
+            },
+        )
+    )
+    backend.close()
+
+    custom_repo = tmp_path / "custom-repo"
+    _init_git_repo(custom_repo)
+    custom_state = _resolve_state_dir(custom_repo)
+    custom_state.mkdir(parents=True, exist_ok=True)
+    custom_backend = _new_backend(custom_state, custom_repo, clock)
+    _seed_project(custom_backend, "proj-custom", "Custom Reader Repo")
+    custom_backend.close()
+
+    config_path = tmp_path / "web.json"
+    native_entry = web.enroll_repository(config_path, native_repo).model_copy(
+        update={
+            "reader_argv": [sys.executable, "-I", "-m", "anvil.cli", "project", "snapshot", "--json"]
+        }
+    )
+    custom_entry = web.enroll_repository(config_path, custom_repo).model_copy(
+        update={
+            "reader_argv": [sys.executable, "-c", "print('{}')"],
+            "reader_label": "custom-reader",
+        }
+    )
+    web.save_config(config_path, web.WebConfig(repositories=[native_entry, custom_entry]))
+
+    # 1. Read-only mode + query param rejection
+    with _running_v2_server(config_path, allow_writes=False) as ro_server:
+        st_bad, err_bad = _http_get(ro_server, "/api/v2/host?limit=5")
+        assert st_bad == 400 and err_bad["error"]["code"] == "invalid_request"
+
+        st_ro, host_ro = _http_get(ro_server, "/api/v2/host")
+        assert st_ro == 200, host_ro
+        assert host_ro["api_version"] == "2.0"
+        assert host_ro["host_label"] == web.machine_identity()["label"]
+        assert host_ro["machine"] == web.machine_identity()
+        assert host_ro["anvil_version"] == anvil_version
+        assert host_ro["schema_version"] == get_schema_version()
+        assert host_ro["enrolled_repositories"] == 2
+        assert host_ro["write_policy"] == {
+            "allow_writes": False,
+            "actor": None,
+            "mode": "read_only",
+            "writable_repositories": 0,
+            "read_only_repositories": 2,
+            "allowed_origins_count": 0,
+        }
+
+    # 2. Read-write mode, controller + score_job + frontier logs, and strict redaction
+    with _running_v2_server(config_path, allow_writes=True, actor="fakoli") as rw_server:
+        score_mgr = ScoreJobManager(shutdown_event=rw_server.shutdown_event)
+        with score_mgr._lock:  # noqa: SLF001
+            job_id = "c" * 32
+            score_mgr._order.append(job_id)  # noqa: SLF001
+            score_mgr._jobs[job_id] = ScoreJobStatusV2(  # noqa: SLF001
+                job_id=job_id,
+                repository_id=native_entry.id,
+                state="failed",
+                queued_at="2026-12-07T14:05:00+00:00",
+                finished_at="2026-12-07T14:05:02+00:00",
+                error_code="provider_unavailable",
+                error_message=(
+                    f"API_KEY=secret123456 at {native_repo}/cfg.yaml "
+                    f"and {fake_home}/.config/anvil/config.yaml"
+                ),
+            )
+        rw_server.score_jobs = score_mgr
+        rw_server.record_activity(
+            action="api.v2.mutation",
+            repository_id=native_entry.id,
+            actor="fakoli",
+            target=f"/api/v2/repositories/{native_entry.id}/score/preview",
+            message=(
+                f"POST /api/v2/repositories/{native_entry.id}/score/preview "
+                f"with sk-abcdefghijklmnopqrstuvwxyz123456 at {native_repo}"
+            ),
+        )
+
+        st_rw, host_rw = _http_get(rw_server, "/api/v2/host")
+        assert st_rw == 200, host_rw
+        assert host_rw["write_policy"] == {
+            "allow_writes": True,
+            "actor": "fakoli",
+            "mode": "read_write",
+            "writable_repositories": 1,
+            "read_only_repositories": 1,
+            "allowed_origins_count": 0,
+        }
+        sources = {entry["source"] for entry in host_rw["logs"]}
+        assert {"controller", "frontier", "score_job"}.issubset(sources)
+        assert any(
+            entry["target"] == f"/api/v2/repositories/{native_entry.id}/score/preview"
+            for entry in host_rw["logs"]
+        )
+
+        serialized = json.dumps(host_rw)
+        for forbidden in (
+            "tok_secret_123456789012",
+            "sk-abcdefghijklmnopqrstuvwxyz123456",
+            "ghp_abcdefghijklmnopqrstuvwxyz1234",
+            "hunter2",
+            "secret123456",
+            str(native_repo),
+            str(native_state),
+            str(custom_repo),
+            str(fake_home),
+            "/var/private/alice",
+        ):
+            assert forbidden not in serialized, f"Leaked {forbidden!r}"
+
+    # 3. Symlink events.jsonl is refused without crashing and oversized logs set logs_truncated
+    outside_secret = tmp_path / "outside.jsonl"
+    outside_secret.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-07T15:00:00Z",
+                "actor": "attacker",
+                "action": "task.scored",
+                "target_kind": "task",
+                "target_id": "SYMLINK_LEAK",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    custom_events = custom_state / "events.jsonl"
+    custom_events.unlink()
+    custom_events.symlink_to(outside_secret)
+
+    native_events = native_state / "events.jsonl"
+    padding_line = (
+        json.dumps(
+            {
+                "timestamp": "2026-12-07T14:10:00Z",
+                "actor": "human",
+                "action": "progress.noted",
+                "target_kind": "task",
+                "target_id": "T001",
+                "payload_json": {"task_id": "T001", "phase": "x" * 256},
+            }
+        )
+        + "\n"
+    )
+    with native_events.open("a", encoding="utf-8") as fh:
+        for _ in range(500):
+            fh.write(padding_line)
+
+    with _running_v2_server(config_path, allow_writes=False) as edge_server:
+        st_edge, host_edge = _http_get(edge_server, "/api/v2/host")
+        assert st_edge == 200
+        assert host_edge["logs_truncated"] is True
+        assert len(host_edge["logs"]) <= 80
+        assert "SYMLINK_LEAK" not in json.dumps(host_edge)
+        assert any(
+            entry["action"] == "frontier.unavailable" and entry["level"] == "warn"
+            for entry in host_edge["logs"]
+        )

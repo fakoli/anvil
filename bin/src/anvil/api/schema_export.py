@@ -43,6 +43,9 @@ from .models import (
     GlobalSettingsResponseV2,
     HarnessCapabilityV2,
     HarnessesResponseV2,
+    HostDiagnosticsResponseV2,
+    HostLogEntryV2,
+    HostWritePolicyV2,
     InboxDecisionItemV2,
     InboxRepoErrorV2,
     InboxResponseV2,
@@ -355,6 +358,9 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         GlobalSettingsResponseV2,
         HarnessCapabilityV2,
         HarnessesResponseV2,
+        HostDiagnosticsResponseV2,
+        HostLogEntryV2,
+        HostWritePolicyV2,
         InboxDecisionItemV2,
         InboxRepoErrorV2,
         InboxResponseV2,
@@ -524,6 +530,22 @@ def build_openapi_v2() -> dict[str, Any]:
                     "200": {
                         "description": "Subscription and API-token harness capability status.",
                         "content": _json_content("HarnessesResponseV2"),
+                    },
+                    **_common_error_responses(include_not_found=False),
+                },
+            }
+        },
+        "/api/v2/host": {
+            "get": {
+                "operationId": "getHostDiagnostics",
+                "summary": (
+                    "Read local host identity, Anvil/schema versions, active write policy, "
+                    "and redacted controller/frontier logs."
+                ),
+                "responses": {
+                    "200": {
+                        "description": "Local host diagnostics and bounded redacted activity logs.",
+                        "content": _json_content("HostDiagnosticsResponseV2"),
                     },
                     **_common_error_responses(include_not_found=False),
                 },

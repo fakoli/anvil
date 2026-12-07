@@ -26,6 +26,9 @@ __all__ = [
     "GlobalSettingsResponseV2",
     "HarnessCapabilityV2",
     "HarnessesResponseV2",
+    "HostDiagnosticsResponseV2",
+    "HostLogEntryV2",
+    "HostWritePolicyV2",
     "InboxDecisionItemV2",
     "InboxRepoErrorV2",
     "InboxResponseV2",
@@ -619,3 +622,43 @@ class BundleCheckpointOutcomeV2(BaseModel):
     recorded_at: str
     recorded_by: str
     status: str
+
+
+class HostWritePolicyV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    allow_writes: bool
+    actor: str | None = None
+    mode: Literal["read_only", "read_write"]
+    writable_repositories: int = Field(ge=0)
+    read_only_repositories: int = Field(ge=0)
+    allowed_origins_count: int = Field(ge=0)
+
+
+class HostLogEntryV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    timestamp: str
+    source: Literal["controller", "frontier", "score_job"]
+    level: Literal["info", "warn", "error"] = "info"
+    action: str = Field(min_length=1, max_length=128)
+    repository_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{24}$")
+    repository_label: str | None = None
+    actor: str | None = None
+    target: str | None = None
+    message: str = Field(min_length=1, max_length=1024)
+
+
+class HostDiagnosticsResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    observed_at: str
+    machine: MachineIdentityV2
+    host_label: str = Field(min_length=1, max_length=256)
+    anvil_version: str = Field(min_length=1, max_length=128)
+    schema_version: int = Field(ge=1)
+    enrolled_repositories: int = Field(ge=0)
+    write_policy: HostWritePolicyV2
+    logs: list[HostLogEntryV2] = Field(default_factory=list)
+    logs_truncated: bool = False

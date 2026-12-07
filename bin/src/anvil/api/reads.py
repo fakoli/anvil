@@ -16,10 +16,11 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
+from anvil import __version__ as ANVIL_VERSION
 from anvil.attempt_view import (
     read_attempt_view,
     read_evidence_preflight,
@@ -60,6 +61,7 @@ from anvil.state.models import (
     Task,
     TaskStatus,
 )
+from anvil.state.schema import SCHEMA_VERSION
 from anvil.state.sqlite import SqliteBackend, query_only_transaction
 from anvil.task_actions import available_task_actions
 from anvil.web import (
@@ -88,6 +90,9 @@ from .models import (
     GlobalSettingsResponseV2,
     HarnessCapabilityV2,
     HarnessesResponseV2,
+    HostDiagnosticsResponseV2,
+    HostLogEntryV2,
+    HostWritePolicyV2,
     InboxDecisionItemV2,
     InboxRepoErrorV2,
     InboxResponseV2,
@@ -113,9 +118,16 @@ from .models import (
 MAX_GIT_DIFF_PATCH_BYTES = 65_536
 MAX_GIT_DIFF_FILES = 50
 MAX_PRD_FALLBACK_BYTES = 2_097_152
+MAX_HOST_EVENT_TAIL_BYTES = 131_072
+MAX_HOST_EVENTS_PER_REPO = 40
+MAX_HOST_LOG_ENTRIES = 80
 _SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SAFE_GIT_REF_RE = re.compile(r"^[0-9A-Za-z._/@^{}~-]{1,256}$")
 _PATH_PREFIX_RE = re.compile(r"(?:[A-Za-z]:\\|/)[^\s\"'`<>|]+")
+_HOST_LOG_PATH_RE = re.compile(
+    r"(?:(?<=^)|(?<=[\s=(\"'`:,]))"
+    r"(?:[A-Za-z]:\\[^\s\"'`<>|]+|/(?!/)(?!api(?:/|$))[^\s\"'`<>|]+)"
+)
 _GIT_SUBPROCESS_TIMEOUT_SECONDS = 5.0
 
 
@@ -1966,4 +1978,408 @@ def build_harnesses_response(*, allow_writes: bool = False) -> HarnessesResponse
         active_provider=active_provider,
         llm_allow_api=allow_api,
         harnesses=harnesses,
+    )
+
+
+def _normalize_host_log_level(raw: str) -> Literal["info", "warn", "error"]:
+    if raw == "warn":
+        return "warn"
+    if raw == "error":
+        return "error"
+    return "info"
+
+
+def _sanitize_host_log_text(
+    text: str,
+    *,
+    forbidden_paths: tuple[str, ...] = (),
+    max_len: int = 1024,
+    fallback: str = "",
+) -> str:
+    cleaned = redact_secrets(text or "")
+    for path in forbidden_paths:
+        if path:
+            cleaned = cleaned.replace(path, "[path]")
+    home = str(Path.home())
+    if home:
+        cleaned = cleaned.replace(home, "[home]")
+    cleaned = _HOST_LOG_PATH_RE.sub("[path]", cleaned)
+    cleaned = "".join(ch if ord(ch) >= 0x20 and ord(ch) != 0x7F else " " for ch in cleaned).strip()
+    if not cleaned:
+        return fallback
+    return cleaned[:max_len]
+
+
+def _format_frontier_event_summary(
+    record: dict[str, Any],
+    *,
+    forbidden_paths: tuple[str, ...],
+) -> tuple[str, str | None, str]:
+    action = _sanitize_host_log_text(
+        str(record.get("action") or "event"),
+        forbidden_paths=forbidden_paths,
+        max_len=128,
+        fallback="event",
+    )
+    target_kind = str(record.get("target_kind") or "").strip()
+    target_id = str(record.get("target_id") or "").strip()
+    raw_target = f"{target_kind}:{target_id}" if (target_kind and target_id) else target_id
+    target = (
+        _sanitize_host_log_text(raw_target, forbidden_paths=forbidden_paths, max_len=256)
+        if raw_target
+        else None
+    )
+    payload = record.get("payload_json")
+    detail_parts: list[str] = []
+    if isinstance(payload, dict):
+        if action == "task.status_changed":
+            src = payload.get("from")
+            dst = payload.get("to")
+            if isinstance(src, str) and isinstance(dst, str):
+                detail_parts.append(f"{src} -> {dst}")
+        elif action == "progress.noted" and isinstance(payload.get("phase"), str):
+            detail_parts.append(f"phase={payload['phase']}")
+        elif isinstance(payload.get("status"), str):
+            detail_parts.append(f"status={payload['status']}")
+        if isinstance(payload.get("reason"), str) and payload["reason"].strip():
+            detail_parts.append(f"reason={payload['reason'].strip()}")
+    base = f"{action} ({target})" if target else action
+    raw_msg = f"{base}: {'; '.join(detail_parts)}" if detail_parts else base
+    message = _sanitize_host_log_text(
+        raw_msg,
+        forbidden_paths=forbidden_paths,
+        max_len=1024,
+        fallback=action,
+    )
+    return action, target, message
+
+
+def _read_repo_frontier_logs(
+    repository: Repository,
+    *,
+    extra_forbidden: tuple[str, ...],
+) -> tuple[list[HostLogEntryV2], bool, tuple[str, ...]]:
+    repo_root = Path(repository.root)
+    if not repo_root.is_dir():
+        return (
+            [
+                HostLogEntryV2(
+                    timestamp=datetime.now(UTC).isoformat(),
+                    source="frontier",
+                    level="warn",
+                    action="frontier.unavailable",
+                    repository_id=repository.id,
+                    repository_label=repository.label,
+                    message="Enrolled repository root is unavailable.",
+                )
+            ],
+            False,
+            (repository.root,),
+        )
+    try:
+        state_dir = _resolve_state_dir(repo_root)
+    except (OSError, RuntimeError, ValueError):
+        return (
+            [
+                HostLogEntryV2(
+                    timestamp=datetime.now(UTC).isoformat(),
+                    source="frontier",
+                    level="warn",
+                    action="frontier.unavailable",
+                    repository_id=repository.id,
+                    repository_label=repository.label,
+                    message="Repository Anvil state cannot be resolved.",
+                )
+            ],
+            False,
+            (repository.root,),
+        )
+
+    forbidden = tuple(dict.fromkeys((repository.root, str(state_dir), *extra_forbidden)))
+    events_path = state_dir / "events.jsonl"
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(events_path, flags)
+    except OSError:
+        return (
+            [
+                HostLogEntryV2(
+                    timestamp=datetime.now(UTC).isoformat(),
+                    source="frontier",
+                    level="warn",
+                    action="frontier.unavailable",
+                    repository_id=repository.id,
+                    repository_label=repository.label,
+                    message="Repository event frontier log is unavailable or refused.",
+                )
+            ],
+            False,
+            forbidden,
+        )
+
+    tail_truncated = False
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat_mod.S_ISREG(st.st_mode):
+                return (
+                    [
+                        HostLogEntryV2(
+                            timestamp=datetime.now(UTC).isoformat(),
+                            source="frontier",
+                            level="warn",
+                            action="frontier.unavailable",
+                            repository_id=repository.id,
+                            repository_label=repository.label,
+                            message="Repository event frontier log is not a regular file.",
+                        )
+                    ],
+                    False,
+                    forbidden,
+                )
+            if st.st_size > MAX_HOST_EVENT_TAIL_BYTES:
+                tail_truncated = True
+                fh.seek(st.st_size - MAX_HOST_EVENT_TAIL_BYTES)
+            raw_bytes = fh.read(MAX_HOST_EVENT_TAIL_BYTES + 1)
+    except OSError:
+        return (
+            [
+                HostLogEntryV2(
+                    timestamp=datetime.now(UTC).isoformat(),
+                    source="frontier",
+                    level="warn",
+                    action="frontier.unavailable",
+                    repository_id=repository.id,
+                    repository_label=repository.label,
+                    message="Could not read repository event frontier log.",
+                )
+            ],
+            False,
+            forbidden,
+        )
+
+    if tail_truncated:
+        _, _, raw_bytes = raw_bytes.partition(b"\n")
+    text = raw_bytes.decode("utf-8", errors="replace")
+    parsed_lines: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            parsed_lines.append(obj)
+
+    if len(parsed_lines) > MAX_HOST_EVENTS_PER_REPO:
+        tail_truncated = True
+        parsed_lines = parsed_lines[-MAX_HOST_EVENTS_PER_REPO:]
+
+    safe_label = _sanitize_host_log_text(
+        repository.label, forbidden_paths=forbidden, max_len=256, fallback=repository.id
+    )
+    entries: list[HostLogEntryV2] = []
+    for record in parsed_lines:
+        ts = record.get("timestamp")
+        if not isinstance(ts, str) or not ts.strip():
+            ts = datetime.now(UTC).isoformat()
+        raw_actor = record.get("actor")
+        safe_actor = (
+            _sanitize_host_log_text(raw_actor, forbidden_paths=forbidden, max_len=256)
+            if isinstance(raw_actor, str) and raw_actor.strip()
+            else None
+        )
+        action, target, message = _format_frontier_event_summary(
+            record, forbidden_paths=forbidden
+        )
+        entries.append(
+            HostLogEntryV2(
+                timestamp=_sanitize_host_log_text(ts, forbidden_paths=forbidden, max_len=128),
+                source="frontier",
+                level="info",
+                action=action,
+                repository_id=repository.id,
+                repository_label=safe_label,
+                actor=safe_actor,
+                target=target,
+                message=message,
+            )
+        )
+    return entries, tail_truncated, forbidden
+
+
+def build_host_diagnostics(
+    config: WebConfig,
+    *,
+    allow_writes: bool = False,
+    actor: str | None = None,
+    controller_logs: list[dict[str, Any]] | None = None,
+    score_jobs: Any = None,
+    max_logs: int = MAX_HOST_LOG_ENTRIES,
+) -> HostDiagnosticsResponseV2:
+    """Build local-only host diagnostics and redacted controller/frontier logs."""
+    machine = MachineIdentityV2.model_validate(machine_identity())
+    writable_count = (
+        sum(1 for repo in config.repositories if _native_writer(repo))
+        if allow_writes
+        else 0
+    )
+    readonly_count = len(config.repositories) - writable_count
+    write_policy = HostWritePolicyV2(
+        allow_writes=allow_writes,
+        actor=(
+            _sanitize_host_log_text(actor, max_len=256)
+            if (allow_writes and actor)
+            else None
+        ),
+        mode="read_write" if allow_writes else "read_only",
+        writable_repositories=writable_count,
+        read_only_repositories=readonly_count,
+        allowed_origins_count=len(config.allowed_https_origins),
+    )
+
+    repo_labels = {repo.id: repo.label for repo in config.repositories}
+    all_forbidden: list[str] = [repo.root for repo in config.repositories]
+    collected: list[HostLogEntryV2] = []
+    truncated = False
+
+    for repo in config.repositories:
+        repo_entries, repo_truncated, repo_forbidden = _read_repo_frontier_logs(
+            repo, extra_forbidden=tuple(all_forbidden)
+        )
+        all_forbidden.extend(repo_forbidden)
+        collected.extend(repo_entries)
+        if repo_truncated:
+            truncated = True
+
+    forbidden_tuple = tuple(dict.fromkeys(all_forbidden))
+
+    if score_jobs is not None and hasattr(score_jobs, "list_all"):
+        for job in score_jobs.list_all(limit=32):
+            job_ts = job.finished_at or job.started_at or job.queued_at
+            repo_label = repo_labels.get(job.repository_id)
+            level: Literal["info", "warn", "error"] = "error" if job.state == "failed" else "info"
+            if job.state == "failed":
+                detail = job.error_message or job.error_code or "scoring failed"
+                raw_msg = f"Score job {job.job_id[:8]} failed: {detail}"
+            elif job.state == "succeeded":
+                raw_msg = f"Score job {job.job_id[:8]} scored {job.scored_count} task(s)"
+            else:
+                raw_msg = f"Score job {job.job_id[:8]} is {job.state}"
+            collected.append(
+                HostLogEntryV2(
+                    timestamp=job_ts,
+                    source="score_job",
+                    level=level,
+                    action=f"score_job.{job.state}",
+                    repository_id=job.repository_id,
+                    repository_label=(
+                        _sanitize_host_log_text(
+                            repo_label, forbidden_paths=forbidden_tuple, max_len=256
+                        )
+                        if repo_label
+                        else None
+                    ),
+                    actor=None,
+                    target=job.task_id or job.prd_id,
+                    message=_sanitize_host_log_text(
+                        raw_msg,
+                        forbidden_paths=forbidden_tuple,
+                        max_len=1024,
+                        fallback=f"score_job.{job.state}",
+                    ),
+                )
+            )
+
+    raw_controller = list(controller_logs or [])
+    if not raw_controller:
+        raw_controller = [
+            {
+                "timestamp": datetime.now(UTC).isoformat(),
+                "source": "controller",
+                "level": "info",
+                "action": "controller.ready",
+                "repository_id": None,
+                "repository_label": None,
+                "actor": write_policy.actor,
+                "target": None,
+                "message": (
+                    f"Host '{machine.label}' serving {len(config.repositories)} "
+                    f"repository(ies) in {write_policy.mode} mode."
+                ),
+            }
+        ]
+    for item in raw_controller:
+        repo_id = item.get("repository_id")
+        raw_label = item.get("repository_label") or (
+            repo_labels.get(repo_id) if isinstance(repo_id, str) else None
+        )
+        raw_actor = item.get("actor")
+        raw_target = item.get("target")
+        raw_action = str(item.get("action") or "controller.event")
+        raw_level = str(item.get("level") or "info")
+        collected.append(
+            HostLogEntryV2(
+                timestamp=_sanitize_host_log_text(
+                    str(item.get("timestamp") or datetime.now(UTC).isoformat()),
+                    forbidden_paths=forbidden_tuple,
+                    max_len=128,
+                    fallback=datetime.now(UTC).isoformat(),
+                ),
+                source="controller",
+                level=_normalize_host_log_level(raw_level),
+                action=_sanitize_host_log_text(
+                    raw_action,
+                    forbidden_paths=forbidden_tuple,
+                    max_len=128,
+                    fallback="controller.event",
+                ),
+                repository_id=repo_id if isinstance(repo_id, str) else None,
+                repository_label=(
+                    _sanitize_host_log_text(
+                        str(raw_label), forbidden_paths=forbidden_tuple, max_len=256
+                    )
+                    if raw_label
+                    else None
+                ),
+                actor=(
+                    _sanitize_host_log_text(
+                        str(raw_actor), forbidden_paths=forbidden_tuple, max_len=256
+                    )
+                    if raw_actor
+                    else None
+                ),
+                target=(
+                    _sanitize_host_log_text(
+                        str(raw_target), forbidden_paths=forbidden_tuple, max_len=256
+                    )
+                    if raw_target
+                    else None
+                ),
+                message=_sanitize_host_log_text(
+                    str(item.get("message") or raw_action),
+                    forbidden_paths=forbidden_tuple,
+                    max_len=1024,
+                    fallback=raw_action,
+                ),
+            )
+        )
+
+    collected.sort(key=lambda entry: entry.timestamp, reverse=True)
+    if len(collected) > max_logs:
+        truncated = True
+        collected = collected[:max_logs]
+
+    return HostDiagnosticsResponseV2(
+        observed_at=datetime.now(UTC).isoformat(),
+        machine=machine,
+        host_label=machine.label,
+        anvil_version=str(ANVIL_VERSION),
+        schema_version=int(SCHEMA_VERSION),
+        enrolled_repositories=len(config.repositories),
+        write_policy=write_policy,
+        logs=collected,
+        logs_truncated=truncated,
     )

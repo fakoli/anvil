@@ -1359,3 +1359,76 @@ pub struct BundleCheckpointOutcomeV2 {
     pub recorded_by: String,
     pub status: String,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostWriteModeV2 {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostWritePolicyV2 {
+    pub allow_writes: bool,
+    #[serde(default)]
+    pub actor: Option<String>,
+    pub mode: HostWriteModeV2,
+    pub writable_repositories: u64,
+    pub read_only_repositories: u64,
+    pub allowed_origins_count: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostLogSourceV2 {
+    Controller,
+    Frontier,
+    ScoreJob,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostLogLevelV2 {
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostLogEntryV2 {
+    pub timestamp: String,
+    pub source: HostLogSourceV2,
+    #[serde(default)]
+    pub level: HostLogLevelV2,
+    pub action: String,
+    #[serde(default)]
+    pub repository_id: Option<String>,
+    #[serde(default)]
+    pub repository_label: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostDiagnosticsResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub observed_at: String,
+    pub machine: MachineIdentityV2,
+    pub host_label: String,
+    pub anvil_version: String,
+    pub schema_version: u64,
+    pub enrolled_repositories: u64,
+    pub write_policy: HostWritePolicyV2,
+    #[serde(default)]
+    pub logs: Vec<HostLogEntryV2>,
+    #[serde(default)]
+    pub logs_truncated: bool,
+}
