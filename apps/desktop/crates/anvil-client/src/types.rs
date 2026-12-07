@@ -1,0 +1,616 @@
+//! Typed request and response models matching `contracts/api-v2.openapi.json`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// Frozen API v2 version constant.
+pub const API_V2_VERSION: &str = "2.0";
+
+fn default_api_version() -> String {
+    API_V2_VERSION.to_string()
+}
+
+fn default_machine_kind() -> String {
+    "local".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_continuation_state() -> ContinuationState {
+    ContinuationState::Unavailable
+}
+
+fn default_dispatch_state() -> DispatchState {
+    DispatchState::Unknown
+}
+
+fn default_acceptance() -> String {
+    "not_granted".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiV2ErrorDetail {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiV2ErrorEnvelope {
+    #[serde(default)]
+    pub ok: bool,
+    pub error: ApiV2ErrorDetail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineIdentityV2 {
+    pub id: String,
+    pub label: String,
+    #[serde(default = "default_machine_kind")]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositorySummaryV2 {
+    pub id: String,
+    pub label: String,
+    pub project_id: String,
+    pub expected_schema_version: u64,
+    pub writable: bool,
+    pub native_writer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogWorkflowV2 {
+    pub enabled: bool,
+    pub actor: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub machine: MachineIdentityV2,
+    pub repositories: Vec<RepositorySummaryV2>,
+    pub workflow: CatalogWorkflowV2,
+    pub csrf_token: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxTaskItemV2 {
+    pub repository_id: String,
+    pub repository_label: String,
+    pub project_id: String,
+    pub prd_id: String,
+    pub task_id: String,
+    pub stored_task_id: String,
+    pub title: String,
+    pub priority: String,
+    pub updated_at: String,
+    pub revision: u64,
+    pub has_evidence: bool,
+    pub actions: Vec<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxDecisionItemV2 {
+    pub repository_id: String,
+    pub repository_label: String,
+    pub project_id: String,
+    pub prd_id: String,
+    pub decision_id: String,
+    pub kind: String,
+    pub location: String,
+    pub text: String,
+    pub suggested_resolution_field: String,
+    #[serde(default)]
+    pub prd_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxRepoErrorV2 {
+    pub repository_id: String,
+    pub repository_label: String,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxSummaryV2 {
+    pub repositories_total: u64,
+    pub repositories_ok: u64,
+    pub repositories_failed: u64,
+    pub needs_review_count: u64,
+    pub decision_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub observed_at: String,
+    pub tasks: Vec<InboxTaskItemV2>,
+    pub decisions: Vec<InboxDecisionItemV2>,
+    pub repository_errors: Vec<InboxRepoErrorV2>,
+    pub summary: InboxSummaryV2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskEditabilityV2 {
+    pub editable: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositorySnapshotResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub observed_at: String,
+    pub machine: MachineIdentityV2,
+    pub repository: RepositorySummaryV2,
+    pub snapshot: Map<String, Value>,
+    pub task_revisions: BTreeMap<String, u64>,
+    pub task_editability: BTreeMap<String, TaskEditabilityV2>,
+    pub workflow: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitDiffFileStatV2 {
+    pub path: String,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitDiffSummaryV2 {
+    pub available: bool,
+    pub base_ref: Option<String>,
+    pub head_ref: Option<String>,
+    #[serde(default)]
+    pub files_changed_count: u64,
+    #[serde(default)]
+    pub files: Vec<GitDiffFileStatV2>,
+    #[serde(default)]
+    pub patch: String,
+    #[serde(default)]
+    pub truncated: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskInspectionResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub repository_id: String,
+    pub prd_id: String,
+    pub task_id: String,
+    pub stored_task_id: String,
+    pub revision: u64,
+    pub editable: bool,
+    pub editability_reason: Option<String>,
+    pub task: Map<String, Value>,
+    pub actions: Vec<Map<String, Value>>,
+    pub execution: Map<String, Value>,
+    pub evidence: Option<Map<String, Value>>,
+    pub attempt_view: Map<String, Value>,
+    pub evidence_preflight: Map<String, Value>,
+    pub reviews: Vec<Map<String, Value>>,
+    pub git_diff: GitDiffSummaryV2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrdDecisionItemV2 {
+    pub id: String,
+    pub kind: String,
+    pub location: String,
+    pub text: String,
+    pub context_paragraph: String,
+    pub suggested_resolution_field: String,
+    #[serde(default)]
+    pub prd_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrdDocumentResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub repository_id: String,
+    pub prd_id: String,
+    pub title: String,
+    pub status: String,
+    pub revision: u64,
+    pub is_default: bool,
+    pub content_available: bool,
+    pub source_digest: Option<String>,
+    pub content_digest: Option<String>,
+    pub source_size_bytes: Option<u64>,
+    pub markdown: Option<String>,
+    pub decisions: Vec<PrdDecisionItemV2>,
+    pub counts_by_kind: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub parse_warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundlesResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub repository_id: String,
+    pub project_id: String,
+    pub prd_id: Option<String>,
+    pub plans: Vec<Map<String, Value>>,
+    pub truncated: bool,
+    pub pagination: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrontierRepoStateV2 {
+    pub repository_id: String,
+    pub available: bool,
+    pub event_count: Option<u64>,
+    pub frontier_sha256: Option<String>,
+    pub size_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrontierEventV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub observed_at: String,
+    pub repositories: Vec<FrontierRepoStateV2>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPriority {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskReviseRequestV2 {
+    pub expected_revision: u64,
+    pub expected_status: String,
+    pub expected_updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<TaskPriority>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub acceptance_criteria: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification_commands: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub likely_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrdReviseRequestV2 {
+    pub expected_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_source_digest: Option<String>,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskActionKind {
+    Ready,
+    Backlog,
+    Start,
+    Block,
+    Resume,
+    Approve,
+    Reject,
+    Close,
+    Claim,
+    Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskActionPreviewRequestV2 {
+    pub action: TaskActionKind,
+    pub task_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewResolutionV2 {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PreviewResponseV2 {
+    pub preview_id: String,
+    pub title: String,
+    pub details: Vec<String>,
+    #[serde(default = "default_true")]
+    pub requires_confirmation: bool,
+    #[serde(default)]
+    pub requires_reason: bool,
+    #[serde(default)]
+    pub resolutions: Option<Vec<PreviewResolutionV2>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseResolution {
+    Duplicate,
+    Cancelled,
+    WontDo,
+    Obsolete,
+    CannotReproduce,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionConfirmation {
+    pub preview_id: String,
+    pub confirmed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<CloseResolution>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskLockActionKind {
+    Claim,
+    Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskLockOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    pub action: TaskLockActionKind,
+    pub claim_id: String,
+}
+
+/// Union outcome returned by `POST /api/v2/repositories/{id}/tasks/{prd}/{task}/confirm`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConfirmTaskActionOutcomeV2 {
+    Lock(TaskLockOutcomeV2),
+    Action(ActionOutcomeV2),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrdActionKind {
+    Review,
+    Approve,
+    ResolveDecision,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrdStatusFilter {
+    Draft,
+    Reviewed,
+    Approved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrdActionPreviewRequestV2 {
+    pub action: PrdActionKind,
+    pub expected_revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_status: Option<PrdStatusFilter>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrdActionConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleClaimPreviewRequestV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleClaimConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleClaimOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    pub bundle_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionOptions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionPreviewOperation {
+    Run,
+    Continue,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionPreviewRequest {
+    pub operation: ExecutionPreviewOperation,
+    pub prd_id: String,
+    pub task_id: String,
+    pub task_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prior_inspection_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<ExecutionOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionOperation {
+    Run,
+    Continue,
+    Metadata,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionPreviewResponseV2 {
+    pub preview_id: String,
+    pub inspection_id: String,
+    pub operation: ExecutionOperation,
+    pub title: String,
+    pub details: Vec<String>,
+    #[serde(default)]
+    pub options: Option<ExecutionOptions>,
+    #[serde(default = "default_true")]
+    pub requires_confirmation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionConfirmation {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinuationState {
+    Unavailable,
+    RequiresPreview,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionContinuation {
+    #[serde(default = "default_continuation_state")]
+    pub state: ContinuationState,
+    pub reason: String,
+    pub prior_run_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DispatchState {
+    Unconsumed,
+    Consumed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionRunState {
+    Unconsumed,
+    Unknown,
+    Dispatched,
+    RunningOrInterrupted,
+    ReconciliationRequired,
+    NeedsReview,
+    FailedStopped,
+    CapabilitiesReady,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionStatusResponseV2 {
+    pub inspection_id: String,
+    pub operation: ExecutionOperation,
+    pub state: ExecutionRunState,
+    #[serde(default = "default_dispatch_state")]
+    pub dispatch_state: DispatchState,
+    pub run_id: Option<String>,
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub local_children_stopped: Option<bool>,
+    #[serde(default = "default_acceptance")]
+    pub acceptance: String,
+    pub continuation: ExecutionContinuation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataPreviewRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
