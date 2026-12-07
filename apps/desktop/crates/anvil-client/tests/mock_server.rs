@@ -602,6 +602,193 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
                     "last_renewed_at": "2026-12-07T15:20:00Z"
                 }),
             ),
+            ("GET", path) if path.ends_with("/score/jobs") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "jobs": [{
+                        "api_version": "2.0",
+                        "job_id": "0123456789abcdef0123456789abcdef",
+                        "repository_id": REPO_ID,
+                        "state": "succeeded",
+                        "prd_id": "default",
+                        "all_prds": false,
+                        "rescore": false,
+                        "use_llm": false,
+                        "queued_at": "2026-12-07T15:20:00Z",
+                        "started_at": "2026-12-07T15:20:01Z",
+                        "finished_at": "2026-12-07T15:20:02Z",
+                        "scored_count": 2,
+                        "scored_task_ids": ["T008", "T009"],
+                        "provider_used": "deterministic",
+                        "expansion_queue": [{
+                            "task_id": "T009",
+                            "title": "Large epic",
+                            "complexity": 9,
+                            "suggested_subtasks": 4,
+                            "depth": 0
+                        }]
+                    }]
+                }),
+            ),
+            ("GET", path) if path.ends_with("/score/jobs/0123456789abcdef0123456789abcdef") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "job_id": "0123456789abcdef0123456789abcdef",
+                    "repository_id": REPO_ID,
+                    "state": "succeeded",
+                    "prd_id": "default",
+                    "all_prds": false,
+                    "rescore": true,
+                    "use_llm": true,
+                    "provider": "codex",
+                    "model": "gpt-5.4",
+                    "reasoning_effort": "high",
+                    "queued_at": "2026-12-07T15:20:00Z",
+                    "started_at": "2026-12-07T15:20:01Z",
+                    "finished_at": "2026-12-07T15:20:02Z",
+                    "scored_count": 1,
+                    "scored_task_ids": ["T008"],
+                    "provider_used": "codex",
+                    "expansion_queue": []
+                }),
+            ),
+            ("POST", path) if path.ends_with("/score/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "s".repeat(43),
+                    "title": "Score tasks in default",
+                    "details": ["Scope: default"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/score/confirm") => ServerReply::Json(
+                202,
+                json!({
+                    "api_version": "2.0",
+                    "job_id": "0123456789abcdef0123456789abcdef",
+                    "repository_id": REPO_ID,
+                    "state": "queued",
+                    "prd_id": "default",
+                    "all_prds": false,
+                    "rescore": true,
+                    "use_llm": true,
+                    "provider": "codex",
+                    "queued_at": "2026-12-07T15:20:00Z",
+                    "scored_count": 0,
+                    "scored_task_ids": [],
+                    "expansion_queue": []
+                }),
+            ),
+            ("POST", path) if path.ends_with("/plan/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "p".repeat(43),
+                    "title": "Plan PRD default",
+                    "details": ["Generate tasks"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/plan/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "ok": true,
+                    "prd_id": "default",
+                    "features": 2,
+                    "tasks": 4,
+                    "promoted_to_drafted": ["T010"],
+                    "conflict_groups": 1,
+                    "pruned_task_ids": [],
+                    "pruned_feature_ids": [],
+                    "warnings": [],
+                    "warning_count": 0,
+                    "llm_generated": 0
+                }),
+            ),
+            ("POST", path) if path.ends_with("/review-tasks/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "v".repeat(43),
+                    "title": "Promote drafted tasks to ready",
+                    "details": ["Promote T010"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/review-tasks/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "ok": true,
+                    "prd_id": "default",
+                    "all_prds": false,
+                    "promoted_to_reviewed": ["T010"],
+                    "promoted_to_ready": ["T010"],
+                    "blocked": [],
+                    "prd_status_hint": "approved"
+                }),
+            ),
+            ("POST", path) if path.ends_with("/prds/create/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "c".repeat(43),
+                    "title": "Create PRD auth-v2",
+                    "details": ["PRD id: auth-v2"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/prds/create/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "prd_id": "auth-v2",
+                    "title": "Auth V2",
+                    "status": "draft",
+                    "revision": 1,
+                    "is_default": false,
+                    "content_available": true,
+                    "source_digest": "d".repeat(64),
+                    "content_digest": "e".repeat(64),
+                    "source_size_bytes": 10,
+                    "markdown": "# Auth V2\n",
+                    "decisions": [],
+                    "counts_by_kind": {},
+                    "parse_warnings": []
+                }),
+            ),
+            ("POST", path) if path.ends_with("/bundles/create/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "b".repeat(43),
+                    "title": "Create bundle B:002",
+                    "details": ["Tasks: T008"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/bundles/create/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "ok": true,
+                    "bundle": { "id": "B:002", "status": "planned" },
+                    "execution_plan": { "id": "B:002", "task_ids": ["T008"] }
+                }),
+            ),
+            ("POST", path) if path.ends_with("/bundles/B%3A002/checkpoint/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "k".repeat(43),
+                    "title": "Checkpoint bundle B:002",
+                    "details": ["Record delivery checkpoint"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/bundles/B%3A002/checkpoint/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "ok": true,
+                    "bundle_id": "B:002",
+                    "commit_sha": "deadbeef1234",
+                    "pr_url": "https://example.test/pr/42",
+                    "recorded_at": "2026-12-07T15:30:00Z",
+                    "recorded_by": "codex",
+                    "status": "checkpointed"
+                }),
+            ),
             _ => ServerReply::Json(
                 404,
                 json!({ "ok": false, "error": { "code": "not_found", "message": "Missing" } }),
@@ -747,6 +934,178 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
         client.get_merge_check(REPO_ID, "default", "bad..task").await,
         Err(AnvilClientError::InvalidIdentifier { .. })
     ));
+
+    // Score, Plan, ReviewTasks, PRD Create, Bundle Create & Bundle Checkpoint
+    let score_jobs = client.get_score_jobs(REPO_ID).await.unwrap();
+    assert_eq!(score_jobs.jobs.len(), 1);
+    assert_eq!(score_jobs.jobs[0].expansion_queue[0].task_id, "T009");
+    let score_job = client
+        .get_score_job(REPO_ID, "0123456789abcdef0123456789abcdef")
+        .await
+        .unwrap();
+    assert_eq!(score_job.state, ScoreJobStateV2::Succeeded);
+    let score_prev = client
+        .preview_score(
+            REPO_ID,
+            &ScorePreviewRequestV2 {
+                prd_id: Some("default".into()),
+                rescore: true,
+                use_llm: true,
+                provider: Some(LlmProviderNameV2::Codex),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let score_out = client
+        .confirm_score(
+            REPO_ID,
+            &ScoreConfirmRequestV2 {
+                preview_id: score_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(score_out.state, ScoreJobStateV2::Queued);
+
+    let plan_prev = client
+        .preview_plan(
+            REPO_ID,
+            &PlanPreviewRequestV2 {
+                prd_id: Some("default".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let plan_out = client
+        .confirm_plan(
+            REPO_ID,
+            &PlanConfirmRequestV2 {
+                preview_id: plan_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(plan_out.tasks, 4);
+
+    let rt_prev = client
+        .preview_review_tasks(
+            REPO_ID,
+            &ReviewTasksPreviewRequestV2 {
+                prd_id: Some("default".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let rt_out = client
+        .confirm_review_tasks(
+            REPO_ID,
+            &ReviewTasksConfirmRequestV2 {
+                preview_id: rt_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(rt_out.promoted_to_ready, vec!["T010"]);
+
+    let prd_create_bad = client
+        .preview_prd_create(
+            REPO_ID,
+            &PrdCreatePreviewRequestV2 {
+                prd_id: "create".into(),
+                title: None,
+                summary: None,
+                markdown: None,
+            },
+        )
+        .await;
+    assert!(matches!(
+        prd_create_bad,
+        Err(AnvilClientError::InvalidIdentifier { .. })
+    ));
+
+    let prd_create_prev = client
+        .preview_prd_create(
+            REPO_ID,
+            &PrdCreatePreviewRequestV2 {
+                prd_id: "auth-v2".into(),
+                title: Some("Auth V2".into()),
+                summary: None,
+                markdown: None,
+            },
+        )
+        .await
+        .unwrap();
+    let prd_created = client
+        .confirm_prd_create(
+            REPO_ID,
+            &PrdCreateConfirmRequestV2 {
+                preview_id: prd_create_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(prd_created.prd_id, "auth-v2");
+
+    let bundle_create_prev = client
+        .preview_bundle_create(
+            REPO_ID,
+            &BundleCreatePreviewRequestV2 {
+                bundle_id: "B:002".into(),
+                prd_id: "default".into(),
+                task_ids: vec!["T008".into()],
+                coordinator: Some("codex".into()),
+                max_tasks: 12,
+                max_serial_stages: 6,
+                max_reviews: 3,
+                max_rereviews: 1,
+                required_angles: vec![],
+            },
+        )
+        .await
+        .unwrap();
+    let bundle_created = client
+        .confirm_bundle_create(
+            REPO_ID,
+            &BundleCreateConfirmRequestV2 {
+                preview_id: bundle_create_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(bundle_created.bundle.get("id").and_then(|v| v.as_str()), Some("B:002"));
+
+    let ckpt_prev = client
+        .preview_bundle_checkpoint(
+            REPO_ID,
+            "B:002",
+            &BundleCheckpointPreviewRequestV2 {
+                bundle_id: Some("B:002".into()),
+                commit_sha: Some("deadbeef1234".into()),
+                pr_url: Some("https://example.test/pr/42".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let ckpt_out = client
+        .confirm_bundle_checkpoint(
+            REPO_ID,
+            "B:002",
+            &BundleCheckpointConfirmRequestV2 {
+                preview_id: ckpt_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ckpt_out.status, "checkpointed");
 
     // POST sends Origin, X-Anvil-CSRF, and Bearer token
     let revised = client
@@ -970,8 +1329,11 @@ async fn sse_frontier_subscriber_parses_events_and_reconnects_after_drop() {
                     "event: hello\r\ndata: {\"api_version\":\"2.0\",\"observed_at\":\"2026-12-07T14:59:00Z\",\"repositories\":[]}\r\n\r\n",
                     "event: frontier\r\ndata: {\"api_version\":\"2.0\",\r\ndata: \"observed_at\":\"2026-12-07T15:00:00Z\",\r\ndata: \"repositories\":[]}\r\n\n",
                 ]),
-                _ => ServerReply::Sse(vec![
-                    "event: frontier\ndata: {\"observed_at\":\"2026-12-07T15:01:00Z\",\"repositories\":[]}\n\r\n",
+                _ => ServerReply::SseStrings(vec![
+                    "event: frontier\ndata: {\"observed_at\":\"2026-12-07T15:01:00Z\",\"repositories\":[]}\n\r\n".to_string(),
+                    format!(
+                        "event: score_job\ndata: {{\"api_version\":\"2.0\",\"job_id\":\"0123456789abcdef0123456789abcdef\",\"repository_id\":\"{REPO_ID}\",\"state\":\"succeeded\",\"prd_id\":\"default\",\"all_prds\":false,\"rescore\":false,\"use_llm\":false,\"queued_at\":\"2026-12-07T15:20:00Z\",\"scored_count\":1,\"scored_task_ids\":[\"T008\"],\"expansion_queue\":[]}}\n\n"
+                    ),
                 ]),
             }
         } else {
@@ -1020,6 +1382,13 @@ async fn sse_frontier_subscriber_parses_events_and_reconnects_after_drop() {
             assert_eq!(evt.observed_at, "2026-12-07T15:01:00Z");
         }
         other => panic!("unexpected second SSE event: {other:?}"),
+    }
+    match sub.receiver.recv().await {
+        Some(FrontierUpdate::ScoreJob(job)) => {
+            assert_eq!(job.state, ScoreJobStateV2::Succeeded);
+            assert_eq!(job.scored_task_ids, vec!["T008"]);
+        }
+        other => panic!("unexpected SSE score_job event: {other:?}"),
     }
 
     sub.shutdown().await;

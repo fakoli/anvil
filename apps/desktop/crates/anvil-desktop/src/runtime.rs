@@ -3,13 +3,19 @@
 use crate::cas_modal::CasPreviewTarget;
 use crate::editor::{DraftKey, DraftStore, PrdDraft, TaskDraft};
 use anvil_client::{
-    ActionConfirmation, AnvilClient, AnvilClientConfig, AnvilClientError, BundlesResponseV2,
-    CatalogResponseV2, ClaimRenewConfirmRequestV2, ClaimRenewPreviewRequestV2, CloseResolution,
-    ConfirmTaskActionOutcomeV2, ConflictsResponseV2, ExecutionConfirmation,
-    ExecutionPreviewRequest, ExecutionStatusResponseV2, FrontierSubscription, FrontierUpdate,
-    GlobalSettingsResponseV2, HarnessesResponseV2, InboxResponseV2, MergeCheckResponseV2,
-    MetadataPreviewRequest, PrdActionConfirmRequestV2, PrdActionPreviewRequestV2,
-    PrdDocumentResponseV2, PrdReviseRequestV2, PreviewResponseV2, RepositorySnapshotResponseV2,
+    ActionConfirmation, AnvilClient, AnvilClientConfig, AnvilClientError,
+    BundleCheckpointConfirmRequestV2, BundleCheckpointOutcomeV2,
+    BundleCheckpointPreviewRequestV2, BundleCreateConfirmRequestV2, BundleCreateOutcomeV2,
+    BundleCreatePreviewRequestV2, BundlesResponseV2, CatalogResponseV2, ClaimRenewConfirmRequestV2,
+    ClaimRenewPreviewRequestV2, CloseResolution, ConfirmTaskActionOutcomeV2, ConflictsResponseV2,
+    ExecutionConfirmation, ExecutionPreviewRequest, ExecutionStatusResponseV2,
+    FrontierSubscription, FrontierUpdate, GlobalSettingsResponseV2, HarnessesResponseV2,
+    InboxResponseV2, MergeCheckResponseV2, MetadataPreviewRequest, PlanConfirmRequestV2,
+    PlanPreviewRequestV2, PrdActionConfirmRequestV2, PrdActionPreviewRequestV2,
+    PrdCreateConfirmRequestV2, PrdCreatePreviewRequestV2, PrdDocumentResponseV2,
+    PrdReviseRequestV2, PreviewResponseV2, RepositorySnapshotResponseV2,
+    ReviewTasksConfirmRequestV2, ReviewTasksPreviewRequestV2, ScoreConfirmRequestV2,
+    ScoreJobListResponseV2, ScoreJobStateV2, ScoreJobStatusV2, ScorePreviewRequestV2,
     SettingsConfirmRequestV2, SettingsPreviewResponseV2, SettingsUpdateOutcomeV2,
     SettingsUpdatePreviewRequestV2, SseBackoffConfig, TaskActionPreviewRequestV2,
     TaskInspectionResponseV2, TaskReviseRequestV2, spawn_frontier_subscriber,
@@ -37,6 +43,9 @@ pub enum RuntimeCommand {
     LoadBundles {
         repository_id: String,
         prd_id: Option<String>,
+    },
+    LoadScoreJobs {
+        repository_id: String,
     },
     LoadConflicts {
         repository_id: String,
@@ -155,6 +164,11 @@ pub enum RuntimeEvent {
         is_conflict: bool,
         message: String,
     },
+    ScoreJobsLoaded(ScoreJobListResponseV2),
+    ScoreJobUpdated(ScoreJobStatusV2),
+    PrdCreated(PrdDocumentResponseV2),
+    BundleCreated(Box<BundleCreateOutcomeV2>),
+    BundleCheckpointed(BundleCheckpointOutcomeV2),
     Frontier(FrontierUpdate),
     HostSwitched {
         base_url: String,
@@ -247,6 +261,8 @@ impl AnvilRuntimeBridge {
                         }
                     }
 
+                    let mut score_poll_task: Option<tokio::task::JoinHandle<()>> = None;
+
                     loop {
                         if *shutdown_rx.borrow() {
                             break;
@@ -274,6 +290,9 @@ impl AnvilRuntimeBridge {
                                 WorkerWakeup::Cmd(None) => return true,
                                 WorkerWakeup::Cmd(Some(cmd)) => {
                                     if let RuntimeCommand::SwitchHost(new_config) = *cmd {
+                                        if let Some(h) = score_poll_task.take() {
+                                            h.abort();
+                                        }
                                         if handle_switch_host(
                                             new_config,
                                             &mut client,
@@ -298,6 +317,7 @@ impl AnvilRuntimeBridge {
                                         &active_prd,
                                         &active_task,
                                         &draft_store,
+                                        &mut score_poll_task,
                                         &mut step_shutdown,
                                     )
                                     .await
@@ -309,9 +329,22 @@ impl AnvilRuntimeBridge {
                                     sse_sub = None;
                                 }
                                 WorkerWakeup::Sse(Some(update)) => {
+                                    if let FrontierUpdate::ScoreJob(ref job) = update
+                                        && matches!(
+                                            job.state,
+                                            ScoreJobStateV2::Succeeded | ScoreJobStateV2::Failed
+                                        )
+                                        && let Some(h) = score_poll_task.take()
+                                    {
+                                        h.abort();
+                                    }
                                     let should_refresh = matches!(
                                         update,
                                         FrontierUpdate::Hello(_) | FrontierUpdate::Event(_)
+                                    ) || matches!(
+                                        update,
+                                        FrontierUpdate::ScoreJob(ref job)
+                                            if job.state == ScoreJobStateV2::Succeeded
                                     );
                                     if !send_event(
                                         &events_tx,
@@ -540,11 +573,17 @@ async fn handle_command(
     active_prd: &Arc<Mutex<String>>,
     active_task: &Arc<Mutex<Option<String>>>,
     draft_store: &DraftStore,
+    score_poll_task: &mut Option<tokio::task::JoinHandle<()>>,
     shutdown: &mut watch::Receiver<bool>,
 ) -> bool {
     match cmd {
         RuntimeCommand::SwitchHost(_) => {}
-        RuntimeCommand::Shutdown => return true,
+        RuntimeCommand::Shutdown => {
+            if let Some(h) = score_poll_task.take() {
+                h.abort();
+            }
+            return true;
+        }
         RuntimeCommand::RefreshInbox => match client.get_inbox().await {
             Ok(inbox) => {
                 let _ = send_event(events_tx, RuntimeEvent::InboxLoaded(inbox), shutdown).await;
@@ -664,6 +703,18 @@ async fn handle_command(
                 let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
             }
         },
+        RuntimeCommand::LoadScoreJobs { repository_id } => {
+            match client.get_score_jobs(&repository_id).await {
+                Ok(list) => {
+                    let _ = send_event(events_tx, RuntimeEvent::ScoreJobsLoaded(list), shutdown)
+                        .await;
+                }
+                Err(err) => {
+                    let _ =
+                        send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
+                }
+            }
+        }
         RuntimeCommand::LoadConflicts {
             repository_id,
             prd_id,
@@ -850,7 +901,9 @@ async fn handle_command(
                 client,
                 events_tx,
                 active_prd,
+                active_task,
                 draft_store,
+                score_poll_task,
                 shutdown,
             )
             .await;
@@ -1110,32 +1163,180 @@ async fn handle_cas_preview(
                 claim_id,
                 lease_minutes: lease_minutes.map(|m| m as f64),
             };
-            match client
-                .preview_claim_renew(&repository_id, &prd_id, &task_id, &req)
-                .await
-            {
-                Ok(preview) => {
-                    let _ = send_event(
-                        events_tx,
-                        RuntimeEvent::CasPreviewLoaded { target, preview },
-                        shutdown,
-                    )
-                    .await;
-                }
-                Err(err) => {
-                    let _ = send_event(
-                        events_tx,
-                        RuntimeEvent::CasActionError {
-                            target: Some(target),
-                            preview_id: None,
-                            is_conflict: err.is_conflict(),
-                            message: err.to_string(),
-                        },
-                        shutdown,
-                    )
-                    .await;
-                }
-            }
+            dispatch_cas_preview(
+                target,
+                client.preview_claim_renew(&repository_id, &prd_id, &task_id, &req),
+                events_tx,
+                shutdown,
+            )
+            .await;
+        }
+        CasPreviewTarget::Score {
+            repository_id,
+            prd_id,
+            all_prds,
+            task_id,
+            rescore,
+            use_llm,
+            provider,
+            model,
+            reasoning_effort,
+        } => {
+            let req = ScorePreviewRequestV2 {
+                prd_id,
+                all_prds,
+                task_id,
+                rescore,
+                use_llm,
+                provider,
+                model,
+                reasoning_effort,
+            };
+            dispatch_cas_preview(target, client.preview_score(&repository_id, &req), events_tx, shutdown)
+                .await;
+        }
+        CasPreviewTarget::Plan {
+            repository_id,
+            prd_id,
+            expected_prd_revision,
+            expected_source_digest,
+            use_llm,
+            provider,
+            model,
+            reasoning_effort,
+            propose_bundles,
+        } => {
+            let req = PlanPreviewRequestV2 {
+                prd_id,
+                expected_prd_revision,
+                expected_source_digest,
+                use_llm,
+                no_llm: !use_llm,
+                provider,
+                model,
+                reasoning_effort,
+                prune_force: false,
+                propose_bundles,
+                acknowledge_bundle_limits: false,
+            };
+            dispatch_cas_preview(target, client.preview_plan(&repository_id, &req), events_tx, shutdown)
+                .await;
+        }
+        CasPreviewTarget::ReviewTasks {
+            repository_id,
+            prd_id,
+            all_prds,
+            task_ids,
+        } => {
+            let req = ReviewTasksPreviewRequestV2 {
+                prd_id,
+                all_prds,
+                task_ids,
+            };
+            dispatch_cas_preview(
+                target,
+                client.preview_review_tasks(&repository_id, &req),
+                events_tx,
+                shutdown,
+            )
+            .await;
+        }
+        CasPreviewTarget::PrdCreate {
+            repository_id,
+            prd_id,
+            title,
+            summary,
+            markdown,
+        } => {
+            let req = PrdCreatePreviewRequestV2 {
+                prd_id,
+                title,
+                summary,
+                markdown,
+            };
+            dispatch_cas_preview(
+                target,
+                client.preview_prd_create(&repository_id, &req),
+                events_tx,
+                shutdown,
+            )
+            .await;
+        }
+        CasPreviewTarget::BundleCreate {
+            repository_id,
+            bundle_id,
+            prd_id,
+            task_ids,
+            coordinator,
+        } => {
+            let req = BundleCreatePreviewRequestV2 {
+                bundle_id,
+                prd_id,
+                task_ids,
+                coordinator,
+                max_tasks: 12,
+                max_serial_stages: 6,
+                max_reviews: 3,
+                max_rereviews: 1,
+                required_angles: Vec::new(),
+            };
+            dispatch_cas_preview(
+                target,
+                client.preview_bundle_create(&repository_id, &req),
+                events_tx,
+                shutdown,
+            )
+            .await;
+        }
+        CasPreviewTarget::BundleCheckpoint {
+            repository_id,
+            bundle_id,
+            commit_sha,
+            pr_url,
+        } => {
+            let req = BundleCheckpointPreviewRequestV2 {
+                bundle_id: Some(bundle_id.clone()),
+                commit_sha,
+                pr_url,
+            };
+            dispatch_cas_preview(
+                target,
+                client.preview_bundle_checkpoint(&repository_id, &bundle_id, &req),
+                events_tx,
+                shutdown,
+            )
+            .await;
+        }
+    }
+}
+
+async fn dispatch_cas_preview(
+    target: CasPreviewTarget,
+    fut: impl std::future::Future<Output = Result<PreviewResponseV2, AnvilClientError>>,
+    events_tx: &async_channel::Sender<RuntimeEvent>,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    match fut.await {
+        Ok(preview) => {
+            let _ = send_event(
+                events_tx,
+                RuntimeEvent::CasPreviewLoaded { target, preview },
+                shutdown,
+            )
+            .await;
+        }
+        Err(err) => {
+            let _ = send_event(
+                events_tx,
+                RuntimeEvent::CasActionError {
+                    target: Some(target),
+                    preview_id: None,
+                    is_conflict: err.is_conflict(),
+                    message: err.to_string(),
+                },
+                shutdown,
+            )
+            .await;
         }
     }
 }
@@ -1150,7 +1351,9 @@ async fn handle_cas_confirm(
     client: &AnvilClient,
     events_tx: &async_channel::Sender<RuntimeEvent>,
     active_prd: &Arc<Mutex<String>>,
+    active_task: &Arc<Mutex<Option<String>>>,
     draft_store: &DraftStore,
+    score_poll_task: &mut Option<tokio::task::JoinHandle<()>>,
     shutdown: &mut watch::Receiver<bool>,
 ) {
     match target.clone() {
@@ -1559,6 +1762,434 @@ async fn handle_cas_confirm(
                 }
             }
         }
+        CasPreviewTarget::Score { repository_id, .. } => {
+            let req = ScoreConfirmRequestV2 {
+                preview_id: preview_id.clone(),
+                confirmed: true,
+            };
+            match client.confirm_score(&repository_id, &req).await {
+                Ok(status) => {
+                    let job_id = status.job_id.clone();
+                    let terminal = matches!(
+                        status.state,
+                        ScoreJobStateV2::Succeeded | ScoreJobStateV2::Failed
+                    );
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::ScoreJobUpdated(status.clone()),
+                        shutdown,
+                    )
+                    .await;
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: format!("Score job {} queued", &job_id[..job_id.len().min(8)]),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    if let Some(prev) = score_poll_task.take() {
+                        prev.abort();
+                    }
+                    if terminal {
+                        if status.state == ScoreJobStateV2::Succeeded {
+                            let req_prd = active_prd
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_else(|_| "default".to_string());
+                            let resolved = fetch_repo_bundle(
+                                client,
+                                events_tx,
+                                &repository_id,
+                                &req_prd,
+                                active_prd,
+                                draft_store,
+                                shutdown,
+                            )
+                            .await;
+                            if let (Some(rp), Some(tid)) = (
+                                resolved,
+                                active_task.lock().ok().and_then(|g| g.clone()),
+                            ) {
+                                fetch_task_inspection(
+                                    client,
+                                    events_tx,
+                                    &repository_id,
+                                    &rp,
+                                    &tid,
+                                    draft_store,
+                                    shutdown,
+                                )
+                                .await;
+                            }
+                        }
+                    } else {
+                        let poll_client = client.clone();
+                        let poll_tx = events_tx.clone();
+                        let poll_active_prd = Arc::clone(active_prd);
+                        let poll_active_task = Arc::clone(active_task);
+                        let poll_draft_store = draft_store.clone();
+                        let mut poll_shutdown = shutdown.clone();
+                        let poll_repo = repository_id.clone();
+                        *score_poll_task = Some(tokio::spawn(async move {
+                            for attempt in 0..200 {
+                                let delay_ms = if attempt < 4 { 40 } else { 150 };
+                                tokio::select! {
+                                    _ = tokio::time::sleep(std::time::Duration::from_millis(delay_ms)) => {}
+                                    _ = poll_shutdown.changed() => break,
+                                }
+                                if *poll_shutdown.borrow() {
+                                    break;
+                                }
+                                match poll_client.get_score_job(&poll_repo, &job_id).await {
+                                    Ok(updated) => {
+                                        let done = matches!(
+                                            updated.state,
+                                            ScoreJobStateV2::Succeeded | ScoreJobStateV2::Failed
+                                        );
+                                        let succeeded = updated.state == ScoreJobStateV2::Succeeded;
+                                        if !send_event(
+                                            &poll_tx,
+                                            RuntimeEvent::ScoreJobUpdated(updated),
+                                            &mut poll_shutdown,
+                                        )
+                                        .await
+                                        {
+                                            break;
+                                        }
+                                        if succeeded {
+                                            let req_prd = poll_active_prd
+                                                .lock()
+                                                .map(|g| g.clone())
+                                                .unwrap_or_else(|_| "default".to_string());
+                                            let resolved = fetch_repo_bundle(
+                                                &poll_client,
+                                                &poll_tx,
+                                                &poll_repo,
+                                                &req_prd,
+                                                &poll_active_prd,
+                                                &poll_draft_store,
+                                                &mut poll_shutdown,
+                                            )
+                                            .await;
+                                            if let (Some(rp), Some(tid)) = (
+                                                resolved,
+                                                poll_active_task
+                                                    .lock()
+                                                    .ok()
+                                                    .and_then(|g| g.clone()),
+                                            ) {
+                                                fetch_task_inspection(
+                                                    &poll_client,
+                                                    &poll_tx,
+                                                    &poll_repo,
+                                                    &rp,
+                                                    &tid,
+                                                    &poll_draft_store,
+                                                    &mut poll_shutdown,
+                                                )
+                                                .await;
+                                            }
+                                            if let Ok(inbox) = poll_client.get_inbox().await {
+                                                let _ = send_event(
+                                                    &poll_tx,
+                                                    RuntimeEvent::InboxLoaded(inbox),
+                                                    &mut poll_shutdown,
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                        if done {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                        }));
+                    }
+                }
+                Err(err) => {
+                    emit_cas_confirm_error(target, preview_id, err, events_tx, shutdown).await;
+                }
+            }
+        }
+        CasPreviewTarget::Plan { repository_id, .. } => {
+            let req = PlanConfirmRequestV2 {
+                preview_id: preview_id.clone(),
+                confirmed: true,
+            };
+            match client.confirm_plan(&repository_id, &req).await {
+                Ok(outcome) => {
+                    let msg = format!(
+                        "Planned {}: {} feature(s), {} task(s)",
+                        outcome.prd_id, outcome.features, outcome.tasks
+                    );
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: msg,
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &outcome.prd_id,
+                        active_prd,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                    if let Ok(conflicts) = client
+                        .get_conflicts(&repository_id, Some(&outcome.prd_id))
+                        .await
+                    {
+                        let _ = send_event(
+                            events_tx,
+                            RuntimeEvent::ConflictsLoaded(conflicts),
+                            shutdown,
+                        )
+                        .await;
+                    }
+                    if let Ok(inbox) = client.get_inbox().await {
+                        let _ =
+                            send_event(events_tx, RuntimeEvent::InboxLoaded(inbox), shutdown).await;
+                    }
+                }
+                Err(err) => {
+                    emit_cas_confirm_error(target, preview_id, err, events_tx, shutdown).await;
+                }
+            }
+        }
+        CasPreviewTarget::ReviewTasks {
+            repository_id,
+            prd_id,
+            ..
+        } => {
+            let req = ReviewTasksConfirmRequestV2 {
+                preview_id: preview_id.clone(),
+                confirmed: true,
+            };
+            match client.confirm_review_tasks(&repository_id, &req).await {
+                Ok(outcome) => {
+                    let msg = format!(
+                        "Promoted {} ready ({} reviewed, {} blocked)",
+                        outcome.promoted_to_ready.len(),
+                        outcome.promoted_to_reviewed.len(),
+                        outcome.blocked.len()
+                    );
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: msg,
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    let req_prd = prd_id.as_deref().unwrap_or("default");
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        req_prd,
+                        active_prd,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                    if let Ok(inbox) = client.get_inbox().await {
+                        let _ =
+                            send_event(events_tx, RuntimeEvent::InboxLoaded(inbox), shutdown).await;
+                    }
+                }
+                Err(err) => {
+                    emit_cas_confirm_error(target, preview_id, err, events_tx, shutdown).await;
+                }
+            }
+        }
+        CasPreviewTarget::PrdCreate { repository_id, .. } => {
+            let req = PrdCreateConfirmRequestV2 {
+                preview_id: preview_id.clone(),
+                confirmed: true,
+            };
+            match client.confirm_prd_create(&repository_id, &req).await {
+                Ok(doc) => {
+                    let created_prd = doc.prd_id.clone();
+                    if let Ok(mut g) = active_prd.lock() {
+                        *g = created_prd.clone();
+                    }
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::PrdCreated(doc),
+                        shutdown,
+                    )
+                    .await;
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: format!("Created PRD {created_prd}"),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &created_prd,
+                        active_prd,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    emit_cas_confirm_error(target, preview_id, err, events_tx, shutdown).await;
+                }
+            }
+        }
+        CasPreviewTarget::BundleCreate {
+            repository_id,
+            prd_id,
+            ..
+        } => {
+            let req = BundleCreateConfirmRequestV2 {
+                preview_id: preview_id.clone(),
+                confirmed: true,
+            };
+            match client.confirm_bundle_create(&repository_id, &req).await {
+                Ok(outcome) => {
+                    let bid = outcome
+                        .bundle
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("bundle")
+                        .to_string();
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::BundleCreated(Box::new(outcome)),
+                        shutdown,
+                    )
+                    .await;
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: format!("Created bundle {bid}"),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &prd_id,
+                        active_prd,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    emit_cas_confirm_error(target, preview_id, err, events_tx, shutdown).await;
+                }
+            }
+        }
+        CasPreviewTarget::BundleCheckpoint {
+            repository_id,
+            bundle_id,
+            ..
+        } => {
+            let req = BundleCheckpointConfirmRequestV2 {
+                preview_id: preview_id.clone(),
+                confirmed: true,
+            };
+            match client
+                .confirm_bundle_checkpoint(&repository_id, &bundle_id, &req)
+                .await
+            {
+                Ok(outcome) => {
+                    let msg = format!(
+                        "Checkpointed bundle {} ({})",
+                        outcome.bundle_id, outcome.status
+                    );
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::BundleCheckpointed(outcome),
+                        shutdown,
+                    )
+                    .await;
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: msg,
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    let req_prd = active_prd
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| "default".to_string());
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &req_prd,
+                        active_prd,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    emit_cas_confirm_error(target, preview_id, err, events_tx, shutdown).await;
+                }
+            }
+        }
+    }
+}
+
+async fn emit_cas_confirm_error(
+    target: CasPreviewTarget,
+    preview_id: String,
+    err: AnvilClientError,
+    events_tx: &async_channel::Sender<RuntimeEvent>,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    if err.is_outcome_unknown() {
+        let _ = send_event(
+            events_tx,
+            RuntimeEvent::CasOutcomeUnknown {
+                preview_id,
+                message: format!(
+                    "HTTP 409 outcome_unknown: {err}. Refresh canonical state before retrying."
+                ),
+            },
+            shutdown,
+        )
+        .await;
+    } else {
+        let _ = send_event(
+            events_tx,
+            RuntimeEvent::CasActionError {
+                target: Some(target),
+                preview_id: Some(preview_id),
+                is_conflict: err.is_conflict(),
+                message: err.to_string(),
+            },
+            shutdown,
+        )
+        .await;
     }
 }
 

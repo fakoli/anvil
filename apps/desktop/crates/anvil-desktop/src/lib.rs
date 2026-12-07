@@ -6,6 +6,7 @@ pub mod editor;
 pub mod hosts;
 pub mod left_pane;
 pub mod macos;
+pub mod overseer;
 pub mod rail;
 pub mod review_cockpit;
 pub mod runtime;
@@ -18,6 +19,11 @@ use crate::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasR
 use crate::editor::{DraftKey, EditorFocusField, RightPaneTab};
 use crate::hosts::{HostModalField, HostProfileStore, HostSwitcherState};
 use crate::macos::{NotificationDispatcher, PendingReviewMenuModel};
+use crate::overseer::{
+    BundleCheckpointField, BundleCreateField, PrdCreateField, ScoreScope,
+    render_bundle_checkpoint_modal, render_bundle_create_modal, render_prd_create_modal,
+    render_score_modal,
+};
 use crate::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use crate::settings::SettingsTextField;
 use crate::state::{
@@ -43,6 +49,7 @@ pub const EDITOR_KEY_CONTEXT: &str = "AnvilEditor";
 pub const CAS_MODAL_KEY_CONTEXT: &str = "AnvilCasModal";
 pub const SETTINGS_MODAL_KEY_CONTEXT: &str = "AnvilSettingsModal";
 pub const HOST_MODAL_KEY_CONTEXT: &str = "AnvilHostModal";
+pub const OVERSEER_MODAL_KEY_CONTEXT: &str = "AnvilOverseerModal";
 
 actions!(
     anvil_desktop,
@@ -526,6 +533,44 @@ impl WorkbenchShell {
                 } => {
                     state.settings.apply_error(is_conflict, message);
                 }
+                RuntimeEvent::ScoreJobsLoaded(list) => {
+                    if state.selected_repo_id.as_deref() == Some(list.repository_id.as_str()) {
+                        state.active_score_job = list.jobs.first().cloned();
+                        state.score_jobs = list.jobs;
+                    }
+                }
+                RuntimeEvent::ScoreJobUpdated(job) => {
+                    state.apply_score_job_status(job);
+                }
+                RuntimeEvent::PrdCreated(doc) => {
+                    if state.selected_repo_id.as_deref() == Some(doc.repository_id.as_str()) {
+                        state.active_lens = ActiveLens::Workspace;
+                        state.selected_prd_id = doc.prd_id.clone();
+                        state.selected_task_id = None;
+                        state.active_inspection = None;
+                        state.editing_prd = true;
+                        state.right_tab = RightPaneTab::Document;
+                        state.prd_create_modal.close();
+                        state.apply_prd_document(doc);
+                    }
+                }
+                RuntimeEvent::BundleCreated(outcome) => {
+                    let bid = outcome
+                        .bundle
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("bundle");
+                    state.bundle_create_modal.close();
+                    state.active_lens = ActiveLens::Bundles;
+                    state.status_notice = Some(format!("Bundle {bid} created"));
+                }
+                RuntimeEvent::BundleCheckpointed(outcome) => {
+                    state.bundle_checkpoint_modal.close();
+                    state.status_notice = Some(format!(
+                        "Bundle {} checkpointed ({})",
+                        outcome.bundle_id, outcome.status
+                    ));
+                }
                 RuntimeEvent::Frontier(update) => {
                     state.apply_frontier_update(update);
                 }
@@ -832,6 +877,12 @@ impl WorkbenchShell {
                 s.status_notice = None;
                 s.editing_prd = false;
                 s.selected_prd_id = "default".to_string();
+                s.score_jobs.clear();
+                s.active_score_job = None;
+                s.score_modal.close();
+                s.prd_create_modal.close();
+                s.bundle_create_modal.close();
+                s.bundle_checkpoint_modal.close();
             }
             s.selected_repo_id = Some(repository_id.clone());
             s.active_lens = ActiveLens::Workspace;
@@ -1856,6 +1907,402 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    pub fn open_score_modal(&mut self, cx: &mut Context<Self>) {
+        let (repo_id, should_load_settings) = self.state.update(cx, |s, cx| {
+            if s.cas_modal.is_some()
+                || s.settings.is_open
+                || s.host_switcher.modal.is_open
+                || s.prd_create_modal.is_open
+                || s.bundle_create_modal.is_open
+                || s.bundle_checkpoint_modal.is_open
+            {
+                return (None, false);
+            }
+            s.palette_open = false;
+            s.repo_dropdown_open = false;
+            s.host_dropdown_open = false;
+            s.score_modal.open(s.selected_task_id.is_some());
+            cx.notify();
+            (s.selected_repo_id.clone(), s.settings.harnesses.is_none())
+        });
+        if let Some(bridge) = &self.bridge {
+            if should_load_settings {
+                bridge.send(RuntimeCommand::LoadSettings);
+            }
+            if let Some(repository_id) = repo_id {
+                bridge.send(RuntimeCommand::LoadScoreJobs { repository_id });
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn close_score_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.score_modal.close();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn set_score_scope(&mut self, scope: ScoreScope, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.score_modal.scope = scope;
+            s.score_modal.error_banner = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_score_rescore(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.score_modal.rescore = !s.score_modal.rescore;
+            s.score_modal.error_banner = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn set_score_mode(
+        &mut self,
+        use_llm: bool,
+        provider: Option<LlmProviderNameV2>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            s.score_modal.use_llm = use_llm;
+            s.score_modal.provider = provider;
+            s.score_modal.focus_model = false;
+            s.score_modal.error_banner = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn focus_score_model(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.score_modal.focus_model = true;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn set_score_effort(
+        &mut self,
+        effort: Option<LlmReasoningEffortV2>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            s.score_modal.reasoning_effort = effort;
+            s.score_modal.error_banner = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn request_score_preview(&mut self, cx: &mut Context<Self>) {
+        let target = self.state.update(cx, |s, cx| match s.score_modal.build_target(s) {
+            Ok(tgt) => {
+                s.score_modal.close();
+                s.cas_modal = Some(CasModalState::Loading {
+                    target: tgt.clone(),
+                    label: "Score Tasks".to_string(),
+                });
+                cx.notify();
+                Some(tgt)
+            }
+            Err(err) => {
+                s.score_modal.error_banner = Some(err);
+                cx.notify();
+                None
+            }
+        });
+        if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
+            bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
+    pub fn request_plan_preview(&mut self, cx: &mut Context<Self>) {
+        let target = self.state.update(cx, |s, cx| {
+            let repo_id = s.selected_repo_id.clone()?;
+            let expected_rev = s
+                .active_prd
+                .as_ref()
+                .filter(|p| p.prd_id == s.selected_prd_id)
+                .map(|p| p.revision);
+            let expected_digest = s
+                .active_prd
+                .as_ref()
+                .filter(|p| p.prd_id == s.selected_prd_id)
+                .and_then(|p| p.source_digest.clone());
+            let tgt = CasPreviewTarget::Plan {
+                repository_id: repo_id,
+                prd_id: Some(s.selected_prd_id.clone()),
+                expected_prd_revision: expected_rev,
+                expected_source_digest: expected_digest,
+                use_llm: false,
+                provider: None,
+                model: None,
+                reasoning_effort: None,
+                propose_bundles: false,
+            };
+            s.cas_modal = Some(CasModalState::Loading {
+                target: tgt.clone(),
+                label: format!("Plan PRD {}", s.selected_prd_id),
+            });
+            cx.notify();
+            Some(tgt)
+        });
+        if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
+            bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
+    pub fn request_review_tasks_preview(&mut self, cx: &mut Context<Self>) {
+        let target = self.state.update(cx, |s, cx| {
+            let repo_id = s.selected_repo_id.clone()?;
+            let tgt = CasPreviewTarget::ReviewTasks {
+                repository_id: repo_id,
+                prd_id: Some(s.selected_prd_id.clone()),
+                all_prds: false,
+                task_ids: None,
+            };
+            s.cas_modal = Some(CasModalState::Loading {
+                target: tgt.clone(),
+                label: format!("Promote Ready Tasks ({})", s.selected_prd_id),
+            });
+            cx.notify();
+            Some(tgt)
+        });
+        if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
+            bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
+    pub fn open_prd_create_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.cas_modal.is_some()
+                || s.settings.is_open
+                || s.host_switcher.modal.is_open
+                || s.score_modal.is_open
+                || s.bundle_create_modal.is_open
+                || s.bundle_checkpoint_modal.is_open
+            {
+                return;
+            }
+            s.palette_open = false;
+            s.prd_create_modal.open();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn close_prd_create_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.prd_create_modal.close();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn focus_prd_create_field(&mut self, field: PrdCreateField, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.prd_create_modal.focused_field = field;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn request_prd_create_preview(&mut self, cx: &mut Context<Self>) {
+        let target = self.state.update(cx, |s, cx| {
+            let Some(repo_id) = s.selected_repo_id.clone() else {
+                s.prd_create_modal.error_banner =
+                    Some("Select a repository before creating a PRD.".to_string());
+                cx.notify();
+                return None;
+            };
+            match s.prd_create_modal.build_target(&repo_id) {
+                Ok(tgt) => {
+                    s.prd_create_modal.close();
+                    s.cas_modal = Some(CasModalState::Loading {
+                        target: tgt.clone(),
+                        label: "Create PRD".to_string(),
+                    });
+                    cx.notify();
+                    Some(tgt)
+                }
+                Err(err) => {
+                    s.prd_create_modal.error_banner = Some(err);
+                    cx.notify();
+                    None
+                }
+            }
+        });
+        if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
+            bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
+    pub fn open_bundle_create_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.cas_modal.is_some()
+                || s.settings.is_open
+                || s.host_switcher.modal.is_open
+                || s.score_modal.is_open
+                || s.prd_create_modal.is_open
+                || s.bundle_checkpoint_modal.is_open
+            {
+                return;
+            }
+            s.palette_open = false;
+            let next_num = s.bundles.as_ref().map(|b| b.plans.len() + 1).unwrap_or(1);
+            let default_id = format!("B:{next_num:03}");
+            let ready_ids: Vec<String> = s
+                .tasks_for_active_prd()
+                .into_iter()
+                .filter(|t| t.status == "ready")
+                .map(|t| t.task_id)
+                .collect();
+            s.bundle_create_modal.open(default_id, ready_ids);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn close_bundle_create_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.bundle_create_modal.close();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn focus_bundle_create_field(
+        &mut self,
+        field: BundleCreateField,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            s.bundle_create_modal.focused_field = field;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_bundle_create_task(&mut self, task_id: String, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.bundle_create_modal.toggle_task(&task_id);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn request_bundle_create_preview(&mut self, cx: &mut Context<Self>) {
+        let target = self.state.update(cx, |s, cx| {
+            let Some(repo_id) = s.selected_repo_id.clone() else {
+                s.bundle_create_modal.error_banner =
+                    Some("Select a repository before creating a bundle.".to_string());
+                cx.notify();
+                return None;
+            };
+            match s
+                .bundle_create_modal
+                .build_target(&repo_id, &s.selected_prd_id)
+            {
+                Ok(tgt) => {
+                    s.bundle_create_modal.close();
+                    s.cas_modal = Some(CasModalState::Loading {
+                        target: tgt.clone(),
+                        label: "Create Bundle".to_string(),
+                    });
+                    cx.notify();
+                    Some(tgt)
+                }
+                Err(err) => {
+                    s.bundle_create_modal.error_banner = Some(err);
+                    cx.notify();
+                    None
+                }
+            }
+        });
+        if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
+            bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
+    pub fn open_bundle_checkpoint_modal(&mut self, bundle_id: String, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.cas_modal.is_some()
+                || s.settings.is_open
+                || s.host_switcher.modal.is_open
+                || s.score_modal.is_open
+                || s.prd_create_modal.is_open
+                || s.bundle_create_modal.is_open
+            {
+                return;
+            }
+            s.palette_open = false;
+            s.bundle_checkpoint_modal.open(bundle_id);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn close_bundle_checkpoint_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.bundle_checkpoint_modal.close();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn focus_bundle_checkpoint_field(
+        &mut self,
+        field: BundleCheckpointField,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            s.bundle_checkpoint_modal.focused_field = field;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn request_bundle_checkpoint_preview(&mut self, cx: &mut Context<Self>) {
+        let target = self.state.update(cx, |s, cx| {
+            let Some(repo_id) = s.selected_repo_id.clone() else {
+                s.bundle_checkpoint_modal.error_banner =
+                    Some("Select a repository before checkpointing a bundle.".to_string());
+                cx.notify();
+                return None;
+            };
+            match s.bundle_checkpoint_modal.build_target(&repo_id) {
+                Ok(tgt) => {
+                    s.bundle_checkpoint_modal.close();
+                    s.cas_modal = Some(CasModalState::Loading {
+                        target: tgt.clone(),
+                        label: "Checkpoint Bundle".to_string(),
+                    });
+                    cx.notify();
+                    Some(tgt)
+                }
+                Err(err) => {
+                    s.bundle_checkpoint_modal.error_banner = Some(err);
+                    cx.notify();
+                    None
+                }
+            }
+        });
+        if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
+            bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.toggle_theme();
@@ -1874,7 +2321,14 @@ impl WorkbenchShell {
 
     pub fn toggle_palette(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            if s.cas_modal.is_some() || s.settings.is_open || s.host_switcher.modal.is_open {
+            if s.cas_modal.is_some()
+                || s.settings.is_open
+                || s.host_switcher.modal.is_open
+                || s.score_modal.is_open
+                || s.prd_create_modal.is_open
+                || s.bundle_create_modal.is_open
+                || s.bundle_checkpoint_modal.is_open
+            {
                 return;
             }
             s.toggle_palette();
@@ -2016,6 +2470,74 @@ impl WorkbenchShell {
                 return false;
             }
 
+            if s.score_modal.is_open {
+                if is_backspace {
+                    if s.score_modal.pop_char() {
+                        cx.notify();
+                        return true;
+                    }
+                    return false;
+                }
+                if let Some(ch) = typed_char
+                    && s.score_modal.push_char(ch)
+                {
+                    cx.notify();
+                    return true;
+                }
+                return false;
+            }
+
+            if s.prd_create_modal.is_open {
+                if is_backspace {
+                    if s.prd_create_modal.pop_char() {
+                        cx.notify();
+                        return true;
+                    }
+                    return false;
+                }
+                if let Some(ch) = typed_char
+                    && s.prd_create_modal.push_char(ch)
+                {
+                    cx.notify();
+                    return true;
+                }
+                return false;
+            }
+
+            if s.bundle_create_modal.is_open {
+                if is_backspace {
+                    if s.bundle_create_modal.pop_char() {
+                        cx.notify();
+                        return true;
+                    }
+                    return false;
+                }
+                if let Some(ch) = typed_char
+                    && s.bundle_create_modal.push_char(ch)
+                {
+                    cx.notify();
+                    return true;
+                }
+                return false;
+            }
+
+            if s.bundle_checkpoint_modal.is_open {
+                if is_backspace {
+                    if s.bundle_checkpoint_modal.pop_char() {
+                        cx.notify();
+                        return true;
+                    }
+                    return false;
+                }
+                if let Some(ch) = typed_char
+                    && s.bundle_checkpoint_modal.push_char(ch)
+                {
+                    cx.notify();
+                    return true;
+                }
+                return false;
+            }
+
             if let Some(dec_id) = s.active_decision_id.clone() {
                 let repo_id = s.selected_repo_id.clone().unwrap_or_default();
                 let prd_id = s.selected_prd_id.clone();
@@ -2141,6 +2663,11 @@ impl WorkbenchShell {
             PaletteAction::OpenPrdEditor => self.open_prd_editor(cx),
             PaletteAction::OpenSettings => self.open_settings_modal(cx),
             PaletteAction::OpenHostManager => self.open_host_modal(cx),
+            PaletteAction::OpenScorePanel => self.open_score_modal(cx),
+            PaletteAction::OpenCreatePrd => self.open_prd_create_modal(cx),
+            PaletteAction::PreviewPlan => self.request_plan_preview(cx),
+            PaletteAction::PreviewPromoteReady => self.request_review_tasks_preview(cx),
+            PaletteAction::OpenCreateBundle => self.open_bundle_create_modal(cx),
             PaletteAction::SwitchHost(host_id) => self.switch_to_host(host_id, cx),
         }
     }
@@ -2185,6 +2712,10 @@ impl Render for WorkbenchShell {
         let cas_overlay = cas_modal::render_cas_modal(&state, palette, cx);
         let settings_overlay = settings::render_settings_modal(&state, palette, cx);
         let host_overlay = hosts::render_host_modal(&state, palette, cx);
+        let score_overlay = render_score_modal(&state, palette, cx);
+        let prd_create_overlay = render_prd_create_modal(&state, palette, cx);
+        let bundle_create_overlay = render_bundle_create_modal(&state, palette, cx);
+        let bundle_checkpoint_overlay = render_bundle_checkpoint_modal(&state, palette, cx);
         let active_host_badge = state
             .host_switcher
             .active_profile()
@@ -2348,6 +2879,12 @@ impl Render for WorkbenchShell {
             SETTINGS_MODAL_KEY_CONTEXT
         } else if state.host_switcher.modal.is_open {
             HOST_MODAL_KEY_CONTEXT
+        } else if state.score_modal.is_open
+            || state.prd_create_modal.is_open
+            || state.bundle_create_modal.is_open
+            || state.bundle_checkpoint_modal.is_open
+        {
+            OVERSEER_MODAL_KEY_CONTEXT
         } else if state.editor_focus.is_some() || state.active_decision_id.is_some() {
             EDITOR_KEY_CONTEXT
         } else {
@@ -2369,10 +2906,7 @@ impl Render for WorkbenchShell {
             }))
             .on_action(cx.listener(|shell, _: &NextTask, _, cx| {
                 let target = shell.state.update(cx, |s, cx| {
-                    if !s.palette_open
-                        && s.cas_modal.is_none()
-                        && !s.settings.is_open
-                        && !s.host_switcher.modal.is_open
+                    if !s.is_any_modal_open()
                         && s.editor_focus.is_none()
                         && s.active_decision_id.is_none()
                     {
@@ -2411,10 +2945,7 @@ impl Render for WorkbenchShell {
             }))
             .on_action(cx.listener(|shell, _: &PrevTask, _, cx| {
                 let target = shell.state.update(cx, |s, cx| {
-                    if !s.palette_open
-                        && s.cas_modal.is_none()
-                        && !s.settings.is_open
-                        && !s.host_switcher.modal.is_open
+                    if !s.is_any_modal_open()
                         && s.editor_focus.is_none()
                         && s.active_decision_id.is_none()
                     {
@@ -2492,6 +3023,14 @@ impl Render for WorkbenchShell {
                         s.settings.close();
                     } else if s.host_switcher.modal.is_open {
                         s.host_switcher.modal.close();
+                    } else if s.score_modal.is_open {
+                        s.score_modal.close();
+                    } else if s.prd_create_modal.is_open {
+                        s.prd_create_modal.close();
+                    } else if s.bundle_create_modal.is_open {
+                        s.bundle_create_modal.close();
+                    } else if s.bundle_checkpoint_modal.is_open {
+                        s.bundle_checkpoint_modal.close();
                     } else if s.editor_focus.is_some() || s.active_decision_id.is_some() {
                         s.editor_focus = None;
                         s.active_decision_id = None;
@@ -2517,10 +3056,7 @@ impl Render for WorkbenchShell {
             }))
             .on_action(cx.listener(|shell, _: &ViewStages, _, cx| {
                 let s = shell.state.read(cx);
-                if !s.palette_open
-                    && s.cas_modal.is_none()
-                    && !s.settings.is_open
-                    && !s.host_switcher.modal.is_open
+                if !s.is_any_modal_open()
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -2529,10 +3065,7 @@ impl Render for WorkbenchShell {
             }))
             .on_action(cx.listener(|shell, _: &ViewColumns, _, cx| {
                 let s = shell.state.read(cx);
-                if !s.palette_open
-                    && s.cas_modal.is_none()
-                    && !s.settings.is_open
-                    && !s.host_switcher.modal.is_open
+                if !s.is_any_modal_open()
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -2541,10 +3074,7 @@ impl Render for WorkbenchShell {
             }))
             .on_action(cx.listener(|shell, _: &ViewGraph, _, cx| {
                 let s = shell.state.read(cx);
-                if !s.palette_open
-                    && s.cas_modal.is_none()
-                    && !s.settings.is_open
-                    && !s.host_switcher.modal.is_open
+                if !s.is_any_modal_open()
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -2568,6 +3098,18 @@ impl Render for WorkbenchShell {
         }
         if let Some(host_modal) = host_overlay {
             shell_div = shell_div.child(host_modal);
+        }
+        if let Some(score) = score_overlay {
+            shell_div = shell_div.child(score);
+        }
+        if let Some(prd_create) = prd_create_overlay {
+            shell_div = shell_div.child(prd_create);
+        }
+        if let Some(bundle_create) = bundle_create_overlay {
+            shell_div = shell_div.child(bundle_create);
+        }
+        if let Some(bundle_ckpt) = bundle_checkpoint_overlay {
+            shell_div = shell_div.child(bundle_ckpt);
         }
         if let Some(cas) = cas_overlay {
             shell_div = shell_div.child(cas);
@@ -3018,6 +3560,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("escape", ExitEditor, Some(CAS_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(SETTINGS_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(HOST_MODAL_KEY_CONTEXT)),
+        KeyBinding::new("escape", ExitEditor, Some(OVERSEER_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("up", PaletteUp, Some(PALETTE_KEY_CONTEXT)),
