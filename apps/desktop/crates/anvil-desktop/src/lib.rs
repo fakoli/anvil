@@ -194,6 +194,7 @@ impl WorkbenchShell {
                     {
                         state.save_in_flight = false;
                         state.editor_conflict = None;
+                        state.last_error = None;
                         state.prd_draft = None;
                         state.status_notice = Some(format!("PRD saved (v{})", doc.revision));
                         state.apply_prd_document(doc);
@@ -230,6 +231,7 @@ impl WorkbenchShell {
                     {
                         state.save_in_flight = false;
                         state.editor_conflict = None;
+                        state.last_error = None;
                         state.task_draft = None;
                         state.status_notice =
                             Some(format!("Task {} saved (v{})", insp.task_id, insp.revision));
@@ -392,7 +394,8 @@ impl WorkbenchShell {
                             }
                         }
                         Some(CasModalState::Loading { target: pending, .. })
-                            if target.as_ref().is_none_or(|t| t == pending) =>
+                            if preview_id.is_none()
+                                && target.as_ref().is_none_or(|t| t == pending) =>
                         {
                             state.cas_modal = None;
                         }
@@ -476,6 +479,7 @@ impl WorkbenchShell {
                 s.cas_modal = None;
                 s.draft_proposal = None;
                 s.active_execution_status = None;
+                s.active_capabilities_status = None;
                 s.active_decision_id = None;
                 s.selected_task_id = None;
                 s.last_error = None;
@@ -512,6 +516,7 @@ impl WorkbenchShell {
                 s.cas_modal = None;
                 s.draft_proposal = None;
                 s.active_execution_status = None;
+                s.active_capabilities_status = None;
                 s.active_decision_id = None;
                 s.last_error = None;
                 s.status_notice = None;
@@ -554,6 +559,7 @@ impl WorkbenchShell {
                 s.cas_modal = None;
                 s.draft_proposal = None;
                 s.active_execution_status = None;
+                s.active_capabilities_status = None;
                 s.active_decision_id = None;
                 s.last_error = None;
                 s.status_notice = None;
@@ -586,6 +592,7 @@ impl WorkbenchShell {
                 s.snapshot = None;
                 s.active_prd = None;
                 s.bundles = None;
+                s.active_capabilities_status = None;
             } else if s.selected_prd_id != prd_id {
                 s.active_prd = None;
                 s.bundles = None;
@@ -634,6 +641,7 @@ impl WorkbenchShell {
                 s.active_prd = None;
                 s.bundles = None;
                 s.selected_task_id = None;
+                s.active_capabilities_status = None;
             } else if s.selected_prd_id != prd_id {
                 s.active_prd = None;
                 s.bundles = None;
@@ -1293,6 +1301,7 @@ impl WorkbenchShell {
                         return false;
                     }
                     if let Some(prd_draft) = &mut s.prd_draft {
+                        let prev = prd_draft.clone();
                         if is_backspace {
                             prd_draft.backspace();
                         } else if is_enter {
@@ -1302,8 +1311,10 @@ impl WorkbenchShell {
                         } else {
                             return false;
                         }
-                        save_prd_draft = Some(prd_draft.clone());
-                        cx.notify();
+                        if *prd_draft != prev {
+                            save_prd_draft = Some(prd_draft.clone());
+                            cx.notify();
+                        }
                         return true;
                     }
                 } else {
@@ -1311,6 +1322,7 @@ impl WorkbenchShell {
                         return false;
                     }
                     if let Some(task_draft) = &mut s.task_draft {
+                        let prev = task_draft.clone();
                         if is_backspace {
                             task_draft.backspace(field);
                         } else if is_enter
@@ -1329,8 +1341,10 @@ impl WorkbenchShell {
                         } else {
                             return false;
                         }
-                        save_task_draft = Some(task_draft.clone());
-                        cx.notify();
+                        if *task_draft != prev {
+                            save_task_draft = Some(task_draft.clone());
+                            cx.notify();
+                        }
                         return true;
                     }
                 }

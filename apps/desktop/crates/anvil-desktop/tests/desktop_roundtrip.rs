@@ -11,7 +11,10 @@ use anvil_desktop::macos::{
     NotificationDispatcher, NotificationPayload, PendingReviewMenuModel,
     RecordingNotificationBackend, build_osascript_args, sanitize_notification_text,
 };
-use anvil_desktop::review_cockpit::{DiffLineKind, active_task_reviews, parse_unified_diff};
+use anvil_desktop::review_cockpit::{
+    DiffLineKind, active_task_reviews, format_reviews_summary, is_passing_verdict,
+    parse_unified_diff, version_activity_rows,
+};
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use anvil_desktop::theme::DesignSystem;
 use anvil_desktop::{
@@ -99,11 +102,11 @@ fn sample_inspection(revision: u64, title: &str, editable: bool) -> TaskInspecti
             "current": {
                 "claim": { "id": "C170D19D0", "claimed_by": "operator" },
                 "reviews": [
-                    { "event_id": "EV-OLD", "reviewed_by": "critic-old", "decision": "accept", "notes": "Stale" },
+                    { "event_id": "EV-OLD", "reviewed_by": "critic-old", "decision": "accepted", "notes": "Stale" },
                     { "kind": "acceptance_invalidation", "invalidation": { "accepted_event_id": "EV-OLD" } },
-                    { "event_id": "EV-1", "reviewed_by": "critic", "decision": "accept", "notes": "Correctness" },
-                    { "event_id": "EV-2", "reviewed_by": "research", "decision": "accept", "notes": "Security" },
-                    { "event_id": "EV-3", "reviewed_by": "sentinel", "decision": "accept", "notes": "Evidence" }
+                    { "event_id": "EV-1", "reviewed_by": "critic", "decision": "accepted", "notes": "Correctness" },
+                    { "event_id": "EV-2", "reviewed_by": "research", "decision": "accepted", "notes": "Security" },
+                    { "event_id": "EV-3", "reviewed_by": "sentinel", "decision": "accepted", "notes": "Evidence" }
                 ]
             },
             "history": { "counts": { "claims": 1, "evidence": 1, "reviews": 4 } },
@@ -112,9 +115,9 @@ fn sample_inspection(revision: u64, title: &str, editable: bool) -> TaskInspecti
         },
         "evidence_preflight": { "ok": true, "missing": [] },
         "reviews": [
-            { "event_id": "EV-1", "reviewed_by": "critic", "decision": "accept", "notes": "Correctness" },
-            { "event_id": "EV-2", "reviewed_by": "research", "decision": "accept", "notes": "Security" },
-            { "event_id": "EV-3", "reviewed_by": "sentinel", "decision": "accept", "notes": "Evidence" }
+            { "event_id": "EV-1", "reviewed_by": "critic", "decision": "accepted", "notes": "Correctness" },
+            { "event_id": "EV-2", "reviewed_by": "research", "decision": "accepted", "notes": "Security" },
+            { "event_id": "EV-3", "reviewed_by": "sentinel", "decision": "accepted", "notes": "Evidence" }
         ],
         "git_diff": {
             "available": true,
@@ -703,6 +706,13 @@ fn diff_parser_review_filter_revise_payload_and_cas_modal() {
     let active = active_task_reviews(&insp);
     assert_eq!(active.len(), 3);
     assert!(active.iter().all(|r| r.get("event_id").and_then(Value::as_str) != Some("EV-OLD")));
+    assert_eq!(format_reviews_summary(&insp), "3/3 PASS (3 recorded)");
+    assert!(is_passing_verdict("accepted"));
+    assert!(!is_passing_verdict("rejected"));
+    let activity_rows = version_activity_rows(&insp);
+    assert!(activity_rows.contains(&"History Totals: 1 claims · 1 evidence · 4 reviews".to_string()));
+    assert!(activity_rows.contains(&"Current Claim: C170D19D0 (operator)".to_string()));
+    assert!(activity_rows.contains(&"Acceptance: needs_review (accepted=false)".to_string()));
 
     // Empty attempt_view.current.reviews must NOT resurrect historical insp.reviews.
     let mut empty_current_insp = insp.clone();
@@ -711,6 +721,16 @@ fn diff_parser_review_filter_revise_payload_and_cas_modal() {
     }))
     .unwrap();
     assert!(active_task_reviews(&empty_current_insp).is_empty());
+
+    // Empty backspace on empty fields preserves dirty == false.
+    let mut empty_task_draft = TaskDraft::from_inspection(&insp);
+    empty_task_draft.note.clear();
+    empty_task_draft.dirty = false;
+    empty_task_draft.backspace(EditorFocusField::TaskNote);
+    assert!(!empty_task_draft.dirty);
+    let mut empty_prd_draft = PrdDraft::from_document(&sample_prd_doc(1, "", true));
+    empty_prd_draft.backspace();
+    assert!(!empty_prd_draft.dirty);
 
     // Unchanged verification_commands is omitted; blank criteria items are stripped.
     let mut draft = TaskDraft::from_inspection(&insp);
@@ -1019,7 +1039,51 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
     assert!(saw_unknown);
     assert_eq!(mock.confirm_hits.load(Ordering::SeqCst), 1);
 
-    // 7. ResolveDecision preview -> confirm roundtrip succeeds cleanly and clears decision.
+    // 7. Claim/Approve roundtrip + non-Duplicate Confirm trims reason and omits duplicate_of.
+    bridge.send(RuntimeCommand::ConfirmCas {
+        target: CasPreviewTarget::TaskAction {
+            repository_id: REPO_ID.to_string(),
+            prd_id: "default".to_string(),
+            task_id: "T010".to_string(),
+            action: TaskActionKind::Claim,
+            task_version: "deadbeef".repeat(8),
+        },
+        preview_id: "prev-claim-1".to_string(),
+        reason: None,
+        resolution: None,
+        duplicate_of: None,
+    });
+    mock.confirm_outcome_unknown.store(false, Ordering::SeqCst);
+    bridge.send(RuntimeCommand::ConfirmCas {
+        target: CasPreviewTarget::TaskAction {
+            repository_id: REPO_ID.to_string(),
+            prd_id: "default".to_string(),
+            task_id: "T010".to_string(),
+            action: TaskActionKind::Approve,
+            task_version: "deadbeef".repeat(8),
+        },
+        preview_id: "prev-approve-1".to_string(),
+        reason: Some("approved cleanly".to_string()),
+        resolution: None,
+        duplicate_of: None,
+    });
+    let mut claim_and_approve = 0usize;
+    for _ in 0..40 {
+        if let Ok(Ok(ev)) =
+            tokio::time::timeout(Duration::from_millis(100), bridge.events_rx.recv()).await
+            && let RuntimeEvent::CasActionConfirmed { .. } = ev
+        {
+            claim_and_approve += 1;
+            if claim_and_approve == 2 {
+                break;
+            }
+        }
+    }
+    assert_eq!(claim_and_approve, 2);
+    let last_confirm = mock.last_task_confirm.lock().unwrap().clone().unwrap();
+    assert!(last_confirm.get("duplicate_of").is_none());
+
+    // 8. ResolveDecision preview -> confirm roundtrip succeeds cleanly and clears decision.
     let prd_target = CasPreviewTarget::PrdAction {
         repository_id: REPO_ID.to_string(),
         prd_id: "default".to_string(),
@@ -1350,15 +1414,85 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         assert!(s.active_capabilities_status.is_some());
     });
 
-    // PRD editor consecutive Cmd+S: PrdRevised clears dirty flag and advances base_revision!
+    // Render task-mode ReviewEvidence and VersionsActivity cleanly before PRD editing.
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
             shell.set_right_tab(RightPaneTab::ReviewEvidence, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_right_tab(RightPaneTab::VersionsActivity, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // Verify empty-title task validation prevents save_in_flight & records last_error.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_right_tab(RightPaneTab::Document, cx);
+            shell.state.update(cx, |s, _| {
+                let d = s.task_draft.as_mut().unwrap();
+                d.title = "   ".into();
+                d.dirty = true;
+            });
+            shell.save_active_draft(cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.save_in_flight);
+        assert!(s.last_error.as_deref().unwrap().contains("title"));
+    });
+
+    // PRD editor consecutive Cmd+S: empty markdown refused, PrdRevisionFailed unlocks save,
+    // and PrdRevised clears last_error + dirty flag + advances base_revision!
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_prd_editor(cx);
+            shell.state.update(cx, |s, _| {
+                let pd = s.prd_draft.as_mut().unwrap();
+                pd.markdown = "   ".into();
+                pd.dirty = true;
+            });
+            shell.save_active_draft(cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.save_in_flight);
+        assert!(s.last_error.as_deref().unwrap().contains("markdown"));
+    });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.discard_active_draft(cx);
             shell.open_prd_editor(cx);
         });
     });
     cx.run_until_parked();
     cx.simulate_keystrokes(window, "a b");
+    cx.dispatch_action(window, SaveDraft);
+    cx.read(|app| {
+        assert!(shell_entity.read(app).state.read(app).save_in_flight);
+    });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.handle_runtime_event(
+                RuntimeEvent::PrdRevisionFailed {
+                    repository_id: REPO_ID.into(),
+                    prd_id: "default".into(),
+                    message: "502 temporary error".into(),
+                },
+                cx,
+            );
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.save_in_flight);
+        assert_eq!(s.last_error.as_deref(), Some("502 temporary error"));
+    });
     cx.dispatch_action(window, SaveDraft);
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
@@ -1372,6 +1506,8 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         let s = shell_entity.read(app).state.read(app);
         assert_eq!(s.right_tab, RightPaneTab::Document);
         assert!(!s.save_in_flight);
+        assert!(s.last_error.is_none());
+        assert_eq!(s.status_notice.as_deref(), Some("PRD saved (v2)"));
         assert!(!s.prd_draft.as_ref().unwrap().dirty);
         assert_eq!(s.prd_draft.as_ref().unwrap().base_revision, 2);
     });
@@ -1499,11 +1635,48 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         });
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes(window, "d u p e");
+    cx.simulate_keystrokes(window, "space d u p e space");
+    // Exercise confirm_cas_modal trimming & non-duplicate duplicate_of omission before final submit:
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.select_cas_resolution("cancelled", cx);
+        });
+    });
+    cx.read(|app| {
+        let Some(CasModalState::Ready(ready)) = &shell_entity.read(app).state.read(app).cas_modal
+        else {
+            panic!("modal present");
+        };
+        assert!(ready.duplicate_of.is_empty());
+        assert_eq!(ready.reason.trim(), "dupe");
+    });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.select_cas_resolution("duplicate", cx);
+            shell.state.update(cx, |s, _| {
+                if let Some(CasModalState::Ready(r)) = &mut s.cas_modal {
+                    r.duplicate_of = " T009 ".into();
+                }
+            });
+        });
+    });
     cx.dispatch_action(window, ConfirmCas);
-    // TogglePalette (Cmd+K) and Escape/close_cas_modal must be blocked while CAS modal is active/submitting!
+    // TogglePalette (Cmd+K), Escape/close_cas_modal, and mismatched CasActionError must NOT clear submitting!
     cx.dispatch_action(window, TogglePalette);
     cx.dispatch_action(window, ExitEditor);
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.handle_runtime_event(
+                RuntimeEvent::CasActionError {
+                    target: None,
+                    preview_id: Some("stale-other-preview".into()),
+                    is_conflict: false,
+                    message: "stale failure".into(),
+                },
+                cx,
+            );
+        });
+    });
     cx.read(|app| {
         let s = shell_entity.read(app).state.read(app);
         assert!(!s.palette_open);
@@ -1511,8 +1684,9 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         else {
             panic!("modal must remain open while submitting");
         };
-        assert_eq!(ready.reason, "dupe");
-        assert_eq!(ready.duplicate_of, "T009");
+        assert_eq!(ready.reason.trim(), "dupe");
+        assert_eq!(ready.duplicate_of.trim(), "T009");
+        assert!(ready.error_banner.is_none());
         assert!(ready.submitting);
         assert!(!ready.can_confirm());
     });

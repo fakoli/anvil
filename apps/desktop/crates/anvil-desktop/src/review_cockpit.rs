@@ -80,39 +80,7 @@ pub fn render_review_cockpit(
     stack.into_any_element()
 }
 
-pub fn render_versions_activity(state: &AppState, palette: &ThemePalette) -> AnyElement {
-    if state.editing_prd {
-        let Some(prd) = &state.active_prd else {
-            return render_empty_panel("No PRD metadata loaded.", palette);
-        };
-        return div()
-            .flex()
-            .flex_col()
-            .gap(px(state.design.spacing.sm))
-            .child(info_card(
-                "PRD Revision History",
-                vec![
-                    format!("PRD: {} ({})", prd.title, prd.prd_id),
-                    format!("Status: {} · Revision: v{}", prd.status, prd.revision),
-                    format!(
-                        "Source Digest: {}",
-                        prd.source_digest.as_deref().unwrap_or("none")
-                    ),
-                    format!(
-                        "Content Digest: {}",
-                        prd.content_digest.as_deref().unwrap_or("none")
-                    ),
-                ],
-                state,
-                palette,
-            ))
-            .into_any_element();
-    }
-
-    let Some(insp) = &state.active_inspection else {
-        return render_empty_panel("Select a task to view versions and activity.", palette);
-    };
-
+pub fn version_activity_rows(insp: &TaskInspectionResponseV2) -> Vec<String> {
     let mut rows = vec![
         format!("Task: {} (stored {})", insp.task_id, insp.stored_task_id),
         format!("Current Revision: v{}", insp.revision),
@@ -173,8 +141,43 @@ pub fn render_versions_activity(state: &AppState, palette: &ThemePalette) -> Any
     if let Some(events) = insp.attempt_view.get("events").and_then(Value::as_array) {
         rows.push(format!("Timeline Events: {}", events.len()));
     }
+    rows
+}
 
-    info_card("Versions & Activity", rows, state, palette)
+pub fn render_versions_activity(state: &AppState, palette: &ThemePalette) -> AnyElement {
+    if state.editing_prd {
+        let Some(prd) = &state.active_prd else {
+            return render_empty_panel("No PRD metadata loaded.", palette);
+        };
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(state.design.spacing.sm))
+            .child(info_card(
+                "PRD Revision History",
+                vec![
+                    format!("PRD: {} ({})", prd.title, prd.prd_id),
+                    format!("Status: {} · Revision: v{}", prd.status, prd.revision),
+                    format!(
+                        "Source Digest: {}",
+                        prd.source_digest.as_deref().unwrap_or("none")
+                    ),
+                    format!(
+                        "Content Digest: {}",
+                        prd.content_digest.as_deref().unwrap_or("none")
+                    ),
+                ],
+                state,
+                palette,
+            ))
+            .into_any_element();
+    }
+
+    let Some(insp) = &state.active_inspection else {
+        return render_empty_panel("Select a task to view versions and activity.", palette);
+    };
+
+    info_card("Versions & Activity", version_activity_rows(insp), state, palette)
 }
 
 pub fn render_prd_decisions(
@@ -413,18 +416,14 @@ pub fn active_task_reviews(insp: &TaskInspectionResponseV2) -> Vec<&Map<String, 
         .collect()
 }
 
-fn is_passing_verdict(verdict: &str) -> bool {
+pub fn is_passing_verdict(verdict: &str) -> bool {
     matches!(
         verdict.to_ascii_lowercase().as_str(),
         "pass" | "accepted" | "approved" | "approve"
     )
 }
 
-fn render_reviews_section(
-    insp: &TaskInspectionResponseV2,
-    state: &AppState,
-    palette: &ThemePalette,
-) -> AnyElement {
+pub fn count_passing_reviews(insp: &TaskInspectionResponseV2) -> (usize, usize) {
     let reviews = active_task_reviews(insp);
     let pass_count = reviews
         .iter()
@@ -438,6 +437,21 @@ fn render_reviews_section(
             is_passing_verdict(v)
         })
         .count();
+    (pass_count, reviews.len())
+}
+
+pub fn format_reviews_summary(insp: &TaskInspectionResponseV2) -> String {
+    let (pass_count, total) = count_passing_reviews(insp);
+    format!("{pass_count}/3 PASS ({total} recorded)")
+}
+
+fn render_reviews_section(
+    insp: &TaskInspectionResponseV2,
+    state: &AppState,
+    palette: &ThemePalette,
+) -> AnyElement {
+    let reviews = active_task_reviews(insp);
+    let (pass_count, _) = count_passing_reviews(insp);
     let mut card = div()
         .p(px(state.design.spacing.sm))
         .rounded(px(palette.radius_px))
@@ -467,7 +481,7 @@ fn render_reviews_section(
                         } else {
                             palette.status_warn
                         })
-                        .child(format!("{pass_count}/3 PASS ({} recorded)", reviews.len())),
+                        .child(format_reviews_summary(insp)),
                 ),
         );
 
