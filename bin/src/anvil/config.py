@@ -688,7 +688,9 @@ class Config:
     # process; re-launch to switch.
     # ---------------------------------------------------------------------
     llm_provider: (
-        Literal["agent-sdk", "codex", "harness", "openai", "anthropic", "bedrock", "custom"]
+        Literal[
+            "agent-sdk", "codex", "agy", "harness", "openai", "anthropic", "bedrock", "custom"
+        ]
         | None
     ) = None
 
@@ -1985,11 +1987,15 @@ def _build_config(data: dict[str, object], resolved: Path) -> Config:
     llm_provider_raw = _str_or_none(data.get("llm_provider"))
     if llm_provider_raw is not None:
         llm_provider_value: (
-            Literal["agent-sdk", "codex", "harness", "openai", "anthropic", "bedrock", "custom"]
+            Literal[
+                "agent-sdk", "codex", "agy", "harness", "openai", "anthropic", "bedrock", "custom"
+            ]
             | None
         ) = _validate_literal(  # type: ignore[assignment]
             llm_provider_raw,
-            ("agent-sdk", "codex", "harness", "openai", "anthropic", "bedrock", "custom"),
+            (
+                "agent-sdk", "codex", "agy", "harness", "openai", "anthropic", "bedrock", "custom"
+            ),
             "llm_provider",
         )
     else:
@@ -2477,7 +2483,7 @@ events_path: events.jsonl
 # ---------------------------------------------------------------------------
 # LLM integration (optional — used by `anvil plan/score/expand --use-llm`)
 #
-# Providers: agent-sdk | codex | harness | openai | anthropic | bedrock | custom.
+# Providers: agent-sdk | codex | agy | harness | openai | anthropic | bedrock | custom.
 # When blank, the default is `agent-sdk` — the Claude Agent SDK driving the
 # installed `claude` CLI over your logged-in subscription (no API key). This is
 # the capacity-bound default; it needs the `claude` CLI on PATH at call time.
@@ -2501,7 +2507,7 @@ events_path: events.jsonl
 #
 # See docs/llm.md for the full setup guide.
 # ---------------------------------------------------------------------------
-# Providers: agent-sdk | codex | harness | openai | anthropic | bedrock | custom
+# Providers: agent-sdk | codex | agy | harness | openai | anthropic | bedrock | custom
 llm_provider:                       # blank = agent-sdk
 llm_fallback: false                 # env auto-detect also requires llm_allow_api: true
 llm_allow_api: false                # explicit permission for any API provider

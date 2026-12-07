@@ -36,6 +36,8 @@ _API_ENV_VARS = (
     "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "CUSTOM_LLM_API_KEY",
     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
     "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+    "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+    "ANTIGRAVITY_API_KEY",
 )
 
 
@@ -71,16 +73,18 @@ def claude_subscription_env(extra: Mapping[str, str] | None = None) -> dict[str,
 
 
 def require_subscription(
-    provider: Literal["codex", "claude"], *, env: Mapping[str, str], cwd: Path
+    provider: Literal["codex", "claude", "agy"], *, env: Mapping[str, str], cwd: Path
 ) -> str:
-    """Check the CLI's public login status without exposing account metadata."""
+    """Check the CLI's public login/install status without exposing account metadata."""
     executable = shutil.which(provider, path=env.get("PATH"))
     if executable is None:
         raise SubscriptionError(f"Install the {provider} CLI and sign in to its subscription.")
-    command = (
-        [executable, "login", "status"] if provider == "codex"
-        else [executable, "--setting-sources", "", "auth", "status"]
-    )
+    if provider == "codex":
+        command = [executable, "login", "status"]
+    elif provider == "agy":
+        command = [executable, "--version"]
+    else:
+        command = [executable, "--setting-sources", "", "auth", "status"]
     try:
         result = subprocess.run(
             command, env=dict(env), cwd=cwd, capture_output=True, text=True,
@@ -88,6 +92,8 @@ def require_subscription(
         )
         if provider == "codex":
             valid = "Logged in using ChatGPT" in result.stdout + result.stderr
+        elif provider == "agy":
+            valid = bool((result.stdout + result.stderr).strip())
         else:
             status = json.loads(result.stdout)
             valid = (
@@ -102,7 +108,7 @@ def require_subscription(
     if result.returncode != 0 or not valid:
         raise SubscriptionError(
             f"{provider} requires subscription login; API authentication is not allowed "
-            "on this provider. Sign in to ChatGPT/Claude and retry."
+            "on this provider. Sign in to ChatGPT/Claude/Antigravity and retry."
         )
     return executable
 
@@ -334,3 +340,168 @@ def run_codex(
     except OSError as exc:
         raise SubscriptionError("Could not run the Codex subscription CLI.") from exc
     return parse_codex_events(stdout, allow_tools=allow_tools)
+
+
+def parse_agy_events(output: str) -> CodexResult:
+    """Parse Antigravity stream-json output fail-closed until a final result event."""
+    result = CodexResult(text="")
+    raw_events, raw_events_truncated = _bounded_events(output)
+    last_result: dict[str, Any] | None = None
+    reported_failure = False
+    try:
+        for line in output.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            event = json.loads(stripped)
+            if not isinstance(event, dict):
+                raise ValueError("event must be an object")
+            result.events.append(event)
+            kind = event.get("event") or event.get("type")
+            if kind == "error" or event.get("is_error") is True:
+                reported_failure = True
+            sid = event.get("session_id") or event.get("sessionId")
+            if isinstance(sid, str) and sid:
+                result.session_id = sid
+            if kind == "result":
+                nested = event.get("result")
+                last_result = nested if isinstance(nested, dict) else event
+        if last_result is not None:
+            if last_result.get("is_error") is True:
+                reported_failure = True
+            sid = last_result.get("session_id") or last_result.get("sessionId")
+            if isinstance(sid, str) and sid:
+                result.session_id = sid
+            structured = last_result.get("structured_output")
+            if structured is not None:
+                result.text = structured if isinstance(structured, str) else json.dumps(structured)
+            else:
+                text = last_result.get("response") or last_result.get("text")
+                if isinstance(text, str):
+                    result.text = text
+            usage = last_result.get("usage")
+            if usage is not None:
+                if not isinstance(usage, dict):
+                    raise ValueError("usage must be an object")
+                inp = usage.get("input_tokens", 0)
+                cached = usage.get("cached_input_tokens", usage.get("cache_read_input_tokens", 0))
+                out = usage.get("output_tokens", 0)
+                if any(type(n) is not int or n < 0 for n in (inp, cached, out)):
+                    raise ValueError("invalid token counts")
+                result.input_tokens = inp
+                result.cached_input_tokens = cached
+                result.output_tokens = out
+            elif isinstance(last_result.get("modelUsage"), dict):
+                for stats in last_result["modelUsage"].values():
+                    if not isinstance(stats, dict):
+                        raise ValueError("modelUsage entry must be an object")
+                    inp = stats.get("inputTokens", stats.get("input_tokens", 0))
+                    cached = stats.get("cacheReadInputTokens", stats.get("cached_input_tokens", 0))
+                    out = stats.get("outputTokens", stats.get("output_tokens", 0))
+                    if any(type(n) is not int or n < 0 for n in (inp, cached, out)):
+                        raise ValueError("invalid token counts")
+                    result.input_tokens += inp
+                    result.cached_input_tokens += cached
+                    result.output_tokens += out
+            result.num_turns = 1
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SubscriptionError(
+            "Antigravity returned malformed completion events.",
+            raw_events=raw_events, raw_events_truncated=raw_events_truncated,
+            parsed_result=result,
+        ) from exc
+    if reported_failure:
+        raise SubscriptionError(
+            "Antigravity reported an unsuccessful turn; no output accepted.",
+            raw_events=raw_events, raw_events_truncated=raw_events_truncated,
+            parsed_result=result,
+        )
+    if last_result is None or not result.text.strip():
+        raise SubscriptionError(
+            "Antigravity returned no completed final answer.",
+            raw_events=raw_events, raw_events_truncated=raw_events_truncated,
+            parsed_result=result,
+        )
+    return result
+
+
+def run_agy(
+    prompt: str, *, cwd: Path, model: str | None = None,
+    reasoning_effort: ReasoningEffort = "medium", timeout: float = 300,
+    system: str | None = None, extra_env: Mapping[str, str] | None = None,
+) -> CodexResult:
+    """Run Antigravity (`agy`) using its logged-in subscription, never an API key."""
+    if model is not None:
+        cleaned_model = model.strip()
+        if (not cleaned_model or cleaned_model.startswith("-")
+                or any(ch in cleaned_model for ch in ("\r", "\n", "\0"))):
+            raise SubscriptionError("Invalid Antigravity model name.")
+        model = cleaned_model
+    if (reasoning_effort not in REASONING_EFFORTS
+            or not math.isfinite(timeout) or timeout <= 0):
+        raise SubscriptionError("Invalid Antigravity reasoning effort or timeout.")
+    env = subscription_env(extra_env)
+    executable = require_subscription("agy", env=env, cwd=cwd)
+    command = [
+        executable,
+        "--mode", "plan",
+        "--sandbox",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--disable-slash-commands",
+        "--settings", '{"enableTerminalSandbox":true}',
+        "--effort", reasoning_effort,
+    ]
+    if model is not None:
+        command.extend(["--model", model])
+    combined_prompt = f"{system.strip()}\n\n{prompt}" if system and system.strip() else prompt
+    stdin_payload = json.dumps({"event": "user", "message": {"content": combined_prompt}}) + "\n"
+    try:
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdout_file, \
+                tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stderr_file, \
+                tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stdin_file:
+            stdin_file.write(stdin_payload)
+            stdin_file.seek(0)
+            process = subprocess.Popen(
+                command, env=env, cwd=cwd, stdin=stdin_file, stdout=stdout_file,
+                stderr=stderr_file, text=True, encoding="utf-8",
+                start_new_session=os.name != "nt",
+            )
+            try:
+                process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    _terminate_process_tree(process, windows=os.name == "nt")
+                except Exception as cleanup_error:
+                    raw_events, truncated = _bounded_stdout(stdout_file)
+                    raise SubscriptionError(
+                        "Antigravity subscription request timed out; process-tree cleanup also failed.",
+                        raw_events=raw_events, raw_events_truncated=truncated,
+                    ) from cleanup_error
+                raw_events, truncated = _bounded_stdout(stdout_file)
+                raise SubscriptionError(
+                    "Antigravity subscription request timed out.", raw_events=raw_events,
+                    raw_events_truncated=truncated,
+                ) from None
+            except BaseException as error:
+                try:
+                    _terminate_process_tree(process, windows=os.name == "nt")
+                except Exception as cleanup_error:
+                    error.add_note(f"Antigravity process-tree cleanup also failed: {cleanup_error}")
+                raise
+            stdout, truncated = _bounded_stdout(stdout_file)
+            if process.returncode != 0:
+                raise SubscriptionError(
+                    f"Antigravity subscription request failed (exit {process.returncode}); "
+                    "verify subscription access and model availability.", raw_events=stdout,
+                    raw_events_truncated=truncated,
+                )
+            if stdout is None or truncated:
+                state = "unavailable" if stdout is None else "truncated"
+                raise SubscriptionError(
+                    f"Antigravity subscription stdout was {state}; no completion accepted.",
+                    raw_events=stdout, raw_events_truncated=truncated,
+                )
+    except OSError as exc:
+        raise SubscriptionError("Could not run the Antigravity subscription CLI.") from exc
+    return parse_agy_events(stdout)
