@@ -187,11 +187,20 @@ def schema_diagnostic_from_exception(exc: Exception) -> SchemaDiagnostic:
         engine_version = "unknown"
 
     if code == "schema_probe_failed":
-        remediation_code = "retry_or_upgrade"
-        guidance = (
-            "Retry when state is idle; if it persists, upgrade anvil-state and "
-            "restart the CLI, harness, and MCP server. Do not delete state."
-        )
+        if getattr(exc, "remediation_code", None) == "migrate_active_claims":
+            remediation_code = "migrate_active_claims"
+            guidance = (
+                "Active task or bundle claims block automatic schema upgrade. "
+                "Finish or release them on a compatible engine, or stop older-engine "
+                "writers and run `anvil migrate state --yes --allow-active-claims`. "
+                "Do not delete state."
+            )
+        else:
+            remediation_code = "retry_or_upgrade"
+            guidance = (
+                "Retry when state is idle; if it persists, upgrade anvil-state and "
+                "restart the CLI, harness, and MCP server. Do not delete state."
+            )
     elif direction == "newer":
         remediation_code = "upgrade_engine"
         guidance = (
@@ -1709,6 +1718,7 @@ def _open_backend(
     *,
     schema_probe: BoundedSchemaProbe | None = None,
     project_root: Path | None = None,
+    allow_active_claims_migration: bool = False,
 ) -> SqliteBackend:
     """Instantiate a SqliteBackend, call initialize(), and return it.
 
@@ -1749,6 +1759,7 @@ def _open_backend(
             events_storage=read_events_storage(state_dir / "config.yaml"),
             schema_probe_fn=bounded_probe,
             project_root=project_root,
+            allow_active_claims_migration=allow_active_claims_migration,
         )
         backend.initialize()
     finally:

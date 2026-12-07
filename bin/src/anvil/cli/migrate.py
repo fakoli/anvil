@@ -18,8 +18,10 @@ Two distinct, independent migrations live here:
   framework — it surfaces the migration the engine already performs.
 
 Both are dry-run by default (``--yes`` applies) and both refuse while claims
-are active: a mid-flight agent is about to append events / read the
+are active by default: a mid-flight agent is about to append events / read the
 projection, and rewriting it out from under the agent corrupts its next write.
+``migrate state --allow-active-claims`` overrides that refusal once older-engine
+writers have stopped, upgrading the schema while preserving active custody.
 """
 
 from __future__ import annotations
@@ -644,9 +646,18 @@ def migrate_state(
         "--yes",
         help="Apply the migration. Without this flag this is a dry run.",
     ),
+    allow_active_claims: bool = typer.Option(  # noqa: B008
+        False,
+        "--allow-active-claims",
+        help=(
+            "Allow migrating an older schema while task or bundle claims are "
+            "active. Preserves active custody without releasing or expiring "
+            "claims; use only after confirming older-engine writers have stopped."
+        ),
+    ),
     json_output: bool = JSON_OPTION,
 ) -> None:
-    """Preview or apply an idle-State upgrade under the engine's writer lock."""
+    """Preview or apply a state.db schema upgrade under the engine's writer lock."""
     from anvil.cli._helpers import BoundedSchemaProbe
     from anvil.state.sqlite import SqliteBackend, _schema_initialization_lock
 
@@ -664,15 +675,26 @@ def migrate_state(
         with _schema_initialization_lock(
             str(db_path), str(events_path), create_missing_log=False,
         ):
-            _migrate_state_locked(state_dir, schema_probe, yes=yes, json_output=json_output)
+            _migrate_state_locked(
+                state_dir,
+                schema_probe,
+                yes=yes,
+                allow_active_claims=allow_active_claims,
+                json_output=json_output,
+            )
     finally:
         schema_probe.close()
 
 
 def _migrate_state_locked(
-    state_dir: Path, schema_probe: BoundedSchemaProbe, *, yes: bool, json_output: bool
+    state_dir: Path,
+    schema_probe: BoundedSchemaProbe,
+    *,
+    yes: bool,
+    allow_active_claims: bool = False,
+    json_output: bool,
 ) -> None:
-    """Own preflight, backup and apply as one operation against an idle log."""
+    """Own preflight, backup and apply as one operation against a quiesced log."""
     from anvil.state.backend import SchemaMismatch
     from anvil.state.sqlite import SqliteBackend
 
@@ -719,17 +741,21 @@ def _migrate_state_locked(
     # Replay a private authority-log copy; opening live State here would migrate
     # before the active task and bundle custody check had completed.
     try:
-        active_ids = _active_claim_ids_without_migrating(state_dir, db_path)
+        active_ids = _active_claim_ids_without_migrating(
+            state_dir, db_path, verify_authority=allow_active_claims,
+        )
     except BaseException:
         schema_probe.close()
         raise
-    if active_ids:
+    if active_ids and not allow_active_claims:
         schema_probe.close()
         ids = ", ".join(sorted(active_ids))
         msg = (
             f"{len(active_ids)} active claim(s) ({ids}). Release or finish them "
             "first — a schema migration rewrites the projection a mid-flight "
-            "agent is about to read and append to."
+            "agent is about to read and append to. If all older-engine writers "
+            "have stopped and you want to migrate while preserving active claims, "
+            "re-run with --allow-active-claims."
         )
         if json_output:
             fail(command, msg, code="active_claims")
@@ -763,21 +789,31 @@ def _migrate_state_locked(
     if not yes:
         schema_probe.close()
         if json_output:
-            emit_success(
-                command,
-                {
-                    "migrated": False,
-                    "from_version": from_version,
-                    "to_version": SCHEMA_VERSION,
-                    "applied": False,
-                    "backup": str(backup_path),
-                },
-            )
+            dry_run_data: dict[str, Any] = {
+                "migrated": False,
+                "from_version": from_version,
+                "to_version": SCHEMA_VERSION,
+                "applied": False,
+                "backup": str(backup_path),
+            }
+            if active_ids:
+                dry_run_data["active_claims"] = active_ids
+            emit_success(command, dry_run_data)
             return
         typer.echo(f"Schema migration  : v{from_version} -> v{SCHEMA_VERSION}")
         typer.echo(f"Will back up      : {db_path}")
         typer.echo(f"            to    : {backup_path}")
-        typer.echo("\nDry run — nothing written. Re-run with --yes to apply.")
+        if active_ids:
+            typer.echo(
+                f"Active claims     : {', '.join(active_ids)} "
+                "(will be preserved; confirm older-engine writers have stopped)"
+            )
+            typer.echo(
+                "\nDry run — nothing written. Re-run with --yes "
+                "--allow-active-claims to apply."
+            )
+        else:
+            typer.echo("\nDry run — nothing written. Re-run with --yes to apply.")
         return
 
     created_artifacts: list[Path] = []
@@ -809,7 +845,11 @@ def _migrate_state_locked(
         raise
 
     try:
-        backend = _open_backend(state_dir, schema_probe=schema_probe)
+        backend = _open_backend(
+            state_dir,
+            schema_probe=schema_probe,
+            allow_active_claims_migration=allow_active_claims,
+        )
     except SchemaMismatch:
         # Compatibility refusal happens before live mutation. Remove only the
         # backup artifacts created by this attempt, then let the root boundary
@@ -824,19 +864,21 @@ def _migrate_state_locked(
         backend.close()
 
     if json_output:
-        emit_success(
-            command,
-            {
-                "migrated": True,
-                "from_version": from_version,
-                "to_version": to_version,
-                "applied": True,
-                "backup": str(backup_path),
-                "backup_artifacts": [str(path) for path in created_artifacts],
-            },
-        )
+        applied_data: dict[str, Any] = {
+            "migrated": True,
+            "from_version": from_version,
+            "to_version": to_version,
+            "applied": True,
+            "backup": str(backup_path),
+            "backup_artifacts": [str(path) for path in created_artifacts],
+        }
+        if active_ids:
+            applied_data["active_claims"] = active_ids
+        emit_success(command, applied_data)
         return
     typer.echo(f"Migrated state.db v{from_version} -> v{to_version}.")
+    if active_ids:
+        typer.echo(f"Preserved active claims: {', '.join(active_ids)}.")
     typer.echo(f"Backup written to {backup_path}.")
     typer.echo(
         "Re-running `anvil migrate state` is now a no-op. Delete the "
@@ -868,7 +910,9 @@ def _backup_database(db_path: Path, backup_path: Path) -> None:
     check_deadline(0, 0, 0)
 
 
-def _active_claim_ids_without_migrating(state_dir: Path, db_path: Path) -> list[str]:
+def _active_claim_ids_without_migrating(
+    state_dir: Path, db_path: Path, *, verify_authority: bool = False,
+) -> list[str]:
     """Share normal-open's canonical custody check without opening live State."""
     from anvil.config import read_events_storage
     from anvil.state.sqlite import _schema_upgrade_active_claim_ids
@@ -877,6 +921,7 @@ def _active_claim_ids_without_migrating(state_dir: Path, db_path: Path) -> list[
         str(db_path),
         str(state_dir / "events.jsonl"),
         read_events_storage(state_dir / "config.yaml"),
+        verify_authority=verify_authority,
     )
 
 

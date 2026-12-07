@@ -174,7 +174,7 @@ remaining layers.
 
 These appear on the root `anvil` invocation, before any subcommand.
 
-- `--version`, `-V` — print the version (e.g. `anvil 0.6.30 (schema 27)`) and exit.
+- `--version`, `-V` — print the version (e.g. `anvil 0.6.31 (schema 27)`) and exit.
 - `--help` — show root help and exit. Listing the registered commands and
   sub-apps; equivalent to `anvil` with no arguments
   (`no_args_is_help=True`).
@@ -2620,7 +2620,8 @@ All five accept `--json`.
   Schema-only upgrades remain a separate operation and never convert event bytes.
 - `anvil migrate state` — Upgrade `.anvil/state.db` to the current engine
   schema version, backing it up first (dry-run by default; `--yes`
-  applies; `--json`).
+  applies; `--allow-active-claims` preserves active custody once older-engine
+  writers have stopped; `--json`).
 - `anvil migrate-workspace` — One-time copy of legacy in-repo `.anvil/`
   state into the HOME-workspace layout; never clobbers an existing
   workspace, copies rather than moves (dry-run by default; `--yes` applies;

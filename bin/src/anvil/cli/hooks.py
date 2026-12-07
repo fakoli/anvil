@@ -521,7 +521,13 @@ def _render_schema_mismatch_context(status_line: str, language: str) -> str:
         path_probe.status == "ok" and path_probe.schema_version == database_schema
     )
     if matched.group("code") == "schema_probe_failed":
-        actions.append("retry when state is idle")
+        if matched.group("remediation") == "migrate_active_claims":
+            actions.append(
+                "finish/release active claims or stop older-engine writers and "
+                "run `anvil migrate state --yes --allow-active-claims`"
+            )
+        else:
+            actions.append("retry when state is idle")
         if path_probe.status != "ok":
             actions.append("repair the PATH anvil-state installation")
     elif path_matches_database:
