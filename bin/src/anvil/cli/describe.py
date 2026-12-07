@@ -288,7 +288,7 @@ def build_manifest() -> dict[str, Any]:
           "api_version": "26",
           "engine_version": "0.6.31",
           "display_version": "0.6.31",
-          "schema_version": 27,
+          "schema_version": 28,
           "envelope": "v1.24",
           "build_kind": "release_artifact",
           "commit": "abcdef123456",

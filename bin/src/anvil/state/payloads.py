@@ -56,6 +56,7 @@ from anvil.state.models import (
     ReviewDecision,
     RootSetClaimBinding,
     TaskClosure,
+    TaskPriority,
     TaskRejectionProvenance,
 )
 from anvil.timing_receipts import CommandTimingReceipt
@@ -729,6 +730,62 @@ class TaskClosedPayload(BaseModel):
     expected_status: str
     expected_updated_at: datetime.datetime
     closure: TaskClosure
+
+
+class TaskRevisedPayload(BaseModel):
+    """Append-only CAS task specification revision (v28+)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: str
+    expected_revision: StrictInt = Field(ge=1)
+    expected_status: str
+    expected_updated_at: datetime.datetime
+    revision: StrictInt = Field(ge=2)
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    description: str | None = Field(default=None, max_length=65_536)
+    priority: TaskPriority | None = None
+    acceptance_criteria: list[str] | None = Field(default=None, max_length=256)
+    verification_commands: list[str] | None = Field(default=None, max_length=64)
+    likely_files: list[str] | None = Field(default=None, max_length=256)
+    note: str | None = Field(default=None, max_length=4096)
+
+    @model_validator(mode="after")
+    def _validate_revision_fields(self) -> TaskRevisedPayload:
+        if self.expected_updated_at.tzinfo is None:
+            raise ValueError("expected_updated_at must be timezone-aware UTC")
+        if self.revision != self.expected_revision + 1:
+            raise ValueError("revision must equal expected_revision + 1")
+        if all(
+            value is None
+            for value in (
+                self.title,
+                self.description,
+                self.priority,
+                self.acceptance_criteria,
+                self.verification_commands,
+                self.likely_files,
+            )
+        ):
+            raise ValueError("task.revised must modify at least one task field")
+        if self.title is not None and (not self.title.strip() or "\x00" in self.title):
+            raise ValueError("title must be non-empty and free of NUL bytes")
+        if self.description is not None and "\x00" in self.description:
+            raise ValueError("description must not contain NUL bytes")
+        if self.note is not None and "\x00" in self.note:
+            raise ValueError("note must not contain NUL bytes")
+        for field_name, items in (
+            ("acceptance_criteria", self.acceptance_criteria),
+            ("verification_commands", self.verification_commands),
+            ("likely_files", self.likely_files),
+        ):
+            if items is not None:
+                for item in items:
+                    if not item.strip() or "\x00" in item:
+                        raise ValueError(
+                            f"{field_name} entries must be non-empty and free of NUL bytes"
+                        )
+        return self
 
 
 class TaskDeletedPayload(BaseModel):
@@ -2243,6 +2300,7 @@ __all__ = [
     "TaskDependencyEditPayload",
     "TaskDeletedPayload",
     "TaskExpandedPayload",
+    "TaskRevisedPayload",
     "TaskScoredPayload",
     "TaskStatusChangedPayload",
     "TaskSyncedFromRemotePayload",

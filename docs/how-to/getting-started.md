@@ -40,7 +40,7 @@ The install registers five hooks, wires the MCP server, and makes the five plugi
 
 ```bash
 anvil --version
-# → anvil 0.6.31 (schema 27)
+# → anvil 0.6.31 (schema 28)
 ```
 
 A plugin or source-checkout install shows a `+…` build suffix after the
@@ -322,7 +322,7 @@ PRD:           approved
 Tasks:         1 total (0 ready, 0 claimed, 0 in_progress, 0 needs_review, 0 blocked, 1 done)
 Active claims: 0
 Sync:          off
-Schema:        27
+Schema:        28
 ```
 
 The work packet under `.anvil/packets/T001.md` is the contract that drove the work. For the full picture of how transitions, gates, claims, and the event log fit together, see [`../architecture.md`](../architecture.md).
@@ -438,7 +438,7 @@ if ($status.ok) {
 ```
 
 `anvil --version` identifies the CLI engine and supported schema, for example
-`anvil 0.6.31 (schema 27)`. `schema_version` is that engine schema.
+`anvil 0.6.31 (schema 28)`. `schema_version` is that engine schema.
 `db_schema_version` (shown as `pre_open_database_schema`) is the database stamp
 observed before the backend opens. If the command succeeds with a lower
 pre-open value, that same call completed a supported migration; rerun the

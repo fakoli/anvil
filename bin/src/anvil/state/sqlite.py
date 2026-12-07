@@ -80,6 +80,7 @@ from anvil.state.models import (
     MAX_CLAIM_COMMAND_PROOF_BATCH_ITEMS,
     PRD,
     TERMINAL_BUNDLE_STATUSES,
+    TERMINAL_TASK_STATUSES,
     BundleClaim,
     BundleReviewPolicy,
     BundleReviewVerdict,
@@ -100,6 +101,7 @@ from anvil.state.models import (
     PRDAssumption,
     Project,
     ProofKind,
+    ProofRequirement,
     RejectionCategory,
     RejectionProcessPredicate,
     RejectionQualityFinding,
@@ -112,6 +114,7 @@ from anvil.state.models import (
     SyncMapping,
     Task,
     TaskRejectionProvenance,
+    TaskStatus,
     Verification,
     claim_command_semantic_projection,
     hook_command_semantic_digest,
@@ -161,6 +164,7 @@ from anvil.state.payloads import (
     TaskDeletedPayload,
     TaskDependenciesBatchEditedPayload,
     TaskExpandedPayload,
+    TaskRevisedPayload,
     TaskScoredPayload,
     TaskStatusChangedPayload,
     TaskSyncedFromRemotePayload,
@@ -5498,6 +5502,16 @@ class SqliteBackend:
             raise
         conn.execute("COMMIT")
 
+    def _m_to_v28(self, conn: sqlite3.Connection) -> None:
+        """v27 -> v28: add monotonic tasks.revision for task.revised events."""
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            self._ensure_task_revision_column(conn)
+        except BaseException:
+            self._safe_rollback(conn)
+            raise
+        conn.execute("COMMIT")
+
     _MIGRATIONS: list[tuple[int, Any]] = [
         (2, _m_to_v3),
         (3, _m_to_v4),
@@ -5524,7 +5538,20 @@ class SqliteBackend:
         (24, _m_to_v25),
         (25, _m_to_v26),
         (26, _m_to_v27),
+        (27, _m_to_v28),
     ]
+
+    @staticmethod
+    def _ensure_task_revision_column(conn: sqlite3.Connection) -> None:
+        """ALTER tasks ADD COLUMN revision if it is missing (v28, idempotent)."""
+        try:
+            conn.execute(
+                "ALTER TABLE tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 "
+                "CHECK (revision >= 1)"
+            )
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e).lower():
+                raise
 
     @staticmethod
     def _ensure_evidence_observed_files_column(conn: sqlite3.Connection) -> None:
@@ -6724,6 +6751,9 @@ class SqliteBackend:
             ),
             "task.closed": ActionSpec(
                 TaskClosedPayload, self._check_task_closed, self._write_task_closed,
+            ),
+            "task.revised": ActionSpec(
+                TaskRevisedPayload, self._check_task_revised, self._write_task_revised,
             ),
             # v1.15.0 — orphan cleanup on re-parse.
             "task.deleted": ActionSpec(
@@ -12245,6 +12275,147 @@ class SqliteBackend:
              payload.expected_status),
         )
 
+    def _validate_task_revised_state(
+        self,
+        conn: sqlite3.Connection,
+        payload: TaskRevisedPayload,
+        event: EventDraft | Event,
+        now: datetime.datetime,
+    ) -> Task:
+        from anvil.actors import canonicalize_new_actor
+
+        if event.target_kind != "task" or event.target_id != payload.task_id:
+            raise EventRejected("task revision target mismatch")
+        if canonicalize_new_actor(event.actor) != event.actor:
+            raise EventRejected("task revision actor must be canonical")
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (payload.task_id,)).fetchone()
+        if row is None:
+            raise EventRejected("task revision target not found")
+        task = self._row_to_task(row, conn)
+        if task.status in TERMINAL_TASK_STATUSES or task.status == TaskStatus.needs_review:
+            raise EventRejected(
+                "task_revision_refused: cannot revise task while under review or terminal"
+            )
+        if (
+            task.revision != payload.expected_revision
+            or task.status.value != payload.expected_status
+            or task.updated_at != payload.expected_updated_at
+        ):
+            raise EventRejected(
+                "stale_task: task changed since last read; refresh before saving revision"
+            )
+        claims, bundle_owned = self.task_action_context(task.id)
+        if bundle_owned:
+            raise EventRejected(
+                "task_revision_refused: task belongs to a non-terminal execution bundle"
+            )
+        if any(claim.root_set is not None for claim in claims):
+            raise EventRejected(
+                "task_revision_refused: root-set tasks cannot be revised inline"
+            )
+        active = [
+            claim
+            for claim in claims
+            if claim.status == ClaimStatus.active and claim.lease_expires_at > now
+        ]
+        if active:
+            if (
+                len(active) != 1
+                or active[0].claimed_by != event.actor
+                or active[0].bundle_claim_id is not None
+            ):
+                raise EventRejected(
+                    "task_revision_refused: task is actively claimed by another actor or bundle"
+                )
+        if (
+            payload.verification_commands is not None
+            and task.verification.profile_binding is not None
+        ):
+            raise EventRejected(
+                "task_revision_refused: cannot revise verification commands bound to a profile"
+            )
+        return task
+
+    def _check_task_revised(
+        self, conn: sqlite3.Connection, payload: TaskRevisedPayload, event: EventDraft,
+    ) -> None:
+        self._validate_task_revised_state(conn, payload, event, self._clock.now())
+
+    def _write_task_revised(
+        self, conn: sqlite3.Connection, payload: TaskRevisedPayload, event: Event,
+    ) -> None:
+        if self._replaying:
+            try:
+                task = self._validate_task_revised_state(conn, payload, event, event.timestamp)
+            except EventRejected:
+                return
+        else:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (payload.task_id,)).fetchone()
+            if row is None:
+                raise TransactionAborted("task disappeared before task.revised write")
+            task = self._row_to_task(row, conn)
+
+        verification = task.verification
+        if payload.verification_commands is not None:
+            non_cmd_proofs = [
+                proof
+                for proof in task.verification.required_proofs
+                if proof.kind is not ProofKind.command
+            ]
+            cmd_proofs = [
+                ProofRequirement(
+                    kind=ProofKind.command,
+                    command=cmd,
+                    passing_exit_codes=[0],
+                    label=f"`{cmd}` exits 0",
+                )
+                for cmd in payload.verification_commands
+            ]
+            verification = Verification.model_validate(
+                {
+                    **task.verification.model_dump(mode="json"),
+                    "commands": list(payload.verification_commands),
+                    "required_proofs": [
+                        p.model_dump(mode="json") for p in [*non_cmd_proofs, *cmd_proofs]
+                    ],
+                }
+            )
+
+        updated_title = payload.title if payload.title is not None else task.title
+        updated_description = (
+            payload.description if payload.description is not None else task.description
+        )
+        updated_priority = (
+            payload.priority.value if payload.priority is not None else task.priority.value
+        )
+        updated_criteria = (
+            payload.acceptance_criteria
+            if payload.acceptance_criteria is not None
+            else task.acceptance_criteria
+        )
+        updated_likely_files = (
+            payload.likely_files if payload.likely_files is not None else task.likely_files
+        )
+        conn.execute(
+            "UPDATE tasks SET title = ?, description = ?, priority = ?, "
+            "acceptance_criteria = ?, verification = ?, likely_files = ?, "
+            "revision = ?, updated_at = ? "
+            "WHERE id = ? AND revision = ? AND status = ?",
+            (
+                updated_title,
+                updated_description,
+                updated_priority,
+                json.dumps(updated_criteria),
+                verification.model_dump_json(),
+                json.dumps(updated_likely_files),
+                payload.revision,
+                event.timestamp.isoformat(),
+                payload.task_id,
+                payload.expected_revision,
+                payload.expected_status,
+            ),
+        )
+
     # ------------------------------------------------------------------
     # v1.15.0 handlers — orphan cleanup on PRD re-parse
     # ------------------------------------------------------------------
@@ -15532,6 +15703,8 @@ class SqliteBackend:
         # NULL (pre-backfill) means "no claims". Drop so the default applies.
         if d.get("claims") is None:
             d.pop("claims", None)
+        if d.get("revision") is None:
+            d.pop("revision", None)
         for col in ("scores", "verification", "closure"):
             if isinstance(d.get(col), str):
                 d[col] = json.loads(d[col])

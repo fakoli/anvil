@@ -13,9 +13,14 @@ from anvil.state.models import (
     EventDraft,
     Task,
     TaskClosure,
+    TaskPriority,
     TaskStatus,
 )
-from anvil.state.payloads import TaskClosedPayload, TaskTransitionedPayload
+from anvil.state.payloads import (
+    TaskClosedPayload,
+    TaskRevisedPayload,
+    TaskTransitionedPayload,
+)
 from anvil.state.transitions import (
     TransitionError,
     task_drafted_to_reviewed,
@@ -112,5 +117,58 @@ def transition_task(
     if task is None:
         raise TransactionAborted(
             "task disappeared after transition append; the event may already be durable"
+        )
+    return task
+
+
+def revise_task(
+    backend: Backend,
+    task_id: str,
+    actor: str,
+    *,
+    expected_revision: int,
+    expected_status: str,
+    expected_updated_at: str | datetime,
+    title: str | None = None,
+    description: str | None = None,
+    priority: TaskPriority | str | None = None,
+    acceptance_criteria: list[str] | None = None,
+    verification_commands: list[str] | None = None,
+    likely_files: list[str] | None = None,
+    note: str | None = None,
+) -> Task:
+    """Append one CAS-checked task.revised specification update."""
+    actor = canonicalize_new_actor(actor)
+    now = datetime.now(UTC)
+    payload = TaskRevisedPayload.model_validate(
+        {
+            "task_id": task_id,
+            "expected_revision": expected_revision,
+            "expected_status": expected_status,
+            "expected_updated_at": expected_updated_at,
+            "revision": expected_revision + 1,
+            "title": title,
+            "description": description,
+            "priority": priority,
+            "acceptance_criteria": acceptance_criteria,
+            "verification_commands": verification_commands,
+            "likely_files": likely_files,
+            "note": note,
+        }
+    )
+    backend.append(
+        EventDraft(
+            timestamp=now,
+            actor=actor,
+            action="task.revised",
+            target_kind="task",
+            target_id=task_id,
+            payload_json=payload.model_dump(mode="json"),
+        )
+    )
+    task = backend.get_task(task_id)
+    if task is None:
+        raise TransactionAborted(
+            "task disappeared after revision append; the event may already be durable"
         )
     return task

@@ -97,12 +97,14 @@ Version history
   The nullable additive column preserves unscoped bundle history.
 - v26: combined withdrawal and Kanban engine semantics; older readers fail closed.
 - v27: persisted git-observed changed files on submitted evidence (#299).
+- v28: versioned inline task revisions (task.revised) — tasks gains monotonic
+  revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1).
 """
 
 from __future__ import annotations
 
-# Schema 26 readers lack observed_files column semantics on evidence.
-SCHEMA_VERSION: int = 27
+# Schema 27 readers lack tasks.revision and task.revised semantics.
+SCHEMA_VERSION: int = 28
 
 
 def get_schema_version() -> int:
@@ -242,6 +244,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     likely_files         TEXT NOT NULL DEFAULT '[]',
     claims               TEXT NOT NULL DEFAULT '[]',
     parent_task_id       TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+    revision             INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
     created_at           TEXT NOT NULL,
     updated_at           TEXT NOT NULL
 );
@@ -518,7 +521,7 @@ CREATE TABLE IF NOT EXISTS conflict_groups (
 -- Informational only: ``_apply_ddl`` strips this line and stamps the version
 -- from ``SCHEMA_VERSION`` at runtime, but keep it in lockstep with the constant
 -- so anyone running this DDL by hand gets the right version.
-PRAGMA user_version = 27;
+PRAGMA user_version = 28;
 """
 
 

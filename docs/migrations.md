@@ -40,6 +40,7 @@ changes don't actually need a migration in the SQL sense; we just bump
 | v25     | Scoped bundle execution | Adds nullable `bundle_claims.expected_scope_digest` to the winning claim. |
 | v26     | Combined withdrawal and Kanban engine | Integrates v23 withdrawal semantics with v24/v25; fences older readers that cannot understand both lines. |
 | v27     | Observed changed files on evidence (issue #299) | `evidence` adds nullable `observed_files TEXT` storing the git-observed changed-file list captured at submission. Pre-v27 evidence rows and skipped observations keep `NULL` (`None`). |
+| v28     | Inline CAS task revisions (`task.revised`) | `tasks` adds `revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1)` for versioned inline task specification edits. Pre-v28 tasks backfill to `revision = 1`. |
 
 Canonical PRD titles require no new schema migration: `prds.title` has existed
 since v7. Historical rows and legacy events that have no title remain `""`;
@@ -205,7 +206,7 @@ does not inspect repositories or fabricate a multi-root authority.
 > the earliest upgrades, written when each was the newest schema. The "legacy
 > v1.x" labels are release numbers from before the version reset to 0.x. A
 > current engine does not stop at these versions: it runs the whole ladder
-> through the current `SCHEMA_VERSION` (27).
+> through the current `SCHEMA_VERSION` (28).
 
 The schema diff from v1/v2 to v3 is **purely additive**:
 
@@ -236,7 +237,7 @@ prints the current schema version:
 
 ```bash
 $ sqlite3 "$(anvil status --path-only)/state.db" "PRAGMA user_version;"
-27
+28
 ```
 
 If the version is still lower after a normal state command has opened the
@@ -257,7 +258,7 @@ review or approval, bundle events, or an accepted task — because changing
 event identities would break those bindings. Applying a conversion is
 POSIX-only (Windows refuses before touching state);
 `anvil migrate-events --to git --resume --yes` completes an interrupted one.
-The schema-27 release rollout uses `anvil migrate state` and preserves the
+The schema-28 release rollout uses `anvil migrate state` and preserves the
 existing event-storage format and history bytes.
 
 The v4 diff is **purely additive for local mode**: `events` gains a nullable
@@ -312,13 +313,13 @@ migrate the backend. For operators who want the migration to be deliberate,
 explicit, backed-up, dry-run-by-default command. It does **not** introduce a new
 migration framework — it runs the ordered, idempotent `_MIGRATIONS` chain from
 every supported historical version through the current `SCHEMA_VERSION`
-(currently v27, including the integrated v23 withdrawal, v24 closure, v25 scoped-grant, and v27 observed-files steps) that already lives in
+(currently v28, including the integrated v23 withdrawal, v24 closure, v25 scoped-grant, v27 observed-files, and v28 task-revision steps) that already lives in
 `SqliteBackend._check_schema_version`.
 
 ```bash
 # Inspect what would happen (dry run — mutates nothing):
 $ anvil migrate state
-Schema migration  : v3 -> v27
+Schema migration  : v3 -> v28
 Will back up      : /repo/.anvil/state.db
             to    : /repo/.anvil/state.db.pre-schema-migration.bak
 
@@ -326,7 +327,7 @@ Dry run — nothing written. Re-run with --yes to apply.
 
 # Apply it:
 $ anvil migrate state --yes
-Migrated state.db v3 -> v27.
+Migrated state.db v3 -> v28.
 Backup written to /repo/.anvil/state.db.pre-schema-migration.bak.
 
 # If active claims exist and older-engine writers have stopped:
@@ -535,6 +536,15 @@ and submissions where git observation was skipped keep `NULL` (`None`) and retai
 their exact pre-v27 `supporting_evidence_digest` and snapshot bytes during replay.
 Binding the observed list into signed `AcceptanceProof`s remains a separate
 follow-up.
+
+### v27→v28: inline CAS task revisions
+
+Adds `revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1)` to `tasks`.
+Pre-v28 tasks backfill to `revision = 1`, and `Task.model_dump` omits `revision`
+when `revision == 1` so historical `task_snapshot_revision` digests remain
+byte-identical during replay. New `task.revised` events carry CAS preconditions
+(`expected_revision`, `expected_status`, `expected_updated_at`) and advance
+`tasks.revision` monotonically under the writer lock.
 
 Before fleet promotion, rehearse each distinct State lineage from a protected
 copy. Verify complete projection preservation, unchanged authority-log bytes,
