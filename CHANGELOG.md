@@ -6,6 +6,16 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.31] - 2026-12-06
+
+### Added
+
+- Add `anvil migrate state --allow-active-claims` to resolve schema-upgrade active-claim deadlocks while preserving active-claim protection by default.
+
+### Fixed
+
+- Replace opaque `schema_probe_failed` (`database schema unknown`) errors during active-custody schema skew with actionable diagnostics naming the active claim IDs (`active_claims` in `--json`), convert corrupt event-log errors cleanly via `SchemaProbeFailed` (`corrupt_authority`), and align reverse crash-skew active-claim detection with the authoritative event log.
+
 ## [0.6.30] - 2026-12-06
 
 ### Fixed
