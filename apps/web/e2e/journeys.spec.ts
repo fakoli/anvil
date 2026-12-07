@@ -186,6 +186,8 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await expect(page.locator(".workbench-shell")).toHaveAttribute("data-theme", nextTheme);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.locator(".workbench-shell")).toHaveAttribute("data-theme", nextTheme);
+    await expect(page.locator('[data-status="connected"]')).toBeVisible();
+    await expect(page.getByText("Document public math API (updated)")).toBeVisible();
 
     // J10: Live Multi-Client SSE Sync — second page sees mutation made on first page without reload
     const page2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });

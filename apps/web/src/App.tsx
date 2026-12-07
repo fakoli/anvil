@@ -230,6 +230,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const savingRevisionRef = useRef(false);
   const loadedSnapshotRepoIdRef = useRef<string | null>(null);
   const loadedRightKeyRef = useRef<string | null>(null);
+  const lastFrontierSigRef = useRef<string | null>(null);
   const pendingJumpRef = useRef<PendingJump | null>(null);
   const casLatestTaskRef = useRef<TaskInspectionResponseV2 | null>(null);
   const casLatestPrdRef = useRef<PrdDocumentResponseV2 | null>(null);
@@ -604,15 +605,48 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   const mergeSyncedScoreJobs = useCallback((repoId: string, jobs: ScoreJobStatusV2[]) => {
     setScoreJobsByRepoId((prev) => {
+      const existing = prev[repoId] ?? [];
       const merged = [...jobs];
-      for (const local of prev[repoId] ?? []) {
+      for (const local of existing) {
         if (!merged.some((item) => item.job_id === local.job_id)) {
           merged.push(local);
         }
       }
-      return { ...prev, [repoId]: merged.slice(0, 20) };
+      const next = merged.slice(0, 20);
+      if (
+        existing.length === next.length &&
+        existing.every((item, idx) => {
+          const candidate = next[idx];
+          return (
+            candidate !== undefined &&
+            item.job_id === candidate.job_id &&
+            item.state === candidate.state &&
+            item.scored_count === candidate.scored_count &&
+            item.finished_at === candidate.finished_at &&
+            (item.expansion_queue?.length ?? 0) === (candidate.expansion_queue?.length ?? 0)
+          );
+        })
+      ) {
+        return prev;
+      }
+      return { ...prev, [repoId]: next };
     });
   }, []);
+
+  const scoreSelectedTask = useMemo(
+    () =>
+      rightMode?.kind === "task" ? { prdId: rightMode.prdId, taskId: rightMode.taskId } : null,
+    [rightMode],
+  );
+
+  const handleSyncScoreJobs = useCallback(
+    (jobs: ScoreJobStatusV2[]) => {
+      if (selectedRepoId) {
+        mergeSyncedScoreJobs(selectedRepoId, jobs);
+      }
+    },
+    [selectedRepoId, mergeSyncedScoreJobs],
+  );
 
   const activeRepoScoreJobs = selectedRepoId ? (scoreJobsByRepoId[selectedRepoId] ?? []) : [];
   const hasRunningScoreJob = activeRepoScoreJobs.some(
@@ -661,7 +695,24 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     createEventSource,
     onFrontier: (event) => {
       setFrontierLog((prev) => [event, ...prev].slice(0, 30));
-      setRefreshTick((count) => count + 1);
+      const sig = JSON.stringify(
+        event.repositories.map((repo) => [
+          repo.repository_id,
+          repo.available,
+          repo.event_count ?? null,
+          repo.frontier_sha256 ?? null,
+          repo.size_bytes ?? null,
+        ]),
+      );
+      const changed = lastFrontierSigRef.current !== sig;
+      lastFrontierSigRef.current = sig;
+      if (
+        changed &&
+        selectedRepoId !== null &&
+        loadedSnapshotRepoIdRef.current === selectedRepoId
+      ) {
+        setRefreshTick((count) => count + 1);
+      }
     },
     onScoreJob: (job) => {
       upsertScoreJob(job.repository_id, job);
@@ -693,6 +744,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     modalEpochRef.current += 1;
     loadedSnapshotRepoIdRef.current = null;
     loadedRightKeyRef.current = null;
+    lastFrontierSigRef.current = null;
     pendingJumpRef.current = null;
     modalBusyRef.current = false;
     savingRevisionRef.current = false;
@@ -2540,21 +2592,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         client={client}
         repositoryId={selectedRepoId}
         activePrdId={selectedPrdId}
-        selectedTask={
-          rightMode?.kind === "task"
-            ? { prdId: rightMode.prdId, taskId: rightMode.taskId }
-            : null
-        }
+        selectedTask={scoreSelectedTask}
         scoreJobs={activeRepoScoreJobs}
         onClose={() => setScoreModalOpen(false)}
         onPreviewScore={(req) => {
           void handleRequestScore(req);
         }}
-        onSyncScoreJobs={(jobs) => {
-          if (selectedRepoId) {
-            mergeSyncedScoreJobs(selectedRepoId, jobs);
-          }
-        }}
+        onSyncScoreJobs={handleSyncScoreJobs}
         onOpenTask={(prdId, taskId) => {
           setSelectedPrdId(prdId);
           setRightMode({ kind: "task", prdId, taskId });

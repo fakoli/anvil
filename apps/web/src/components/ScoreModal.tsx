@@ -49,6 +49,27 @@ export function ScoreModal({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const loadSeqRef = useRef(0);
+  const onSyncScoreJobsRef = useRef(onSyncScoreJobs);
+  onSyncScoreJobsRef.current = onSyncScoreJobs;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const initialScopeRef = useRef<ScoreScope>("prd");
+  initialScopeRef.current = selectedTask ? "task" : activePrdId ? "prd" : "all_prds";
+
+  useEffect(() => {
+    if (!open || !repositoryId) {
+      return;
+    }
+    const previousFocus =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    queueMicrotask(() => closeButtonRef.current?.focus());
+
+    return () => {
+      if (previousFocus && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, [open, repositoryId]);
 
   useEffect(() => {
     if (!open || !repositoryId) {
@@ -57,7 +78,9 @@ export function ScoreModal({
     const seq = ++loadSeqRef.current;
     const controller = new AbortController();
     setFormError(null);
-    setScope(selectedTask ? "task" : activePrdId ? "prd" : "all_prds");
+    setUseLlm(false);
+    setRescore(false);
+    setScope(initialScopeRef.current);
     setLoading(true);
 
     void Promise.allSettled([
@@ -86,21 +109,14 @@ export function ScoreModal({
         }
       }
       if (jobsRes.status === "fulfilled" && Array.isArray(jobsRes.value?.jobs)) {
-        onSyncScoreJobs?.(jobsRes.value.jobs);
+        onSyncScoreJobsRef.current?.(jobsRes.value.jobs);
       }
     });
 
-    const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    queueMicrotask(() => closeButtonRef.current?.focus());
-
     return () => {
       controller.abort();
-      if (previousFocus && previousFocus.isConnected) {
-        previousFocus.focus();
-      }
     };
-  }, [open, client, repositoryId, activePrdId, selectedTask, onSyncScoreJobs]);
+  }, [open, client, repositoryId]);
 
   useEffect(() => {
     if (!open) {
@@ -109,12 +125,12 @@ export function ScoreModal({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open || !repositoryId) {
     return null;

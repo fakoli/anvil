@@ -381,7 +381,30 @@ describe("Overseer controls: Score, Plan, Promote Ready, Create PRD, and Bundles
     }) as HTMLButtonElement;
     expect(openaiCard.disabled).toBe(true);
 
+    // Regression check: keeping ScoreModal open across settle & user edits must not re-fetch or wipe inputs
+    const initialHarnessesCalls = fetchMock.mock.calls.filter(([u]) =>
+      String(u).endsWith("/api/v2/harnesses"),
+    ).length;
+    const initialScoreJobListCalls = fetchMock.mock.calls.filter(([u]) =>
+      String(u).endsWith("/score/jobs"),
+    ).length;
     fireEvent.click(within(scoreDialog).getByRole("button", { name: /Codex CLI/i }));
+    const scopeSelect = within(scoreDialog).getByLabelText("Score scope") as HTMLSelectElement;
+    fireEvent.change(scopeSelect, { target: { value: "all_prds" } });
+    const modelInput = within(scoreDialog).getByLabelText("Score model override") as HTMLInputElement;
+    fireEvent.change(modelInput, { target: { value: "gpt-5.4-custom" } });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(scopeSelect.value).toBe("all_prds");
+    expect(modelInput.value).toBe("gpt-5.4-custom");
+    expect(
+      fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/api/v2/harnesses")).length,
+    ).toBe(initialHarnessesCalls);
+    expect(
+      fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/score/jobs")).length,
+    ).toBe(initialScoreJobListCalls);
+    fireEvent.change(scopeSelect, { target: { value: "prd" } });
+    fireEvent.change(modelInput, { target: { value: "gpt-5.4" } });
+
     fireEvent.click(within(scoreDialog).getByRole("button", { name: "Preview Score" }));
 
     const confirmScoreDialog = await screen.findByRole("dialog");

@@ -201,7 +201,17 @@ Update README usage guide for all math helpers.
     _run(["git", "checkout", "main"], cwd=alpha, env=env)
     _run([*anvil_cmd, "claim", "T002", "--actor", "e2e-operator"], cwd=alpha, env=env)
     _run(
-        [*anvil_cmd, "hook", "record-file-change", "--file", "src/math_ops.py", "--tool", "Edit", "--actor", "e2e-operator"],
+        [
+            *anvil_cmd,
+            "hook",
+            "record-file-change",
+            "--file",
+            "src/math_ops.py",
+            "--tool",
+            "Edit",
+            "--actor",
+            "e2e-operator",
+        ],
         cwd=alpha,
         env=env,
     )
