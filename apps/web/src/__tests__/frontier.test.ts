@@ -101,8 +101,15 @@ describe("useFrontierEvents", () => {
     });
     expect(sources).toHaveLength(2);
 
+    act(() => {
+      sources[1]?.emitOpen();
+    });
+    expect(result.current.status).toBe("connected");
+    expect(result.current.reconnectAttempt).toBe(0);
+
     unmount();
     expect(sources[1]?.closed).toBe(true);
+    expect(sources[1]?.onopen).toBeNull();
     vi.useRealTimers();
   });
 });

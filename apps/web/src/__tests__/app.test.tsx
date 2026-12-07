@@ -138,6 +138,29 @@ describe("App shell", () => {
     fireEvent.keyDown(separator, { key: "Enter" });
     expect(Number(separator.getAttribute("aria-valuenow"))).toBe(47);
 
+    // Exercise pointer drag with realistic container width (leftMin 320, rightMin 360, handle 6 -> max 64%)
+    const splitContainer = separator.parentElement as HTMLElement;
+    vi.spyOn(splitContainer, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      width: 1006,
+      top: 0,
+      height: 600,
+      right: 1006,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent.pointerDown(separator);
+    const moveEvt = Object.assign(new Event("pointermove", { bubbles: true }), { clientX: 900 });
+    act(() => {
+      window.dispatchEvent(moveEvt);
+    });
+    fireEvent.pointerUp(window);
+    expect(Number(separator.getAttribute("aria-valuenow"))).toBe(64);
+    fireEvent.keyDown(separator, { key: "Enter" });
+    expect(Number(separator.getAttribute("aria-valuenow"))).toBe(47);
+
     // Emit live SSE frontier update and verify inbox + snapshot update without clearing snapshot
     inboxCount = 4;
     observedAt = "2026-12-07T15:05:00Z";
@@ -160,8 +183,8 @@ describe("App shell", () => {
 
     await waitFor(() => {
       expect(screen.getByLabelText("6 pending items")).toBeTruthy();
+      expect(screen.getByText(/Project anvil-ui-v2 loaded at 2026-12-07T15:05:00Z/)).toBeTruthy();
     });
-    expect(screen.getByText(/Project anvil-ui-v2 loaded at 2026-12-07T15:05:00Z/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Review Inbox/i }));
     expect(screen.getByText(/4 task\(s\) in review, 2 open PRD decision\(s\)/)).toBeTruthy();
@@ -235,14 +258,16 @@ describe("App shell", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "repo-beta" })).toBeTruthy();
+      expect(screen.getByRole("alert").textContent).toContain("Inbox snapshot temporarily busy.");
     });
-    expect(screen.getByRole("alert").textContent).toContain("Inbox snapshot temporarily busy.");
 
     // Switch quickly to repo-beta before slow repo-alpha resolves
     fireEvent.click(screen.getByRole("button", { name: "repo-beta" }));
     await waitFor(() => {
       expect(screen.getByText(/Project proj-beta loaded/)).toBeTruthy();
     });
+    // Inbox error banner must remain visible even after snapshot succeeds
+    expect(screen.getByRole("alert").textContent).toContain("Inbox snapshot temporarily busy.");
 
     // Stale slow response from repo-alpha arrives late and must be ignored
     await act(async () => {

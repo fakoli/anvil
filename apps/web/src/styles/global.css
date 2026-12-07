@@ -125,12 +125,6 @@ textarea {
   outline-offset: 2px;
 }
 
-.rail-item-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-}
-
 .rail-badge {
   display: inline-flex;
   align-items: center;

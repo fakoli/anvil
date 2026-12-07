@@ -201,5 +201,20 @@ describe("AnvilApiClient", () => {
       status: 403,
       code: "csrf_missing",
     });
+
+    client.setCsrfToken("valid-tok");
+    fetchMock.mockResolvedValueOnce(new Response("{not json", { status: 200 }));
+    await expect(client.getInbox()).rejects.toMatchObject({
+      status: 502,
+      code: "invalid_response",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ ok: false, error: { code: "", message: "bad" } }, 502),
+    );
+    await expect(client.getInbox()).rejects.toMatchObject({
+      status: 502,
+      code: "http_502",
+    });
   });
 });

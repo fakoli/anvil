@@ -100,6 +100,9 @@ export function useFrontierEvents({
       activeSource = source;
 
       const onNamedFrontier: EventListener = (evt) => {
+        if (disposed || activeSource !== source) {
+          return;
+        }
         const messageEvent = evt as MessageEvent<string>;
         if (typeof messageEvent.data === "string") {
           handlePayload(messageEvent.data);

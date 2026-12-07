@@ -46,11 +46,11 @@ export function SplitPane({
     (candidatePercent: number): number => {
       const width = containerRef.current?.getBoundingClientRect().width ?? 0;
       const availableWidth = Math.max(0, width - HANDLE_WIDTH_PX);
-      if (availableWidth <= leftMinPx + rightMinPx) {
+      if (width <= 0 || availableWidth <= leftMinPx + rightMinPx) {
         return Math.min(75, Math.max(25, candidatePercent));
       }
-      const minPct = (leftMinPx / availableWidth) * 100;
-      const maxPct = ((availableWidth - rightMinPx) / availableWidth) * 100;
+      const minPct = (leftMinPx / width) * 100;
+      const maxPct = ((availableWidth - rightMinPx) / width) * 100;
       return Math.min(maxPct, Math.max(minPct, candidatePercent));
     },
     [leftMinPx, rightMinPx],
@@ -58,7 +58,13 @@ export function SplitPane({
 
   const updatePercent = useCallback(
     (next: number) => {
+      if (!Number.isFinite(next)) {
+        return;
+      }
       const clamped = Math.round(clampPercent(next) * 10) / 10;
+      if (!Number.isFinite(clamped)) {
+        return;
+      }
       setLeftPercent(clamped);
       try {
         window.localStorage.setItem(SPLIT_STORAGE_KEY, String(clamped));
@@ -75,7 +81,7 @@ export function SplitPane({
     }
     const handleMove = (event: PointerEvent) => {
       const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect || rect.width <= 0) {
+      if (!rect || rect.width <= 0 || !Number.isFinite(event.clientX)) {
         return;
       }
       const nextPercent = ((event.clientX - rect.left) / rect.width) * 100;
@@ -131,8 +137,8 @@ export function SplitPane({
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize workspace panes"
-        aria-valuemin={20}
-        aria-valuemax={80}
+        aria-valuemin={25}
+        aria-valuemax={75}
         aria-valuenow={Math.round(leftPercent)}
         className={`split-handle ${dragging ? "is-dragging" : ""}`}
         onPointerDown={handlePointerDown}

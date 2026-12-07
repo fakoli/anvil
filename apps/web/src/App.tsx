@@ -27,11 +27,15 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [activeLens, setActiveLens] = useState<WorkbenchLens>("workbench");
   const [snapshot, setSnapshot] = useState<RepositorySnapshotResponseV2 | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errors, setErrors] = useState<{
+    catalog?: string;
+    inbox?: string;
+    snapshot?: string;
+  }>({});
   const [frontierTick, setFrontierTick] = useState(0);
 
-  const bootstrapControllerRef = useRef<AbortController | null>(null);
   const selectionSeqRef = useRef(0);
+  const errorMessage = errors.catalog ?? errors.snapshot ?? errors.inbox ?? null;
 
   const refreshInbox = useCallback(
     async (signal?: AbortSignal) => {
@@ -39,6 +43,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         const nextInbox = await client.getInbox({ signal });
         if (!signal?.aborted) {
           setInbox(nextInbox);
+          setErrors((prev) => (prev.inbox === undefined ? prev : { ...prev, inbox: undefined }));
         }
       } catch (err) {
         if (signal?.aborted || (err as { name?: string })?.name === "AbortError") {
@@ -50,7 +55,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             : err instanceof Error
               ? err.message
               : "Failed to load review inbox.";
-        setErrorMessage((current) => current ?? message);
+        setErrors((prev) => ({ ...prev, inbox: message }));
       }
     },
     [client],
@@ -71,7 +76,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           const firstWritable = nextCatalog.repositories.find((repo) => repo.writable);
           return firstWritable?.id ?? nextCatalog.repositories[0]?.id ?? null;
         });
-        setErrorMessage(null);
+        setErrors((prev) => (prev.catalog === undefined ? prev : { ...prev, catalog: undefined }));
       } catch (err) {
         if (signal?.aborted || (err as { name?: string })?.name === "AbortError") {
           return;
@@ -82,7 +87,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             : err instanceof Error
               ? err.message
               : "Failed to load Anvil catalog.";
-        setErrorMessage(message);
+        setErrors((prev) => ({ ...prev, catalog: message }));
+        return;
       } finally {
         if (!signal?.aborted) {
           setLoading(false);
@@ -95,14 +101,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   useEffect(() => {
     const controller = new AbortController();
-    bootstrapControllerRef.current = controller;
     void loadBootstrap(controller.signal);
-    return () => {
-      controller.abort();
-      if (bootstrapControllerRef.current === controller) {
-        bootstrapControllerRef.current = null;
-      }
-    };
+    return () => controller.abort();
   }, [loadBootstrap]);
 
   useEffect(() => {
@@ -130,7 +130,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           return;
         }
         setSnapshot(nextSnapshot);
-        setErrorMessage(null);
+        setErrors((prev) => (prev.snapshot === undefined ? prev : { ...prev, snapshot: undefined }));
       })
       .catch((err) => {
         if (controller.signal.aborted || seq !== selectionSeqRef.current) {
@@ -142,7 +142,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             : err instanceof Error
               ? err.message
               : "Failed to load repository snapshot.";
-        setErrorMessage(message);
+        setErrors((prev) => ({ ...prev, snapshot: message }));
       });
 
     return () => controller.abort();

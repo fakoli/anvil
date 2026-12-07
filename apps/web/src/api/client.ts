@@ -97,14 +97,17 @@ function defaultErrorMessageForStatus(status: number): string {
   }
 }
 
-function isAsciiToken(value: string): boolean {
+function isAsciiToken(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) {
+    return false;
+  }
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x20 || code >= 0x7f) {
       return false;
     }
   }
-  return value.length > 0;
+  return true;
 }
 
 export interface AnvilApiClientOptions {
