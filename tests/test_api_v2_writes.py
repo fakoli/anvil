@@ -10,6 +10,7 @@ import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ import anvil.web_actions as web_actions
 from anvil.cli import app
 from anvil.cli._helpers import _resolve_state_dir, prd_source_path
 from anvil.clock import FrozenClock
+from anvil.state.models import ClaimStatus
 from anvil.state.schema import get_schema_version
 from anvil.state.sqlite import SqliteBackend
 from tests.test_bundle_state import _bundle_payload
@@ -1459,7 +1461,8 @@ def test_validation_guards_note_only_colon_task_id_and_post_commit_unknown(
         assert st_c == 200 and isinstance(conf, dict) and conf["action"] == "claim"
         claim_id = conf["claim_id"]
 
-        # Release that claim before testing post-commit projection read failure -> outcome_unknown.
+        # Verify expected_files is persisted on the active claim before testing
+        # post-commit projection read failure -> outcome_unknown on T001.
         backend = _new_backend(
             env["state_dir"], env["repo_root"], FrozenClock(datetime(2026, 12, 7, 11, 10, tzinfo=UTC))
         )
@@ -1509,7 +1512,7 @@ def test_non_ascii_stdin_prd_decision_preview_and_durable_rollback_guards(
     prd_file = prd_source_path(env["state_dir"], prd_id)
     events_path = env["state_dir"] / "events.jsonl"
 
-    # Verify _event_appended_after handles >1 MiB event lines and TransactionAborted preserves durable disk writes.
+    # Verify _event_appended_after handles >1 MiB event lines cleanly.
     large_line = (
         json.dumps(
             {
@@ -1643,10 +1646,6 @@ def test_non_ascii_stdin_prd_decision_preview_and_durable_rollback_guards(
                 assert exc_rej.value.code == "transition_refused"
 
             # Root-set active claim cannot be released via web lock action -> 409 root_set_unsupported.
-            from types import SimpleNamespace
-
-            from anvil.state.models import ClaimStatus
-
             fake_claim = SimpleNamespace(
                 id="CLM-RS-1",
                 task_id="T099",
@@ -1715,10 +1714,8 @@ def test_worker_stdin_byte_limit_durable_prd_abort_and_locked_release_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import io
-    from types import SimpleNamespace
 
     from anvil.state.backend import TransactionAborted
-    from anvil.state.models import ClaimStatus
 
     # 1. >1_048_576-byte stdin payload is refused cleanly with invalid_request.
     oversized = io.TextIOWrapper(io.BytesIO(b"{" + b" " * 1_048_576 + b"}"), encoding="utf-8")
@@ -1786,11 +1783,25 @@ def test_worker_stdin_byte_limit_durable_prd_abort_and_locked_release_guards(
             )
         assert exc_rs.value.code == "root_set_unsupported"
 
+    owned_claim = SimpleNamespace(
+        id="CLM-OTHER-LOCKED",
+        task_id="T099",
+        claimed_by="fakoli",
+        status=ClaimStatus.active,
+        root_set=None,
+    )
+    own_calls = 0
+
+    def flip_owner_after_read(_self: Any, _tid: str) -> tuple[list[Any], bool]:
+        nonlocal own_calls
+        own_calls += 1
+        return ([owned_claim] if own_calls == 1 else [other_claim], False)
+
     with pytest.MonkeyPatch.context() as mp_own:
         mp_own.setattr(
             web_actions.SqliteBackend,
             "task_action_context",
-            lambda _self, _tid: ([other_claim], False),
+            flip_owner_after_read,
         )
         with pytest.raises(web.WebError) as exc_own:
             web_actions.execute_task_lock_action(
@@ -1808,6 +1819,7 @@ def test_worker_stdin_byte_limit_durable_prd_abort_and_locked_release_guards(
                 },
             )
         assert exc_own.value.code == "claim_not_owned"
+        assert own_calls == 2
 
     aborted_md = _sample_prd_markdown(
         title="Durable Abort PRD",
