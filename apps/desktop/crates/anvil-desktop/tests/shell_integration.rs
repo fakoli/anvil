@@ -470,6 +470,7 @@ async fn runtime_bridge_streams_catalog_snapshot_and_sse_off_render_thread() {
             anvil_desktop::runtime::RuntimeEvent::Error(err) => {
                 panic!("unexpected runtime error: {err}");
             }
+            _ => {}
         }
         if saw_catalog && saw_snapshot && saw_inbox && saw_sse_delta {
             break;

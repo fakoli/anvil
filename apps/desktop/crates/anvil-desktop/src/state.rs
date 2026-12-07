@@ -1,9 +1,13 @@
 //! Reactive GPUI workspace state shared by rail, left pane, and right pane.
 
+use crate::agentic_strip::DraftProposal;
+use crate::cas_modal::CasModalState;
+use crate::editor::{EditorFocusField, PrdDraft, RightPaneTab, TaskDraft};
 use crate::theme::{DesignSystem, ThemeId, ThemePalette};
 use anvil_client::{
-    BundlesResponseV2, CatalogResponseV2, FrontierEventV2, FrontierUpdate, InboxResponseV2,
-    PrdDocumentResponseV2, RepositorySnapshotResponseV2,
+    BundlesResponseV2, CatalogResponseV2, ExecutionStatusResponseV2, FrontierEventV2,
+    FrontierUpdate, InboxResponseV2, PrdDocumentResponseV2, RepositorySnapshotResponseV2,
+    TaskInspectionResponseV2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,6 +169,17 @@ pub struct AppState {
     pub editing_prd: bool,
     pub last_error: Option<String>,
     pub is_dragging_split: bool,
+    pub right_tab: RightPaneTab,
+    pub active_inspection: Option<TaskInspectionResponseV2>,
+    pub task_draft: Option<TaskDraft>,
+    pub prd_draft: Option<PrdDraft>,
+    pub editor_focus: Option<EditorFocusField>,
+    pub editor_conflict: Option<String>,
+    pub cas_modal: Option<CasModalState>,
+    pub draft_proposal: Option<DraftProposal>,
+    pub active_execution_status: Option<ExecutionStatusResponseV2>,
+    pub decision_inputs: BTreeMap<String, String>,
+    pub active_decision_id: Option<String>,
 }
 
 impl AppState {
@@ -196,6 +211,63 @@ impl AppState {
             editing_prd: false,
             last_error: None,
             is_dragging_split: false,
+            right_tab: RightPaneTab::Document,
+            active_inspection: None,
+            task_draft: None,
+            prd_draft: None,
+            editor_focus: None,
+            editor_conflict: None,
+            cas_modal: None,
+            draft_proposal: None,
+            active_execution_status: None,
+            decision_inputs: BTreeMap::new(),
+            active_decision_id: None,
+        }
+    }
+
+    pub fn apply_task_inspection(&mut self, insp: TaskInspectionResponseV2) {
+        let keep_dirty = self.task_draft.as_ref().is_some_and(|d| {
+            d.dirty
+                && d.repository_id == insp.repository_id
+                && d.prd_id == insp.prd_id
+                && d.task_id == insp.task_id
+        });
+        if !keep_dirty {
+            self.task_draft = Some(TaskDraft::from_inspection(&insp));
+            self.editor_conflict = None;
+        }
+        self.active_inspection = Some(insp);
+    }
+
+    pub fn apply_prd_document(&mut self, doc: PrdDocumentResponseV2) {
+        let keep_dirty = self.prd_draft.as_ref().is_some_and(|d| {
+            d.dirty && d.repository_id == doc.repository_id && d.prd_id == doc.prd_id
+        });
+        if !keep_dirty {
+            self.prd_draft = Some(PrdDraft::from_document(&doc));
+            if self.editing_prd {
+                self.editor_conflict = None;
+            }
+        }
+        self.active_prd = Some(doc);
+    }
+
+    pub fn apply_restored_task_draft(&mut self, draft: TaskDraft) {
+        if self.selected_repo_id.as_deref() == Some(draft.repository_id.as_str())
+            && self.selected_prd_id == draft.prd_id
+            && self.selected_task_id.as_deref() == Some(draft.task_id.as_str())
+            && !self.task_draft.as_ref().is_some_and(|d| d.dirty)
+        {
+            self.task_draft = Some(draft);
+        }
+    }
+
+    pub fn apply_restored_prd_draft(&mut self, draft: PrdDraft) {
+        if self.selected_repo_id.as_deref() == Some(draft.repository_id.as_str())
+            && self.selected_prd_id == draft.prd_id
+            && !self.prd_draft.as_ref().is_some_and(|d| d.dirty)
+        {
+            self.prd_draft = Some(draft);
         }
     }
 
