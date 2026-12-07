@@ -1,0 +1,775 @@
+"""End-to-end tests for API v2 read projections and SSE event frontier stream."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+import anvil.web as web
+from anvil.claims.manager import ClaimManager
+from anvil.cli import app
+from anvil.cli._helpers import _resolve_state_dir
+from anvil.clock import FrozenClock
+from anvil.state.models import (
+    BundleStatus,
+    ClaimGitMetadata,
+    EventDraft,
+    TaskPriority,
+)
+from anvil.state.schema import get_schema_version
+from anvil.state.sqlite import SqliteBackend
+from anvil.task_actions import revise_task
+from tests.test_bundle_state import _bundle_payload
+from tests.test_project_snapshot import _event
+from tests.test_sqlite import _make_evidence_payload
+
+
+def _git(repo_dir: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(repo_dir: Path) -> str:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    _git(repo_dir, "init", "-b", "main")
+    _git(repo_dir, "config", "user.email", "test@example.test")
+    _git(repo_dir, "config", "user.name", "Test User")
+    (repo_dir / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+    _git(repo_dir, "add", "README.md")
+    _git(repo_dir, "commit", "-m", "init")
+    return _git(repo_dir, "rev-parse", "HEAD")
+
+
+def _new_backend(state_dir: Path, repo_root: Path, clock: FrozenClock) -> SqliteBackend:
+    backend = SqliteBackend(
+        db_path=str(state_dir / "state.db"),
+        events_path=str(state_dir / "events.jsonl"),
+        clock=clock,
+        project_root=str(repo_root),
+    )
+    backend.initialize()
+    return backend
+
+
+def _seed_project(backend: SqliteBackend, project_id: str, name: str) -> None:
+    backend.append(
+        _event(
+            "project.created",
+            {
+                "id": project_id,
+                "name": name,
+                "description": f"{name} description",
+                "created_at": "2026-12-07T09:00:00Z",
+                "updated_at": "2026-12-07T09:00:00Z",
+            },
+            kind="project",
+            target=project_id,
+        )
+    )
+
+
+def _ingest_prd(
+    repo_root: Path,
+    state_dir: Path,
+    *,
+    prd_id: str,
+    title: str,
+    markdown: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if prd_id == "default":
+        prd_path = state_dir / "prd.md"
+    else:
+        (state_dir / "prds").mkdir(parents=True, exist_ok=True)
+        prd_path = state_dir / "prds" / f"{prd_id}.md"
+    prd_path.write_text(markdown, encoding="utf-8")
+    monkeypatch.chdir(repo_root)
+    for args in (
+        ["prd", "parse", "--prd", prd_id, "--file", str(prd_path), "--json"],
+        ["prd", "review", "--prd", prd_id],
+        ["prd", "review", "--prd", prd_id, "--approve"],
+        ["plan", "--prd", prd_id, "--no-llm", "--json"],
+    ):
+        res = CliRunner().invoke(app, args)
+        assert res.exit_code == 0, f"{args}: {res.output}"
+
+
+def _promote_task_ready(backend: SqliteBackend, task_id: str) -> None:
+    backend.append(
+        _event(
+            "task.status_changed",
+            {"task_id": task_id, "from": "drafted", "to": "reviewed"},
+            kind="task",
+            target=task_id,
+        )
+    )
+    backend.append(
+        _event(
+            "task.status_changed",
+            {"task_id": task_id, "from": "reviewed", "to": "ready"},
+            kind="task",
+            target=task_id,
+        )
+    )
+
+
+@contextmanager
+def _running_v2_server(config_path: Path, *, allow_writes: bool = True, actor: str = "human"):
+    server = web.make_server(
+        config_path,
+        port=0,
+        allow_writes=allow_writes,
+        actor=actor if allow_writes else None,
+        sse_poll_interval=0.05,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+
+
+def _http_get(
+    server: web.WebHTTPServer,
+    path: str,
+    *,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        body = resp.read().decode("utf-8", errors="replace")
+        ctype = resp.getheader("Content-Type") or ""
+        return resp.status, (json.loads(body) if "application/json" in ctype and body else {})
+    finally:
+        conn.close()
+
+
+def _read_sse_event(
+    sock: socket.socket,
+    buf: bytearray,
+    *,
+    timeout: float = 3.0,
+) -> tuple[str, str | None, dict[str, Any]]:
+    sock.settimeout(timeout)
+    while b"\n\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise AssertionError("SSE stream closed before next frame")
+        buf.extend(chunk)
+    raw_frame, _, rest = buf.partition(b"\n\n")
+    buf[:] = rest
+    event_name = "message"
+    event_id: str | None = None
+    data_lines: list[str] = []
+    for line in raw_frame.decode("utf-8").splitlines():
+        if line.startswith(":"):
+            continue
+        if line.startswith("event: "):
+            event_name = line[len("event: ") :]
+        elif line.startswith("id: "):
+            event_id = line[len("id: ") :]
+        elif line.startswith("data: "):
+            data_lines.append(line[len("data: ") :])
+    if not data_lines:
+        return _read_sse_event(sock, buf, timeout=timeout)
+    return event_name, event_id, json.loads("\n".join(data_lines))
+
+
+@pytest.fixture
+def multi_repo_v2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ANVIL_STATE_LAYOUT", raising=False)
+    monkeypatch.delenv("ANVIL_ROOT", raising=False)
+    monkeypatch.delenv("ANVIL_PRD", raising=False)
+    clock = FrozenClock(datetime(2026, 12, 7, 10, 0, tzinfo=UTC))
+    config_path = tmp_path / "web.json"
+
+    # Repo A: revised task T001 + needs_review task T002 with git branch, secret-redacted evidence & review + named PRD 'ui'
+    repo_a = tmp_path / "repo-a"
+    base_sha = _init_git_repo(repo_a)
+    state_a = _resolve_state_dir(repo_a)
+    state_a.mkdir(parents=True, exist_ok=True)
+    backend_a = _new_backend(state_a, repo_a, clock)
+    _seed_project(backend_a, "proj-a", "Repo Alpha")
+    backend_a.close()
+    _ingest_prd(
+        repo_a,
+        state_a,
+        prd_id="default",
+        title="Default PRD",
+        markdown=(
+            "# Default PRD\n\n## Summary\nAlpha core.\n\n## Goals\n- Ship API v2.\n\n"
+            "## Requirements\n- R001: Alpha baseline.\n\n## Open Questions\nNone identified.\n\n"
+            "## Features\n\n### F001: Core\n**Requirements:** R001\nCore feature.\n\n"
+            "## Tasks\n\n### T001: Baseline editable task\n**Feature:** F001\nEditable spec.\n\n"
+            "**Acceptance criteria:**\n- Spec works\n\n**Verification:**\n- `pytest -q`\n\n"
+            "### T002: Reviewed work with branch diff\n**Feature:** F001\nReviewable diff task.\n\n"
+            "**Acceptance criteria:**\n- Diff captured\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    _ingest_prd(
+        repo_a,
+        state_a,
+        prd_id="ui",
+        title="UI Decisions PRD",
+        markdown=(
+            "# UI Decisions PRD\n\n## Summary\n"
+            "Theme contrast uses [NEEDS DECISION: Choose dark slate contrast ratio?].\n\n"
+            "## Goals\n- Consistent theme tokens.\n\n"
+            "## Requirements\n- R001: UI polish.\n\n"
+            "## Open Questions\n- Which monospace fallback font should be bundled?\n\n"
+            "## Features\n\n### F001: Shell\n**Requirements:** R001\nShell.\n\n"
+            "## Tasks\n\n### T001: Shell layout\n**Feature:** F001\nLayout.\n\n"
+            "**Acceptance criteria:**\n- Clean layout\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    backend_a = _new_backend(state_a, repo_a, clock)
+
+    for tid in ("T001", "T002"):
+        _promote_task_ready(backend_a, tid)
+
+    t1 = backend_a.get_task("T001")
+    assert t1 is not None
+    clock.advance(seconds=10)
+    revise_task(
+        backend_a,
+        "T001",
+        "human",
+        expected_revision=t1.revision,
+        expected_status=t1.status,
+        expected_updated_at=t1.updated_at,
+        title="Baseline editable task (v2)",
+        priority=TaskPriority.high,
+        clock=clock,
+    )
+
+    # Create git branch diff with both clean code and a secret token to test redaction
+    _git(repo_a, "checkout", "-b", "agent/t002-branch")
+    (repo_a / "src").mkdir()
+    (repo_a / "src" / "feature.py").write_text(
+        'API_KEY = "sk-proj-secret1234567890abcdef123456"\nVALUE = 42\n',
+        encoding="utf-8",
+    )
+    _git(repo_a, "add", "src/feature.py")
+    _git(repo_a, "commit", "-m", "feat: add feature")
+    t2_sha = _git(repo_a, "rev-parse", "HEAD")
+    _git(repo_a, "checkout", "main")
+
+    # Claim T002 with git metadata, reject once for review history, re-claim & submit
+    manager_a = ClaimManager(backend_a, clock, actor="human")
+    claim_r1 = manager_a.claim(
+        "T002",
+        branch="agent/t002-branch",
+        worktree_path=str(repo_a),
+        git_metadata=ClaimGitMetadata(
+            mode="isolated",
+            canonical_root=str(repo_a),
+            selected_default_base_ref="main",
+            selected_default_base_sha=base_sha,
+            claim_start_ref="main",
+            claim_start_sha=base_sha,
+            branch="agent/t002-branch",
+            target_path=str(repo_a),
+            worktree_path=str(repo_a),
+        ),
+    )
+    ev1 = _make_evidence_payload(evidence_id="EV_R1", claim_id=claim_r1.claim.id)
+    ev1["task_id"] = "T002"
+    ev1["submitted_by"] = "human"
+    ev1["commit_sha"] = t2_sha
+    ev1["output_excerpt"] = f"stdout ghp_0123456789abcdef0123456789abcdef012345 in {repo_a}"
+    backend_a.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="human",
+            action="evidence.submitted",
+            target_kind="task",
+            target_id="T002",
+            payload_json=ev1,
+        )
+    )
+    clock.advance(seconds=5)
+    t2_nr = backend_a.get_task("T002")
+    assert t2_nr is not None
+    backend_a.close()
+    monkeypatch.chdir(repo_a)
+    reject_res = CliRunner().invoke(
+        app,
+        [
+            "apply",
+            "T002",
+            "--reject",
+            "--reviewer",
+            "human",
+            "--reason",
+            "Needs Bearer super-secret-token-xyz redacted check",
+            "--json",
+        ],
+    )
+    assert reject_res.exit_code == 0, reject_res.output
+    backend_a = _new_backend(state_a, repo_a, clock)
+    manager_a = ClaimManager(backend_a, clock, actor="human")
+    _promote_task_ready(backend_a, "T002")
+    claim_r2 = manager_a.claim(
+        "T002",
+        branch="agent/t002-branch",
+        worktree_path=str(repo_a),
+        git_metadata=ClaimGitMetadata(
+            mode="isolated",
+            canonical_root=str(repo_a),
+            selected_default_base_ref="main",
+            selected_default_base_sha=base_sha,
+            claim_start_ref="main",
+            claim_start_sha=base_sha,
+            branch="agent/t002-branch",
+            target_path=str(repo_a),
+            worktree_path=str(repo_a),
+        ),
+    )
+    ev2 = _make_evidence_payload(evidence_id="EV_R2", claim_id=claim_r2.claim.id)
+    ev2["task_id"] = "T002"
+    ev2["submitted_by"] = "human"
+    ev2["commit_sha"] = t2_sha
+    ev2["output_excerpt"] = "bearer secret-bearer-token-999999999 clean rerun"
+    backend_a.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="human",
+            action="evidence.submitted",
+            target_kind="task",
+            target_id="T002",
+            payload_json=ev2,
+        )
+    )
+    backend_a.close()
+
+    # Repo B: second repository with needs_review task + bundle
+    repo_b = tmp_path / "repo-b"
+    _init_git_repo(repo_b)
+    state_b = _resolve_state_dir(repo_b)
+    state_b.mkdir(parents=True, exist_ok=True)
+    backend_b = _new_backend(state_b, repo_b, clock)
+    _seed_project(backend_b, "proj-b", "Repo Beta")
+    backend_b.close()
+    _ingest_prd(
+        repo_b,
+        state_b,
+        prd_id="default",
+        title="Beta PRD",
+        markdown=(
+            "# Beta PRD\n\n## Summary\nBeta summary.\n\n## Goals\n- Ship beta.\n\n"
+            "## Requirements\n- R001: Beta req.\n\n## Open Questions\nNone identified.\n\n"
+            "## Features\n\n### F001: Beta Core\n**Requirements:** R001\nBeta core.\n\n"
+            "## Tasks\n\n### T001: Beta reviewed task\n**Feature:** F001\nReview.\n\n"
+            "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `pytest -q`\n\n"
+            "### T002: Beta bundle member\n**Feature:** F001\nMember.\n\n"
+            "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    backend_b = _new_backend(state_b, repo_b, clock)
+    _promote_task_ready(backend_b, "T001")
+    claim_b = ClaimManager(backend_b, clock, actor="human").claim("T001")
+    ev_b = _make_evidence_payload(evidence_id="EV_B1", claim_id=claim_b.claim.id)
+    ev_b["task_id"] = "T001"
+    ev_b["submitted_by"] = "human"
+    backend_b.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="human",
+            action="evidence.submitted",
+            target_kind="task",
+            target_id="T001",
+            payload_json=ev_b,
+        )
+    )
+    backend_b.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="human",
+            action="bundle.created",
+            target_kind="bundle",
+            target_id="B001",
+            payload_json={
+                **_bundle_payload("B001", ["T002"]),
+                "prd_id": "default",
+                "status": BundleStatus.planned.value,
+                "created_at": clock.now().isoformat(),
+                "updated_at": clock.now().isoformat(),
+            },
+        )
+    )
+    backend_b.close()
+
+    # Repo C: enrolled cleanly, then deleted to prove inbox isolation & path hiding
+    repo_c = tmp_path / "repo-broken-c"
+    _init_git_repo(repo_c)
+    state_c = _resolve_state_dir(repo_c)
+    state_c.mkdir(parents=True, exist_ok=True)
+    backend_c = _new_backend(state_c, repo_c, clock)
+    _seed_project(backend_c, "proj-c", "Repo Gamma")
+    backend_c.close()
+
+    schema_v = get_schema_version()
+    entry_a = web.enroll_repository(config_path, repo_a)
+    entry_b = web.enroll_repository(config_path, repo_b)
+    entry_c = web.enroll_repository(config_path, repo_c)
+    shutil.rmtree(repo_c)
+
+    monkeypatch.delenv("ANVIL_ROOT", raising=False)
+    monkeypatch.delenv("ANVIL_PRD", raising=False)
+
+    return {
+        "tmp_path": tmp_path,
+        "config_path": config_path,
+        "repo_a_dir": repo_a,
+        "state_a": state_a,
+        "repo_b_dir": repo_b,
+        "state_b": state_b,
+        "repo_a": entry_a,
+        "repo_b": entry_b,
+        "repo_c": entry_c,
+        "schema_version": schema_v,
+    }
+
+
+def test_v2_catalog_and_inbox_aggregate_with_repo_isolation(multi_repo_v2_env: dict[str, Any]) -> None:
+    tmp_path = str(multi_repo_v2_env["tmp_path"])
+    repo_a = multi_repo_v2_env["repo_a"]
+    repo_b = multi_repo_v2_env["repo_b"]
+    repo_c = multi_repo_v2_env["repo_c"]
+
+    with _running_v2_server(multi_repo_v2_env["config_path"]) as server:
+        status, catalog = _http_get(server, "/api/v2/catalog")
+        assert status == 200
+        assert catalog["api_version"] == "2.0"
+        assert len(catalog["repositories"]) == 3
+        assert tmp_path not in json.dumps(catalog)
+
+        status, inbox = _http_get(server, "/api/v2/inbox")
+        assert status == 200
+        assert inbox["api_version"] == "2.0"
+        assert inbox["summary"]["repositories_total"] == 3
+        assert inbox["summary"]["repositories_ok"] == 2
+        assert inbox["summary"]["repositories_failed"] == 1
+        assert tmp_path not in json.dumps(inbox)
+
+        task_keys = {(t["repository_id"], t["task_id"]) for t in inbox["tasks"]}
+        assert (repo_a.id, "T002") in task_keys
+        assert (repo_b.id, "T001") in task_keys
+        assert all(t["revision"] >= 1 and t["has_evidence"] is True for t in inbox["tasks"])
+
+        decision_kinds = {(d["prd_id"], d["kind"]) for d in inbox["decisions"]}
+        assert ("ui", "needs_decision") in decision_kinds
+        assert ("ui", "open_question") in decision_kinds
+
+        assert len(inbox["repository_errors"]) == 1
+        err = inbox["repository_errors"][0]
+        assert err["repository_id"] == repo_c.id
+        assert err["code"] == "repository_unavailable"
+        assert tmp_path not in err["message"]
+
+
+def test_v2_snapshot_inspection_prd_and_bundles(multi_repo_v2_env: dict[str, Any]) -> None:
+    tmp_path = str(multi_repo_v2_env["tmp_path"])
+    repo_a = multi_repo_v2_env["repo_a"]
+    repo_b = multi_repo_v2_env["repo_b"]
+
+    with _running_v2_server(multi_repo_v2_env["config_path"]) as server:
+        # Snapshot includes task_revisions (v2 for revised T001) and editability metadata
+        status, snap = _http_get(server, f"/api/v2/repositories/{repo_a.id}/snapshot")
+        assert status == 200
+        assert snap["task_revisions"]["default:T001"] == 2
+        assert snap["task_editability"]["default:T001"]["editable"] is True
+        assert snap["task_editability"]["default:T002"]["editable"] is False
+        assert snap["snapshot"]["output_schema_id"] == "anvil.state.project-snapshot.v1"
+
+        # Inspection returns evidence, attempt_view, preflight, reviews, and scrubbed git diff
+        status, insp = _http_get(
+            server, f"/api/v2/repositories/{repo_a.id}/tasks/default/T002/inspection"
+        )
+        assert status == 200
+        assert insp["revision"] == 1
+        assert insp["editable"] is False
+        assert insp["evidence"]["id"] == "EV_R2"
+        assert "secret-bearer-token-999999999" not in json.dumps(insp["evidence"])
+        assert len(insp["reviews"]) >= 1
+        assert "super-secret-token-xyz" not in json.dumps(insp["reviews"])
+        assert insp["attempt_view"]["identity"]["task_id"] == "T002"
+        assert "problems" in insp["evidence_preflight"]
+
+        diff = insp["git_diff"]
+        assert diff["available"] is True
+        assert diff["files_changed_count"] == 1
+        assert diff["files"][0]["path"] == "src/feature.py"
+        assert "sk-proj-secret1234567890abcdef123456" not in diff["patch"]
+        assert "[REDACTED" in diff["patch"] or "VALUE = 42" in diff["patch"]
+        assert tmp_path not in json.dumps(insp)
+
+        # Refusals never leak filesystem paths
+        status, missing_task = _http_get(
+            server, f"/api/v2/repositories/{repo_a.id}/tasks/default/T999/inspection"
+        )
+        assert status == 404
+        assert missing_task["error"]["code"] == "task_not_found"
+        assert tmp_path not in json.dumps(missing_task)
+
+        status, bad_id = _http_get(
+            server, f"/api/v2/repositories/{repo_a.id}/tasks/default/bad..id/inspection"
+        )
+        assert status == 400
+        assert bad_id["error"]["code"] == "invalid_identifier"
+
+        # PRD document endpoint
+        status, prd_doc = _http_get(server, f"/api/v2/repositories/{repo_a.id}/prds/ui")
+        assert status == 200
+        assert prd_doc["prd_id"] == "ui"
+        assert prd_doc["content_available"] is True
+        assert "Choose dark slate contrast ratio?" in (prd_doc["markdown"] or "")
+        assert prd_doc["counts_by_kind"]["needs_decision"] == 1
+        assert prd_doc["counts_by_kind"]["open_question"] == 1
+
+        # Bundles endpoint works in read mode too and validates queries
+        status, bundles = _http_get(
+            server, f"/api/v2/repositories/{repo_b.id}/bundles?prd_id=default"
+        )
+        assert status == 200
+        assert len(bundles["plans"]) == 1
+        assert bundles["plans"][0]["bundle_id"] == "B001"
+
+        status, bad_query = _http_get(
+            server, f"/api/v2/repositories/{repo_b.id}/bundles?unknown=1"
+        )
+        assert status == 400
+        assert bad_query["error"]["code"] == "invalid_batch_query"
+
+        # Unknown v2 route
+        status, not_found = _http_get(server, "/api/v2/does-not-exist")
+        assert status == 404
+        assert not_found["error"]["code"] == "not_found"
+
+
+def test_v2_git_diff_truncates_large_patches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ANVIL_STATE_LAYOUT", raising=False)
+    monkeypatch.delenv("ANVIL_ROOT", raising=False)
+    monkeypatch.delenv("ANVIL_PRD", raising=False)
+    clock = FrozenClock(datetime(2026, 12, 7, 11, 0, tzinfo=UTC))
+    config_path = tmp_path / "web.json"
+    repo_dir = tmp_path / "repo-large"
+    base_sha = _init_git_repo(repo_dir)
+    state_dir = _resolve_state_dir(repo_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    backend = _new_backend(state_dir, repo_dir, clock)
+    _seed_project(backend, "proj-large", "Repo Large")
+    backend.close()
+    _ingest_prd(
+        repo_dir,
+        state_dir,
+        prd_id="default",
+        title="Large PRD",
+        markdown=(
+            "# Large PRD\n\n## Summary\nLarge diff test.\n\n## Goals\n- Diff cap.\n\n"
+            "## Requirements\n- R001: Cap.\n\n## Open Questions\nNone identified.\n\n"
+            "## Features\n\n### F001: Diff\n**Requirements:** R001\nDiff.\n\n"
+            "## Tasks\n\n### T001: Large diff task\n**Feature:** F001\nBig.\n\n"
+            "**Acceptance criteria:**\n- Bounded\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    backend = _new_backend(state_dir, repo_dir, clock)
+    _promote_task_ready(backend, "T001")
+
+    _git(repo_dir, "checkout", "-b", "agent/t001-big")
+    # > 80 KiB diff (> MAX_GIT_DIFF_PATCH_BYTES = 65_536)
+    lines = [f"line_{i:04d} = {'x' * 70}" for i in range(1200)]
+    (repo_dir / "big.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _git(repo_dir, "add", "big.py")
+    _git(repo_dir, "commit", "-m", "feat: big file")
+    _git(repo_dir, "checkout", "main")
+
+    ClaimManager(backend, clock, actor="human").claim(
+        "T001",
+        branch="agent/t001-big",
+        worktree_path=str(repo_dir),
+        git_metadata=ClaimGitMetadata(
+            mode="isolated",
+            canonical_root=str(repo_dir),
+            selected_default_base_ref="main",
+            selected_default_base_sha=base_sha,
+            claim_start_ref="main",
+            claim_start_sha=base_sha,
+            branch="agent/t001-big",
+            target_path=str(repo_dir),
+            worktree_path=str(repo_dir),
+        ),
+    )
+    backend.close()
+    entry = web.enroll_repository(config_path, repo_dir)
+    monkeypatch.delenv("ANVIL_ROOT", raising=False)
+
+    with _running_v2_server(config_path) as server:
+        status, insp = _http_get(
+            server, f"/api/v2/repositories/{entry.id}/tasks/default/T001/inspection"
+        )
+        assert status == 200, insp
+        diff = insp["git_diff"]
+        assert diff["available"] is True
+        assert diff["truncated"] is True
+        assert len(diff["patch"].encode("utf-8")) <= 65_536
+
+
+def test_v2_sse_origin_host_frontier_and_capacity(multi_repo_v2_env: dict[str, Any]) -> None:
+    repo_a = multi_repo_v2_env["repo_a"]
+    repo_b = multi_repo_v2_env["repo_b"]
+    state_a = multi_repo_v2_env["state_a"]
+
+    with _running_v2_server(multi_repo_v2_env["config_path"]) as server:
+        # Enforce exact Host / Origin / Sec-Fetch-Site allowlists
+        status, _ = _http_get(
+            server,
+            "/api/v2/events",
+            headers={"Host": f"evil.example:{server.server_port}"},
+        )
+        assert status == 403
+
+        status, _ = _http_get(
+            server,
+            "/api/v2/events",
+            headers={"Origin": "https://evil.example"},
+        )
+        assert status == 403
+
+        status, _ = _http_get(
+            server,
+            "/api/v2/events",
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert status == 403
+
+        # Open unfiltered SSE stream and observe live frontier advance when events.jsonl grows
+        sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
+        try:
+            req = (
+                f"GET /api/v2/events HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{server.server_port}\r\n"
+                f"Accept: text/event-stream\r\n\r\n"
+            ).encode("ascii")
+            sock.sendall(req)
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                buf.extend(sock.recv(4096))
+            header_bytes, _, rest = buf.partition(b"\r\n\r\n")
+            assert b"200 OK" in header_bytes
+            assert b"text/event-stream" in header_bytes
+            buf = bytearray(rest)
+
+            ev_name, ev_id, hello = _read_sse_event(sock, buf)
+            assert ev_name == "hello"
+            assert ev_id is not None
+            before_a = next(r for r in hello["repositories"] if r["repository_id"] == repo_a.id)
+            assert before_a["available"] is True
+
+            # Append one synthetic event line to Repo A's events.jsonl
+            time.sleep(0.05)
+            with (state_a / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"id": "E_SSE_PING", "action": "noop"}) + "\n")
+
+            ev_name2, ev_id2, frontier = _read_sse_event(sock, buf)
+            assert ev_name2 == "frontier"
+            assert ev_id2 is not None and ev_id2 != ev_id
+            after_a = next(
+                r for r in frontier["repositories"] if r["repository_id"] == repo_a.id
+            )
+            assert after_a["event_count"] == before_a["event_count"] + 1
+            assert after_a["frontier_sha256"] != before_a["frontier_sha256"]
+        finally:
+            sock.close()
+
+        time.sleep(0.15)
+
+        # Repository filter query validation and scoped ?repository_id= hello stream
+        status_bad_repo, bad_repo_err = _http_get(
+            server, "/api/v2/events?repository_id=not-hex"
+        )
+        assert status_bad_repo == 400
+        assert bad_repo_err["error"]["code"] == "invalid_identifier"
+
+        sock_b = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
+        try:
+            sock_b.sendall(
+                (
+                    f"GET /api/v2/events?repository_id={repo_b.id} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{server.server_port}\r\n\r\n"
+                ).encode("ascii")
+            )
+            buf_b = bytearray()
+            while b"\r\n\r\n" not in buf_b:
+                chunk_b = sock_b.recv(4096)
+                assert chunk_b, "SSE stream closed before headers"
+                buf_b.extend(chunk_b)
+            _, _, rest_b = buf_b.partition(b"\r\n\r\n")
+            ev_b_name, _, hello_b = _read_sse_event(sock_b, bytearray(rest_b))
+            assert ev_b_name == "hello"
+            assert [r["repository_id"] for r in hello_b["repositories"]] == [repo_b.id]
+        finally:
+            sock_b.close()
+
+        time.sleep(0.15)
+
+        # SSE slot limit (4) returns 503 on 5th connection while REST endpoints remain 200
+        open_sockets: list[socket.socket] = []
+        try:
+            for _ in range(4):
+                s = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
+                s.sendall(
+                    (
+                        f"GET /api/v2/events HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{server.server_port}\r\n\r\n"
+                    ).encode("ascii")
+                )
+                b = bytearray()
+                while b"\n\n" not in b:
+                    chunk = s.recv(4096)
+                    assert chunk, f"Unexpected EOF before SSE hello: {b!r}"
+                    b.extend(chunk)
+                open_sockets.append(s)
+
+            # 5th SSE stream gets 503 too_many_connections
+            status5, err5 = _http_get(server, "/api/v2/events")
+            assert status5 == 503
+            assert err5["error"]["code"] == "too_many_connections"
+
+            # Normal REST requests are not starved
+            status_cat, _ = _http_get(server, "/api/v2/catalog")
+            assert status_cat == 200
+        finally:
+            # Leave one socket open as context exits to prove server.shutdown() doesn't hang!
+            for s in open_sockets[:-1]:
+                s.close()
+            # Keep open_sockets[-1] until right after _running_v2_server shutdown; close on teardown
+            threading.Timer(0.2, open_sockets[-1].close).start()

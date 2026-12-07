@@ -1,0 +1,236 @@
+"""Read-only SSE frontier watcher streaming events.jsonl changes for API v2."""
+
+from __future__ import annotations
+
+import hashlib
+import select
+import socket
+import threading
+import time
+from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from anvil.cli._helpers import _resolve_state_dir
+from anvil.web import Repository, load_config
+
+from .models import FrontierEventV2, FrontierRepoStateV2
+
+if TYPE_CHECKING:
+    from anvil.web import WebHTTPServer
+
+DEFAULT_POLL_INTERVAL_SECONDS = 0.25
+DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 15.0
+_STREAM_CHUNK_BYTES = 65_536
+_FULL_HASH_MAX_BYTES = 33_554_432
+_TAIL_HASH_BYTES = 65_536
+
+
+class FrontierTracker:
+    """Stat-cached, lock-free events.jsonl frontier monitor across enrolled repos."""
+
+    def __init__(self, config_path: Path, *, repository_id: str | None = None) -> None:
+        self._config_path = config_path
+        self._repository_id = repository_id
+        self._stat_cache: dict[str, tuple[str, int, int, int, str]] = {}
+        self._last_signature: (
+            tuple[tuple[str, bool, int | None, str | None, int | None], ...] | None
+        ) = None
+
+    def _target_repos(self) -> list[Repository]:
+        try:
+            repos = load_config(self._config_path).repositories
+        except (OSError, ValueError):
+            return []
+        if self._repository_id is not None:
+            return [repo for repo in repos if repo.id == self._repository_id]
+        return repos
+
+    def _scan_repo(self, repo: Repository) -> FrontierRepoStateV2:
+        repo_root = Path(repo.root)
+        if not repo_root.is_dir():
+            return FrontierRepoStateV2(repository_id=repo.id, available=False)
+        try:
+            state_dir = _resolve_state_dir(repo_root)
+            events_path = state_dir / "events.jsonl"
+            stat = events_path.stat()
+        except (OSError, RuntimeError, ValueError):
+            return FrontierRepoStateV2(repository_id=repo.id, available=False)
+
+        path_str = str(events_path)
+        size_bytes = int(stat.st_size)
+        mtime_ns = int(stat.st_mtime_ns)
+        cached = self._stat_cache.get(repo.id)
+        if (
+            cached is not None
+            and cached[0] == path_str
+            and cached[1] == size_bytes
+            and cached[2] == mtime_ns
+        ):
+            event_count, frontier_sha256 = cached[3], cached[4]
+        else:
+            maybe_count, maybe_sha = _hash_and_count_events(events_path)
+            if maybe_count is None or maybe_sha is None:
+                return FrontierRepoStateV2(repository_id=repo.id, available=False)
+            event_count, frontier_sha256 = maybe_count, maybe_sha
+            self._stat_cache[repo.id] = (
+                path_str,
+                size_bytes,
+                mtime_ns,
+                event_count,
+                frontier_sha256,
+            )
+        return FrontierRepoStateV2(
+            repository_id=repo.id,
+            available=True,
+            event_count=event_count,
+            frontier_sha256=frontier_sha256,
+            size_bytes=size_bytes,
+        )
+
+    def snapshot(self) -> FrontierEventV2:
+        repos = self._target_repos()
+        states = [self._scan_repo(repo) for repo in repos]
+        self._last_signature = _signature(states)
+        return FrontierEventV2(
+            observed_at=datetime.now(UTC).isoformat(),
+            repositories=states,
+        )
+
+    def poll(self) -> FrontierEventV2 | None:
+        repos = self._target_repos()
+        states = [self._scan_repo(repo) for repo in repos]
+        sig = _signature(states)
+        if sig == self._last_signature:
+            return None
+        self._last_signature = sig
+        return FrontierEventV2(
+            observed_at=datetime.now(UTC).isoformat(),
+            repositories=states,
+        )
+
+
+def _signature(
+    states: list[FrontierRepoStateV2],
+) -> tuple[tuple[str, bool, int | None, str | None, int | None], ...]:
+    return tuple(
+        (s.repository_id, s.available, s.event_count, s.frontier_sha256, s.size_bytes)
+        for s in states
+    )
+
+
+def _hash_and_count_events(events_path: Path) -> tuple[int | None, str | None]:
+    digest = hashlib.sha256()
+    lines = 0
+    last_byte = b""
+    try:
+        size = events_path.stat().st_size
+        if size > _FULL_HASH_MAX_BYTES:
+            with events_path.open("rb") as fh:
+                fh.seek(max(0, size - _TAIL_HASH_BYTES))
+                tail = fh.read(_TAIL_HASH_BYTES)
+            digest.update(f"tail:{size}:".encode("ascii"))
+            digest.update(tail)
+            return max(1, tail.count(b"\n")), digest.hexdigest()
+        with events_path.open("rb") as fh:
+            while True:
+                chunk = fh.read(_STREAM_CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                lines += chunk.count(b"\n")
+                last_byte = chunk[-1:]
+    except OSError:
+        return None, None
+    if last_byte and last_byte != b"\n":
+        lines += 1
+    return lines, digest.hexdigest()
+
+
+def _event_frame_id(payload_json: str) -> str:
+    return hashlib.sha256(payload_json.encode("utf-8")).hexdigest()[:16]
+
+
+def format_sse_event(event: str, data: str, *, event_id: str | None = None) -> bytes:
+    """Format one Server-Sent Events frame safely."""
+    lines = []
+    if event_id is not None:
+        lines.append(f"id: {event_id}")
+    lines.append(f"event: {event}")
+    for line in data.splitlines() or ["{}"]:
+        lines.append(f"data: {line}")
+    return ("\n".join(lines) + "\n\n").encode("utf-8")
+
+
+def _client_disconnected(sock: Any) -> bool:
+    if not isinstance(sock, socket.socket):
+        return False
+    try:
+        readable, _, _ = select.select([sock], [], [], 0.0)
+    except (OSError, ValueError):
+        return True
+    if not readable:
+        return False
+    try:
+        peeked = sock.recv(1, socket.MSG_PEEK)
+        return peeked == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
+def stream_sse_events(
+    handler: BaseHTTPRequestHandler,
+    server: WebHTTPServer,
+    *,
+    config_path: Path,
+    shutdown_event: threading.Event,
+    repository_id: str | None = None,
+    poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
+    keepalive_interval: float = DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+) -> None:
+    """Stream SSE hello, frontier updates, and keepalives until client disconnect or shutdown."""
+    tracker = FrontierTracker(config_path, repository_id=repository_id)
+    initial = tracker.snapshot()
+    initial_json = initial.model_dump_json()
+
+    handler.close_connection = True
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("Connection", "close")
+    handler.send_header("X-Content-Type-Options", "nosniff")
+    handler.send_header("X-Accel-Buffering", "no")
+    handler.end_headers()
+
+    try:
+        handler.connection.settimeout(10.0)
+        handler.wfile.write(
+            format_sse_event("hello", initial_json, event_id=_event_frame_id(initial_json))
+        )
+        handler.wfile.flush()
+        last_write = time.monotonic()
+
+        while not shutdown_event.is_set():
+            if shutdown_event.wait(timeout=poll_interval):
+                break
+            if _client_disconnected(handler.connection):
+                break
+            changed = tracker.poll()
+            if changed is not None:
+                changed_json = changed.model_dump_json()
+                handler.wfile.write(
+                    format_sse_event(
+                        "frontier", changed_json, event_id=_event_frame_id(changed_json)
+                    )
+                )
+                handler.wfile.flush()
+                last_write = time.monotonic()
+            elif time.monotonic() - last_write >= keepalive_interval:
+                handler.wfile.write(b": keepalive\n\n")
+                handler.wfile.flush()
+                last_write = time.monotonic()
+    except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+        return

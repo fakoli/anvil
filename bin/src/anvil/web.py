@@ -662,7 +662,18 @@ class WebHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.request_slots = threading.BoundedSemaphore(8)
+        self.sse_slots = threading.BoundedSemaphore(4)
+        self.shutdown_event = threading.Event()
+        self.sse_poll_interval: float = 0.25
         super().__init__(*args, **kwargs)
+
+    def shutdown(self) -> None:
+        self.shutdown_event.set()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.shutdown_event.set()
+        super().server_close()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self.request_slots.acquire(blocking=False):
@@ -698,7 +709,9 @@ def make_server(
     *,
     allow_writes: bool = False,
     actor: str | None = None,
+    sse_poll_interval: float = 0.25,
 ) -> WebHTTPServer:
+    from anvil.api.server import dispatch_api_v2_get
     config = load_config(config_path)
     if allow_writes and (not actor or not actor.strip() or len(actor) > 256):
         raise WebError(
@@ -857,6 +870,19 @@ def make_server(
             if not self._authorized_origin():
                 return
             try:
+                request_path, _, query = self.path.partition("?")
+                if request_path.startswith("/api/v2/"):
+                    dispatch_api_v2_get(
+                        handler=self,
+                        server=self.server,
+                        request_path=request_path,
+                        query=query,
+                        config_path=config_path,
+                        allow_writes=allow_writes,
+                        actor=actor,
+                        shared_read=shared_read,
+                    )
+                    return
                 if self.path == "/":
                     body, content_type = page, "text/html; charset=utf-8"
                 elif self.path == "/api/catalog":
@@ -871,7 +897,6 @@ def make_server(
                     )
                     body, content_type = json.dumps(data).encode(), "application/json"
                 else:
-                    request_path, _, query = self.path.partition("?")
                     execution_match = re.fullmatch(
                         r"/api/repositories/([0-9a-f]{24})/(execution-capabilities|execution-status)",
                         request_path,
@@ -1170,7 +1195,9 @@ def make_server(
             except WebError as error:
                 self._refuse(error, mutation=True)
 
-    return WebHTTPServer(("127.0.0.1", config.port if port is None else port), Handler)
+    server = WebHTTPServer(("127.0.0.1", config.port if port is None else port), Handler)
+    server.sse_poll_interval = sse_poll_interval
+    return server
 
 
 def _exec_reader() -> None:
