@@ -397,7 +397,7 @@ def _http_json(
             "X-Anvil-CSRF": token or "",
         }
     elif payload is not None:
-        body = json.dumps(payload)
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req_headers = {
             "Content-Type": "application/json; charset=utf-8",
             "Origin": f"http://127.0.0.1:{server.server_port}",
@@ -1489,3 +1489,129 @@ def test_cli_exit_capture_colon_task_id_and_post_commit_unknown(
         )
         assert st_rev == 409 and isinstance(err_rev, dict)
         assert err_rev["error"]["code"] == "outcome_unknown"
+
+
+def test_non_ascii_stdin_prd_decision_preview_guards_and_click_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    prd_id = env["named_prd_id"]
+    prd_file = prd_source_path(env["state_dir"], prd_id)
+
+    # Verify _invoke_cli catches _TyperClickException (not raised/uncaught) cleanly.
+    code, _out, err_txt, _parsed = web_actions._invoke_cli(
+        ["prd", "find-decisions", "--prd", "nonexistent-prd", "--cwd", str(env["repo_root"])],
+        expect_json=False,
+    )
+    assert code != 0
+    assert err_txt != ""
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # 1. >350 KiB multi-byte non-ASCII PRD /revise (which would exceed 655_360 under ensure_ascii=True)
+        #    succeeds cleanly end-to-end with ensure_ascii=False + 1 MiB stdin ceiling.
+        st_doc, doc = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/prds/{prd_id}")
+        assert st_doc == 200 and isinstance(doc, dict)
+        non_ascii_block = "Café — 日本語 → é " * 14_000  # ~364 KB UTF-8 (>700K if ASCII-escaped)
+        assert len(non_ascii_block.encode("utf-8")) < web.MAX_REVISION_BYTES
+        assert len(json.dumps(non_ascii_block)) > 655_360
+        unicode_md = _sample_prd_markdown(
+            title="Unicode Stdin PRD",
+            summary=non_ascii_block,
+            decision_line=" Lock uses [NEEDS DECISION: Confirm Unicode lock semantics?].",
+        )
+        st_uni, doc_uni = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": doc["revision"],
+                "expected_source_digest": doc["source_digest"],
+                "markdown": unicode_md,
+            },
+            token=token,
+        )
+        assert st_uni == 200 and isinstance(doc_uni, dict)
+        assert "日本語 → é" in (doc_uni["markdown"] or "")
+
+        # 2. Preview resolve_decision then drift disk before confirm -> locked confirm returns 409 stale_preview
+        #    and leaves state cleanly unchanged.
+        decision_id = doc_uni["decisions"][0]["id"]
+        st_p, prev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/preview",
+            {
+                "action": "resolve_decision",
+                "expected_revision": doc_uni["revision"],
+                "expected_status": "draft",
+                "decision_id": decision_id,
+            },
+            token=token,
+        )
+        assert st_p == 200 and isinstance(prev, dict)
+        saved_disk = prd_file.read_bytes()
+        prd_file.write_text(unicode_md + "\n<!-- drifted -->\n", encoding="utf-8")
+        st_c, err_c = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True, "resolution": "Resolved"},
+            token=token,
+        )
+        assert st_c == 409 and isinstance(err_c, dict)
+        assert err_c["error"]["code"] == "stale_preview"
+
+        # 3. Preview resolve_decision against broken on-disk PRD or rejected PRD fails cleanly.
+        prd_file.write_text("# Broken\n", encoding="utf-8")
+        with pytest.raises(web.WebError) as exc_parse:
+            web_actions.preview_prd_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "prd_id": prd_id,
+                    "action": "resolve_decision",
+                    "expected_revision": doc_uni["revision"],
+                    "expected_status": "draft",
+                    "decision_id": decision_id,
+                },
+            )
+        # Disk was edited without re-parse, so canonical hash mismatches parsed revision first:
+        assert exc_parse.value.code == "prd_source_stale"
+        prd_file.write_bytes(saved_disk)
+
+        # Now parse broken markdown under test mock / or test rejected PRD check directly:
+        clock = FrozenClock(datetime(2026, 12, 7, 11, 20, tzinfo=UTC))
+        backend = _new_backend(env["state_dir"], env["repo_root"], clock)
+        try:
+            prd_obj = backend.get_prd(prd_id)
+            assert prd_obj is not None
+            monkeypatch.setattr(
+                backend,
+                "get_prd",
+                lambda _pid: prd_obj.validated_copy(status=web_actions.PRDStatus.rejected),
+            )
+            with pytest.MonkeyPatch.context() as mp:
+                from contextlib import contextmanager
+
+                @contextmanager
+                def fake_read(_repo: Any):
+                    yield backend, None, None
+
+                mp.setattr(web_actions, "_read_backend", fake_read)
+                with pytest.raises(web.WebError) as exc_rej:
+                    web_actions.preview_prd_action(
+                        env["repo"],
+                        "fakoli",
+                        {
+                            "prd_id": prd_id,
+                            "action": "resolve_decision",
+                            "expected_revision": doc_uni["revision"],
+                            "decision_id": decision_id,
+                        },
+                    )
+                assert exc_rej.value.code == "transition_refused"
+        finally:
+            backend.close()

@@ -306,6 +306,11 @@ def _bounded_reader_output(
                 _kill_reader(process)
             if writer is not None:
                 writer.join(timeout=1)
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
         reader.join(timeout=1)
         if reader.is_alive():
             _kill_reader(process)
@@ -653,7 +658,8 @@ def _action_worker(
             "repository": repository.model_dump(),
             "actor": actor,
             "request": request,
-        }
+        },
+        ensure_ascii=False,
     ).encode("utf-8")
     arguments = [
         sys.executable,

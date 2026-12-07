@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from anvil.web import (
     MAX_OUTPUT_BYTES,
+    MAX_REVISION_BYTES,
     PREVIEW_LIFETIME_SECONDS,
     ActionConfirmation,
     ExecutionConfirmation,
@@ -36,8 +37,6 @@ from .reads import (
     validate_identifier,
 )
 from .server import _send_json, _send_v2_error
-
-MAX_REVISION_BYTES = 524_288
 
 _TASK_REVISE_RE = re.compile(
     r"^/api/v2/repositories/([0-9a-f]{24})/tasks/([^/]+)/([^/]+)/revise$"
@@ -92,8 +91,8 @@ class TaskReviseRequestV2(BaseModel):
     description: str | None = Field(default=None, max_length=65_536)
     priority: Literal["critical", "high", "medium", "low"] | None = None
     acceptance_criteria: list[str] | None = Field(default=None, max_length=256)
-    verification_commands: list[str] | None = Field(default=None, max_length=256)
-    likely_files: list[str] | None = Field(default=None, max_length=512)
+    verification_commands: list[str] | None = Field(default=None, max_length=64)
+    likely_files: list[str] | None = Field(default=None, max_length=256)
     note: str | None = Field(default=None, max_length=4096)
 
     @model_validator(mode="after")
@@ -105,10 +104,9 @@ class TaskReviseRequestV2(BaseModel):
             self.acceptance_criteria,
             self.verification_commands,
             self.likely_files,
-            self.note,
         )
         if all(value is None for value in editable):
-            raise ValueError("Task revision must include at least one updated field or note")
+            raise ValueError("Task revision must include at least one updated task field")
         return self
 
 
