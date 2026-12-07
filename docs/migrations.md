@@ -367,7 +367,7 @@ Behaviour:
 - **Idempotent** — once the db is at the current `SCHEMA_VERSION`, re-running is
   a reported no-op that mutates nothing.
 - **`--json`** emits the standard envelope
-  (`{"ok": true, "command": "migrate state", "data": {"from_version", "to_version", "applied", "migrated", "backup", "backup_artifacts"}}`).
+  (`{"ok": true, "command": "migrate state", "data": {"from_version", "to_version", "applied", "migrated", "backup", "backup_artifacts"}}`, plus `"active_claims"` when `--allow-active-claims` preserves active custody).
 
 The `replay` escape hatch below remains available; `migrate state` is the
 in-place, row-preserving path, while `replay` rebuilds `state.db` from the audit

@@ -18,8 +18,10 @@ Two distinct, independent migrations live here:
   framework — it surfaces the migration the engine already performs.
 
 Both are dry-run by default (``--yes`` applies) and both refuse while claims
-are active: a mid-flight agent is about to append events / read the
+are active by default: a mid-flight agent is about to append events / read the
 projection, and rewriting it out from under the agent corrupts its next write.
+``migrate state --allow-active-claims`` overrides that refusal once older-engine
+writers have stopped, upgrading the schema while preserving active custody.
 """
 
 from __future__ import annotations
@@ -655,7 +657,7 @@ def migrate_state(
     ),
     json_output: bool = JSON_OPTION,
 ) -> None:
-    """Preview or apply an idle-State upgrade under the engine's writer lock."""
+    """Preview or apply a state.db schema upgrade under the engine's writer lock."""
     from anvil.cli._helpers import BoundedSchemaProbe
     from anvil.state.sqlite import SqliteBackend, _schema_initialization_lock
 
@@ -692,7 +694,7 @@ def _migrate_state_locked(
     allow_active_claims: bool = False,
     json_output: bool,
 ) -> None:
-    """Own preflight, backup and apply as one operation against an idle log."""
+    """Own preflight, backup and apply as one operation against a quiesced log."""
     from anvil.state.backend import SchemaMismatch
     from anvil.state.sqlite import SqliteBackend
 

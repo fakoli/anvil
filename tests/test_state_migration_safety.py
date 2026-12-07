@@ -667,11 +667,8 @@ def test_migrate_state_allow_active_claims_still_fails_closed(
         ["migrate", "state", "--yes", "--allow-active-claims", "--json"],
     )
     assert result.exit_code == 1, result.output
-    if failure_case == "corrupt_authority":
-        assert _files(state) == before
-    else:
-        assert json.loads(result.stdout)["error"]["code"] == expected_code
-        assert _files(state) == before
+    assert json.loads(result.stdout)["error"]["code"] == expected_code
+    assert _files(state) == before
 
 
 def test_migrate_state_allow_active_claims_converges_log_projection_skew(
@@ -724,5 +721,60 @@ def test_migrate_state_allow_active_claims_converges_log_projection_skew(
         assert reopened.get_schema_version() == SCHEMA_VERSION
         active = reopened.list_bundle_claims(status="active")
         assert [c.id for c in active] == [claimed.id]
+    finally:
+        reopened.close()
+
+
+def test_migrate_state_allow_active_claims_reverse_skew_does_not_report_released_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anvil.bundles.manager import BundleManager
+    from anvil.roots.registry import RootSetRegistry
+    from anvil.state.schema import SCHEMA_VERSION
+
+    state = tmp_path / ".anvil"
+    state.mkdir()
+    backend = _backend(state)
+    _seed(backend)
+    _create_bundle(backend)
+    monkeypatch.setattr(
+        "anvil.roots.registry.RootSetRegistry",
+        lambda: RootSetRegistry(tmp_path / "native-home"),
+    )
+    manager = BundleManager(
+        backend, FrozenClock(_T0), actor="codex-main", project_root=tmp_path,
+    )
+    manager.claim("B001")
+    saved_projection = state / "before-release-crash.db"
+    with closing(sqlite3.connect(saved_projection)) as saved:
+        backend._require_conn().backup(saved)
+        saved.execute("PRAGMA journal_mode=DELETE")
+        saved.execute("PRAGMA user_version=25")
+    manager.release("B001", reason="Release logged before projection crash")
+    backend.close()
+    shutil.copyfile(saved_projection, state / "state.db")
+    for suffix in ("-wal", "-shm"):
+        (state / f"state.db{suffix}").unlink(missing_ok=True)
+    saved_projection.unlink()
+    (state / "config.yaml").write_text("events_storage: local\n", encoding="utf-8")
+    before_log = (state / "events.jsonl").read_bytes()
+
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        ["migrate", "state", "--yes", "--allow-active-claims", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["migrated"] is True
+    assert data["to_version"] == SCHEMA_VERSION
+    assert "active_claims" not in data
+    assert (state / "events.jsonl").read_bytes() == before_log
+
+    reopened = _backend(state)
+    try:
+        assert reopened.get_schema_version() == SCHEMA_VERSION
+        assert reopened.list_bundle_claims(status="active") == []
+        assert reopened.list_active_claims() == []
     finally:
         reopened.close()
