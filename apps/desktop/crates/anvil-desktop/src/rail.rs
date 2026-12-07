@@ -337,6 +337,32 @@ pub fn render_rail(
         )
         .child(
             div()
+                .id("rail-settings-btn")
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_card)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_primary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.open_settings_modal(cx)),
+                )
+                .child("Settings")
+                .child(
+                    div()
+                        .text_color(palette.ink_muted)
+                        .child("Harnesses"),
+                ),
+        )
+        .child(
+            div()
                 .text_size(px(state.design.typography.xs))
                 .text_color(palette.ink_muted)
                 .child("j/k navigate · Cmd+K palette"),

@@ -11,6 +11,8 @@ import type {
   ExecutionPreviewRequest,
   ExecutionPreviewResponseV2,
   ExecutionStatusResponseV2,
+  GlobalSettingsResponseV2,
+  HarnessesResponseV2,
   InboxResponseV2,
   MetadataPreviewRequest,
   PrdActionConfirmRequestV2,
@@ -19,6 +21,10 @@ import type {
   PrdReviseRequestV2,
   PreviewResponseV2,
   RepositorySnapshotResponseV2,
+  SettingsConfirmRequestV2,
+  SettingsPreviewResponseV2,
+  SettingsUpdateOutcomeV2,
+  SettingsUpdatePreviewRequestV2,
   TaskActionPreviewRequestV2,
   TaskInspectionResponseV2,
   TaskReviseRequestV2,
@@ -406,6 +412,38 @@ export class AnvilApiClient {
     return this.requestJson<ExecutionStatusResponseV2>(
       "POST",
       `/api/v2/repositories/${repo}/execution/metadata/confirm`,
+      body,
+      options,
+    );
+  }
+
+  async getSettings(options?: RequestOptions): Promise<GlobalSettingsResponseV2> {
+    return this.requestJson<GlobalSettingsResponseV2>("GET", "/api/v2/settings", undefined, options);
+  }
+
+  async getHarnesses(options?: RequestOptions): Promise<HarnessesResponseV2> {
+    return this.requestJson<HarnessesResponseV2>("GET", "/api/v2/harnesses", undefined, options);
+  }
+
+  async previewSettingsUpdate(
+    body: SettingsUpdatePreviewRequestV2,
+    options?: RequestOptions,
+  ): Promise<SettingsPreviewResponseV2> {
+    return this.requestJson<SettingsPreviewResponseV2>(
+      "POST",
+      "/api/v2/settings/preview",
+      body,
+      options,
+    );
+  }
+
+  async confirmSettingsUpdate(
+    body: SettingsConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<SettingsUpdateOutcomeV2> {
+    return this.requestJson<SettingsUpdateOutcomeV2>(
+      "POST",
+      "/api/v2/settings/confirm",
       body,
       options,
     );
