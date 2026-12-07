@@ -4,25 +4,37 @@ import type {
   ActionConfirmation,
   BundlesResponseV2,
   CatalogResponseV2,
+  ExecutionOptions,
+  ExecutionPreviewResponseV2,
+  ExecutionStatusResponseV2,
   FrontierEventV2,
   InboxResponseV2,
+  PrdActionPreviewRequestV2,
   PrdDocumentResponseV2,
-  PreviewResponseV2,
+  PrdReviseRequestV2,
   RepositorySnapshotResponseV2,
   TaskInspectionResponseV2,
+  TaskReviseRequestV2,
 } from "./api/schema.generated";
 import { parseSnapshotData } from "./api/snapshotTypes";
 import type { TaskEntry, WorkflowActionEntry } from "./api/snapshotTypes";
 import { useFrontierEvents } from "./api/useFrontierEvents";
 import type { UseFrontierEventsOptions } from "./api/useFrontierEvents";
 import { ActionConfirmModal } from "./components/ActionConfirmModal";
+import type { ConfirmModalPreview } from "./components/ActionConfirmModal";
 import { BundlesLens } from "./components/BundlesLens";
+import { CasConfirmModal } from "./components/CasConfirmModal";
+import type { CasConflictState } from "./components/CasConfirmModal";
+import { CommandPalette } from "./components/CommandPalette";
+import type { CommandPaletteItem } from "./components/CommandPalette";
 import { EventFrontierLens } from "./components/EventFrontierLens";
 import { LeftPane } from "./components/LeftPane";
 import { NavigationRail } from "./components/NavigationRail";
 import type { WorkbenchLens } from "./components/NavigationRail";
+import { PrdEditor } from "./components/PrdEditor";
 import { ReviewInbox } from "./components/ReviewInbox";
 import { SplitPane } from "./components/SplitPane";
+import { TaskEditor } from "./components/TaskEditor";
 import { useTheme } from "./theme/useTheme";
 
 export interface AppProps {
@@ -36,8 +48,29 @@ type RightMode =
   | null;
 
 type PendingModal =
-  | { kind: "task"; repoId: string; prdId: string; taskId: string; preview: PreviewResponseV2 }
-  | { kind: "bundle"; repoId: string; bundleId: string; preview: PreviewResponseV2 };
+  | { kind: "task"; repoId: string; prdId: string; taskId: string; preview: ConfirmModalPreview }
+  | {
+      kind: "prd_action";
+      repoId: string;
+      prdId: string;
+      action: PrdActionPreviewRequestV2;
+      preview: ConfirmModalPreview;
+    }
+  | { kind: "bundle"; repoId: string; bundleId: string; preview: ConfirmModalPreview }
+  | {
+      kind: "execution";
+      repoId: string;
+      prdId: string;
+      taskId: string;
+      preview: ExecutionPreviewResponseV2;
+    }
+  | {
+      kind: "execution_metadata";
+      repoId: string;
+      prdId: string;
+      taskId: string;
+      preview: ExecutionPreviewResponseV2;
+    };
 
 interface PendingJump {
   repoId: string;
@@ -79,6 +112,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [modalBusy, setModalBusy] = useState<boolean>(false);
   const [modalRetryBlocked, setModalRetryBlocked] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [savingRevision, setSavingRevision] = useState<boolean>(false);
+  const [casConflict, setCasConflict] = useState<CasConflictState | null>(null);
+  const [casLoading, setCasLoading] = useState<boolean>(false);
+  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [executionByTaskKey, setExecutionByTaskKey] = useState<
+    Record<string, ExecutionStatusResponseV2>
+  >({});
 
   const [errors, setErrors] = useState<{
     catalog?: string;
@@ -100,6 +140,26 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const loadedSnapshotRepoIdRef = useRef<string | null>(null);
   const loadedRightKeyRef = useRef<string | null>(null);
   const pendingJumpRef = useRef<PendingJump | null>(null);
+  const casLatestTaskRef = useRef<TaskInspectionResponseV2 | null>(null);
+  const casLatestPrdRef = useRef<PrdDocumentResponseV2 | null>(null);
+  const taskCasHandlersRef = useRef<{
+    getRetryRequest: (latest: TaskInspectionResponseV2) => {
+      request: TaskReviseRequestV2;
+      localSummary: string;
+      applySaved: (updated: TaskInspectionResponseV2) => void;
+    };
+    adoptServer: () => void;
+  } | null>(null);
+  const prdCasHandlersRef = useRef<{
+    getRetryRequest: (latest: PrdDocumentResponseV2) => {
+      request: PrdReviseRequestV2;
+      localSummary: string;
+      applySaved: (updated: PrdDocumentResponseV2) => void;
+    };
+    adoptServer: () => void;
+  } | null>(null);
+  const casPendingOnSavedTaskRef = useRef<((updated: TaskInspectionResponseV2) => void) | null>(null);
+  const casPendingOnSavedPrdRef = useRef<((updated: PrdDocumentResponseV2) => void) | null>(null);
 
   const errorMessage =
     errors.catalog ?? errors.snapshot ?? errors.right ?? errors.bundles ?? errors.inbox ?? null;
@@ -408,6 +468,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setModalBusy(false);
       setModalRetryBlocked(false);
       setModalError(null);
+      setSavingRevision(false);
+      setCasConflict(null);
+      setCasLoading(false);
+      setPaletteOpen(false);
+      casLatestTaskRef.current = null;
+      casLatestPrdRef.current = null;
       setErrors((prev) => ({
         ...prev,
         snapshot: undefined,
@@ -439,6 +505,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     rightSeqRef.current += 1;
     previewSeqRef.current += 1;
     loadedRightKeyRef.current = null;
+    casLatestTaskRef.current = null;
+    casLatestPrdRef.current = null;
+    setCasConflict(null);
     setNoticeBanner(null);
     setSelectedPrdId(prdId);
     setRightMode(null);
@@ -449,12 +518,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   const handleOpenPrdEditor = useCallback((prdId: string) => {
     setNoticeBanner(null);
+    setCasConflict(null);
     setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
     setRightMode({ kind: "prd", prdId });
   }, []);
 
   const handleSelectTask = useCallback((task: TaskEntry) => {
     setNoticeBanner(null);
+    setCasConflict(null);
     setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
     setRightMode({ kind: "task", prdId: task.prd_id, taskId: task.task_id });
   }, []);
@@ -586,11 +657,48 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             pendingModal.taskId,
             payload,
           );
-        } else {
+        } else if (pendingModal.kind === "prd_action") {
+          const updatedPrd = await client.confirmPrdAction(
+            pendingModal.repoId,
+            pendingModal.prdId,
+            {
+              preview_id: payload.preview_id,
+              confirmed: true,
+              ...(pendingModal.action.action === "resolve_decision"
+                ? pendingModal.action.resolution
+                  ? { resolution: pendingModal.action.resolution }
+                  : {}
+                : payload.reason
+                  ? { notes: payload.reason }
+                  : {}),
+            },
+          );
+          if (confirmEpoch === modalEpochRef.current) {
+            setPrdDocument(updatedPrd);
+          }
+        } else if (pendingModal.kind === "bundle") {
           await client.confirmBundleClaim(pendingModal.repoId, pendingModal.bundleId, {
             preview_id: payload.preview_id,
             confirmed: true,
           });
+        } else if (pendingModal.kind === "execution") {
+          const execRes = await client.confirmExecution(pendingModal.repoId, {
+            preview_id: payload.preview_id,
+            confirmed: true,
+          });
+          if (confirmEpoch === modalEpochRef.current) {
+            const key = `${pendingModal.repoId}:${pendingModal.prdId}:${pendingModal.taskId}`;
+            setExecutionByTaskKey((prev) => ({ ...prev, [key]: execRes }));
+          }
+        } else if (pendingModal.kind === "execution_metadata") {
+          const metaRes = await client.confirmExecutionMetadata(pendingModal.repoId, {
+            preview_id: payload.preview_id,
+            confirmed: true,
+          });
+          if (confirmEpoch === modalEpochRef.current) {
+            const key = `${pendingModal.repoId}:${pendingModal.prdId}:${pendingModal.taskId}`;
+            setExecutionByTaskKey((prev) => ({ ...prev, [key]: metaRes }));
+          }
         }
         if (confirmEpoch !== modalEpochRef.current) {
           return;
@@ -626,6 +734,290 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     [client, pendingModal, modalRetryBlocked],
   );
 
+  const handleRequestPrdAction = useCallback(
+    async (actionReq: PrdActionPreviewRequestV2) => {
+      const repoId = selectedRepoId;
+      if (!repoId || !prdDocument || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewPrdAction(repoId, prdDocument.prd_id, actionReq);
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "prd_action",
+          repoId,
+          prdId: prdDocument.prd_id,
+          action: actionReq,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview PRD action."));
+      }
+    },
+    [client, selectedRepoId, prdDocument],
+  );
+
+  const handleRequestExecution = useCallback(
+    async (
+      operation: "run" | "continue" | "metadata",
+      options: ExecutionOptions,
+      wallSeconds = 600,
+      priorInspectionId?: string,
+    ) => {
+      const repoId = selectedRepoId;
+      if (!repoId || !taskInspection || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      const taskKey = `${taskInspection.prd_id}:${taskInspection.task_id}`;
+      try {
+        if (operation === "metadata") {
+          const preview = await client.previewExecutionMetadata(repoId, {
+            ...(options.model ? { model: options.model } : {}),
+            ...(options.provider ? { provider: options.provider } : {}),
+          });
+          if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+            return;
+          }
+          setPendingModal({
+            kind: "execution_metadata",
+            repoId,
+            prdId: taskInspection.prd_id,
+            taskId: taskInspection.task_id,
+            preview,
+          });
+        } else {
+          const taskVersion = parsedSnapshot?.versions[taskKey] ?? "0".repeat(64);
+          const preview = await client.previewExecution(repoId, {
+            operation,
+            prd_id: taskInspection.prd_id,
+            task_id: taskInspection.task_id,
+            task_version: taskVersion,
+            wall_seconds: wallSeconds,
+            ...(priorInspectionId ? { prior_inspection_id: priorInspectionId } : {}),
+            ...(Object.keys(options).length > 0 ? { options } : {}),
+          });
+          if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+            return;
+          }
+          setPendingModal({
+            kind: "execution",
+            repoId,
+            prdId: taskInspection.prd_id,
+            taskId: taskInspection.task_id,
+            preview,
+          });
+        }
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not create execution preview."));
+      }
+    },
+    [client, selectedRepoId, taskInspection, parsedSnapshot],
+  );
+
+  const handleSaveTaskRevision = useCallback(
+    async (
+      request: TaskReviseRequestV2,
+      onSaved: (updated: TaskInspectionResponseV2) => void,
+      localSummary: string,
+    ) => {
+      const repoId = selectedRepoId;
+      if (!repoId || !taskInspection) {
+        return;
+      }
+      const { prd_id: prdId, task_id: taskId } = taskInspection;
+      setSavingRevision(true);
+      setNoticeBanner(null);
+      casPendingOnSavedTaskRef.current = onSaved;
+      try {
+        const updated = await client.reviseTask(repoId, prdId, taskId, request);
+        loadedRightKeyRef.current = `${repoId}:task:${prdId}:${taskId}`;
+        setTaskInspection(updated);
+        setSavingRevision(false);
+        setCasConflict(null);
+        casLatestTaskRef.current = null;
+        onSaved(updated);
+        setRefreshTick((t) => t + 1);
+      } catch (err) {
+        setSavingRevision(false);
+        if (err instanceof ApiV2ClientError && err.status === 409) {
+          casLatestTaskRef.current = null;
+          setCasConflict({
+            targetKind: "task",
+            targetLabel: `${prdId}:${taskId}`,
+            code: err.code,
+            message: err.message,
+            attemptedRevision: request.expected_revision,
+            localPreview: localSummary,
+          });
+        } else {
+          setNoticeBanner(formatError(err, "Failed to save task revision."));
+        }
+      }
+    },
+    [client, selectedRepoId, taskInspection],
+  );
+
+  const handleSavePrdRevision = useCallback(
+    async (
+      request: PrdReviseRequestV2,
+      onSaved: (updated: PrdDocumentResponseV2) => void,
+      localSummary: string,
+    ) => {
+      const repoId = selectedRepoId;
+      if (!repoId || !prdDocument) {
+        return;
+      }
+      const prdId = prdDocument.prd_id;
+      setSavingRevision(true);
+      setNoticeBanner(null);
+      casPendingOnSavedPrdRef.current = onSaved;
+      try {
+        const updated = await client.revisePrd(repoId, prdId, request);
+        loadedRightKeyRef.current = `${repoId}:prd:${prdId}`;
+        setPrdDocument(updated);
+        setSavingRevision(false);
+        setCasConflict(null);
+        casLatestPrdRef.current = null;
+        onSaved(updated);
+        setRefreshTick((t) => t + 1);
+      } catch (err) {
+        setSavingRevision(false);
+        if (err instanceof ApiV2ClientError && err.status === 409) {
+          casLatestPrdRef.current = null;
+          setCasConflict({
+            targetKind: "prd",
+            targetLabel: `PRD:${prdId}`,
+            code: err.code,
+            message: err.message,
+            attemptedRevision: request.expected_revision,
+            localPreview: localSummary,
+          });
+        } else {
+          setNoticeBanner(formatError(err, "Failed to save PRD revision."));
+        }
+      }
+    },
+    [client, selectedRepoId, prdDocument],
+  );
+
+  const handleReloadCasServer = useCallback(async () => {
+    if (!selectedRepoId || !casConflict) {
+      return;
+    }
+    setCasLoading(true);
+    try {
+      if (casConflict.targetKind === "task" && taskInspection) {
+        const latest = await client.getTaskInspection(
+          selectedRepoId,
+          taskInspection.prd_id,
+          taskInspection.task_id,
+        );
+        casLatestTaskRef.current = latest;
+        const serverTitle =
+          typeof latest.task.title === "string" ? latest.task.title : latest.task_id;
+        const serverDesc =
+          typeof latest.task.description === "string" ? latest.task.description : "";
+        setCasConflict((prev) =>
+          prev
+            ? {
+                ...prev,
+                latestRevision: latest.revision,
+                serverPreview: `${serverTitle}\n\n${serverDesc}`,
+              }
+            : null,
+        );
+      } else if (casConflict.targetKind === "prd" && prdDocument) {
+        const latest = await client.getPrdDocument(selectedRepoId, prdDocument.prd_id);
+        casLatestPrdRef.current = latest;
+        setCasConflict((prev) =>
+          prev
+            ? {
+                ...prev,
+                latestRevision: latest.revision,
+                serverPreview: latest.markdown ?? "",
+              }
+            : null,
+        );
+      }
+    } catch (err) {
+      setNoticeBanner(formatError(err, "Failed to reload latest server state."));
+      setCasConflict(null);
+    } finally {
+      setCasLoading(false);
+    }
+  }, [client, selectedRepoId, casConflict, taskInspection, prdDocument]);
+
+  const handleAdoptCasServer = useCallback(() => {
+    if (!casConflict) {
+      return;
+    }
+    if (casConflict.targetKind === "task" && casLatestTaskRef.current) {
+      setTaskInspection(casLatestTaskRef.current);
+      taskCasHandlersRef.current?.adoptServer();
+    } else if (casConflict.targetKind === "prd" && casLatestPrdRef.current) {
+      setPrdDocument(casLatestPrdRef.current);
+      prdCasHandlersRef.current?.adoptServer();
+    }
+    setCasConflict(null);
+    setRefreshTick((t) => t + 1);
+  }, [casConflict]);
+
+  const handleRetryCasSave = useCallback(() => {
+    if (!casConflict) {
+      return;
+    }
+    if (casConflict.targetKind === "task" && casLatestTaskRef.current && taskCasHandlersRef.current) {
+      const latest = casLatestTaskRef.current;
+      const retry = taskCasHandlersRef.current.getRetryRequest(latest);
+      setCasConflict(null);
+      void handleSaveTaskRevision(retry.request, retry.applySaved, retry.localSummary);
+    } else if (
+      casConflict.targetKind === "prd" &&
+      casLatestPrdRef.current &&
+      prdCasHandlersRef.current
+    ) {
+      const latest = casLatestPrdRef.current;
+      const retry = prdCasHandlersRef.current.getRetryRequest(latest);
+      setCasConflict(null);
+      void handleSavePrdRevision(retry.request, retry.applySaved, retry.localSummary);
+    }
+  }, [casConflict, handleSaveTaskRevision, handleSavePrdRevision]);
+
+  const handleTaskActionById = useCallback(
+    (actionId: string) => {
+      if (!taskInspection || !parsedSnapshot) {
+        return;
+      }
+      const key = `${taskInspection.prd_id}:${taskInspection.task_id}`;
+      const taskEntry = parsedSnapshot.tasks.find((t) => t.key === key);
+      const actions = parsedSnapshot.actionsByTask[key] ?? [];
+      const matched = actions.find((a) => a.id === actionId);
+      const version = parsedSnapshot.versions[key];
+      if (!taskEntry || !matched || !version) {
+        setNoticeBanner("Current action metadata is unavailable; refresh state and retry.");
+        return;
+      }
+      void handleRequestTransition(taskEntry, matched, version);
+    },
+    [taskInspection, parsedSnapshot, handleRequestTransition],
+  );
+
   const handleCancelModal = useCallback(() => {
     if (modalBusyRef.current) {
       return;
@@ -639,6 +1031,150 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   const selectedTaskKey =
     rightMode?.kind === "task" ? `${rightMode.prdId}:${rightMode.taskId}` : null;
+
+  const visiblePrdTasks = useMemo(() => {
+    const all = parsedSnapshot?.tasks ?? [];
+    if (!selectedPrdId) {
+      return all;
+    }
+    return all.filter((task) => task.prd_id === selectedPrdId);
+  }, [parsedSnapshot, selectedPrdId]);
+
+  useEffect(() => {
+    const handleGlobalShortcuts = (event: KeyboardEvent) => {
+      if (pendingModal || casConflict) {
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPaletteOpen((prev) => !prev);
+        return;
+      }
+      if (
+        paletteOpen ||
+        activeLens !== "workbench" ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase() ?? "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+        return;
+      }
+      if (visiblePrdTasks.length === 0) {
+        return;
+      }
+      if (event.key === "j" || event.key === "k") {
+        event.preventDefault();
+        const currentIndex = selectedTaskKey
+          ? visiblePrdTasks.findIndex((item) => item.key === selectedTaskKey)
+          : -1;
+        const nextIndex =
+          event.key === "j"
+            ? currentIndex < 0
+              ? 0
+              : Math.min(visiblePrdTasks.length - 1, currentIndex + 1)
+            : currentIndex <= 0
+              ? 0
+              : currentIndex - 1;
+        const targetTask = visiblePrdTasks[nextIndex];
+        if (targetTask) {
+          handleSelectTask(targetTask);
+        }
+      }
+    };
+    window.addEventListener("keydown", handleGlobalShortcuts);
+    return () => window.removeEventListener("keydown", handleGlobalShortcuts);
+  }, [
+    pendingModal,
+    casConflict,
+    paletteOpen,
+    activeLens,
+    visiblePrdTasks,
+    selectedTaskKey,
+    handleSelectTask,
+  ]);
+
+  const paletteItems: CommandPaletteItem[] = useMemo(() => {
+    const items: CommandPaletteItem[] = [
+      {
+        id: "lens-workbench",
+        label: "Open Stages & Columns Workbench",
+        category: "Lens",
+        onSelect: () => setActiveLens("workbench"),
+      },
+      {
+        id: "lens-inbox",
+        label: "Open Cross-Repo Review Inbox",
+        category: "Lens",
+        onSelect: () => setActiveLens("inbox"),
+      },
+      {
+        id: "lens-bundles",
+        label: "Open Execution Bundles",
+        category: "Lens",
+        onSelect: () => setActiveLens("bundles"),
+      },
+      {
+        id: "lens-events",
+        label: "Open Event Frontier",
+        category: "Lens",
+        onSelect: () => setActiveLens("events"),
+      },
+      {
+        id: "action-theme",
+        label: `Switch Theme (current: ${resolvedTheme})`,
+        category: "Preference",
+        onSelect: toggleTheme,
+      },
+    ];
+    for (const repo of repositories) {
+      items.push({
+        id: `repo-${repo.id}`,
+        label: `Switch Repository: ${repo.label}`,
+        category: "Repository",
+        onSelect: () => handleSelectRepository(repo.id),
+      });
+    }
+    for (const prd of parsedSnapshot?.prds ?? []) {
+      items.push({
+        id: `prd-${prd.prd_id}`,
+        label: `Edit PRD: ${prd.title} (${prd.prd_id})`,
+        category: "PRD",
+        onSelect: () => {
+          handleSelectPrd(prd.prd_id);
+          handleOpenPrdEditor(prd.prd_id);
+          setActiveLens("workbench");
+        },
+      });
+    }
+    for (const task of parsedSnapshot?.tasks ?? []) {
+      items.push({
+        id: `task-${task.key}`,
+        label: `${task.prd_id}:${task.task_id} — ${task.title}`,
+        category: `Task (${task.status})`,
+        onSelect: () => {
+          setSelectedPrdId(task.prd_id);
+          handleSelectTask(task);
+          setActiveLens("workbench");
+        },
+      });
+    }
+    return items;
+  }, [
+    resolvedTheme,
+    toggleTheme,
+    repositories,
+    parsedSnapshot,
+    handleSelectRepository,
+    handleSelectPrd,
+    handleOpenPrdEditor,
+    handleSelectTask,
+  ]);
 
   const leftPane =
     activeLens === "inbox" ? (
@@ -690,54 +1226,67 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       />
     );
 
+  const anyModalOpen = pendingModal !== null || casConflict !== null || paletteOpen;
+
+  const currentExecutionKey =
+    selectedRepoId && taskInspection
+      ? `${selectedRepoId}:${taskInspection.prd_id}:${taskInspection.task_id}`
+      : null;
+
   const rightPane = (
-    <div className="pane-card">
+    <div className="pane-card right-pane-card">
       {rightLoading ? (
         <p className="pane-muted">Loading details...</p>
-      ) : taskInspection ? (
-        <div>
-          <div className="right-preview-header">
-            <span className="task-id-pill">
-              {taskInspection.prd_id}:{taskInspection.task_id}
-            </span>
-            <span className="rev-pill">v{taskInspection.revision}</span>
-          </div>
-          <h2 className="pane-heading">
-            {typeof taskInspection.task.title === "string"
-              ? taskInspection.task.title
-              : taskInspection.task_id}
-          </h2>
-          <p className="pane-muted">
-            Status: {String(taskInspection.task.status ?? "unknown")} &middot;{" "}
-            {taskInspection.editable ? "Editable" : taskInspection.editability_reason ?? "Locked"}
-            {" "}&middot; Diff files: {taskInspection.git_diff.files_changed_count ?? 0}
-          </p>
-          {typeof taskInspection.task.description === "string" &&
-            taskInspection.task.description && (
-              <p className="right-preview-body">{taskInspection.task.description}</p>
-            )}
-        </div>
-      ) : prdDocument ? (
-        <div>
-          <div className="right-preview-header">
-            <span className="task-id-pill">PRD: {prdDocument.prd_id}</span>
-            <span className="prd-status-pill">{prdDocument.status}</span>
-            <span className="rev-pill">v{prdDocument.revision}</span>
-          </div>
-          <h2 className="pane-heading">{prdDocument.title}</h2>
-          <p className="pane-muted">
-            {prdDocument.decisions.length} unresolved decision item(s)
-          </p>
-          {prdDocument.markdown && (
-            <pre className="prd-preview-excerpt">{prdDocument.markdown.slice(0, 800)}</pre>
-          )}
-        </div>
+      ) : taskInspection && selectedRepoId ? (
+        <TaskEditor
+          repositoryId={selectedRepoId}
+          inspection={taskInspection}
+          workflowEnabled={parsedSnapshot?.workflowEnabled ?? false}
+          saving={savingRevision}
+          executionBusy={modalBusy}
+          shortcutDisabled={anyModalOpen}
+          executionStatus={currentExecutionKey ? (executionByTaskKey[currentExecutionKey] ?? null) : null}
+          onSaveRevision={(req, onSaved, summary) => {
+            void handleSaveTaskRevision(req, onSaved, summary);
+          }}
+          onRequestAction={handleTaskActionById}
+          onPreviewRun={(opts, wall) => {
+            void handleRequestExecution("run", opts, wall);
+          }}
+          onPreviewContinue={(priorId, opts, wall) => {
+            void handleRequestExecution("continue", opts, wall, priorId);
+          }}
+          onPreviewCapabilities={(opts) => {
+            void handleRequestExecution("metadata", opts);
+          }}
+          onRegisterCasHandlers={(handlers) => {
+            taskCasHandlersRef.current = handlers;
+          }}
+        />
+      ) : prdDocument && selectedRepoId ? (
+        <PrdEditor
+          repositoryId={selectedRepoId}
+          prd={prdDocument}
+          workflowEnabled={parsedSnapshot?.workflowEnabled ?? false}
+          saving={savingRevision}
+          shortcutDisabled={anyModalOpen}
+          onSavePrd={(req, onSaved, summary) => {
+            void handleSavePrdRevision(req, onSaved, summary);
+          }}
+          onRequestPrdAction={(actionReq) => {
+            void handleRequestPrdAction(actionReq);
+          }}
+          onRegisterCasHandlers={(handlers) => {
+            prdCasHandlersRef.current = handlers;
+          }}
+        />
       ) : (
         <div>
           <h2 className="pane-heading">Task &amp; PRD Cockpit</h2>
           <p className="pane-muted">
             Select a task or click Edit PRD in the left pane to inspect details, edit specs, and
-            review proofs.
+            review proofs. Use <code>j</code>/<code>k</code> to step tasks or{" "}
+            <code>⌘K</code> for command palette.
           </p>
         </div>
       )}
@@ -771,7 +1320,15 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             <span>{selectedRepo ? selectedRepo.label : "Anvil Workbench"}</span>
             {catalog && <span className="titlebar-subtitle">{catalog.machine.label}</span>}
           </div>
-          <div>
+          <div className="titlebar-actions">
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+            >
+              ⌘K Jump
+            </button>
             {catalog && (
               <span className={`mode-badge ${catalog.workflow.enabled ? "is-writable" : ""}`}>
                 {catalog.workflow.enabled
@@ -813,6 +1370,27 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onConfirm={(payload) => {
           void handleConfirmModal(payload);
         }}
+      />
+
+      <CasConfirmModal
+        conflict={casConflict}
+        busy={casLoading || savingRevision}
+        onReloadServer={() => {
+          void handleReloadCasServer();
+        }}
+        onAdoptServer={handleAdoptCasServer}
+        onRetrySave={handleRetryCasSave}
+        onClose={() => {
+          if (!casLoading && !savingRevision) {
+            setCasConflict(null);
+          }
+        }}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        items={paletteItems}
+        onClose={() => setPaletteOpen(false)}
       />
     </div>
   );

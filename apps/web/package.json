@@ -10,7 +10,7 @@
     "generate:check": "node scripts/generate-tokens.mjs --check && node scripts/generate-types.mjs --check",
     "dev": "npm run generate && vite --host 127.0.0.1 --port 5173",
     "typecheck": "tsc --noEmit",
-    "build": "npm run generate:check && vite build",
+    "build": "npm run generate:check && vite build && node scripts/sync-embedded.mjs",
     "test": "vitest"
   },
   "dependencies": {

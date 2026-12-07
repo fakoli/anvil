@@ -455,3 +455,57 @@ def test_overlapping_refreshes_share_read_but_later_refresh_is_fresh(enrolled, m
         assert calls == [repositories[0].id]
         assert _request(server, path)[0] == 200
         assert calls == [repositories[0].id, repositories[0].id]
+
+
+def test_serves_built_spa_assets_with_strict_csp_and_traversal_guards(enrolled):
+    import re
+
+    config_path, _ = enrolled
+    server = web.make_server(config_path, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def request(path):
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            return response.status, response.read(), response.headers
+        finally:
+            connection.close()
+
+    try:
+        status, body, headers = request("/")
+        assert status == 200
+        csp = headers["Content-Security-Policy"]
+        assert "script-src 'self'" in csp
+        assert "style-src 'self'" in csp
+        assert "unsafe-inline" not in csp
+        html = body.decode("utf-8")
+        assert "<title>Anvil State · Work board</title>" in html
+
+        js_assets = re.findall(r'/assets/([A-Za-z0-9._-]+\.js)', html)
+        css_assets = re.findall(r'/assets/([A-Za-z0-9._-]+\.css)', html)
+        assert js_assets and css_assets
+
+        for js_name in js_assets:
+            st, js_body, js_hdrs = request(f"/assets/{js_name}")
+            assert st == 200
+            assert js_hdrs["Content-Type"].startswith("application/javascript")
+            assert js_hdrs["X-Content-Type-Options"] == "nosniff"
+            assert js_body
+
+        for css_name in css_assets:
+            st, css_body, css_hdrs = request(f"/assets/{css_name}")
+            assert st == 200
+            assert css_hdrs["Content-Type"].startswith("text/css")
+            assert css_hdrs["X-Content-Type-Options"] == "nosniff"
+            assert css_body
+
+        assert request("/assets/../index.html")[0] == 404
+        assert request("/assets/nonexistent.js")[0] == 404
+        assert request(f"/assets/{js_assets[0]}?cachebust=1")[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

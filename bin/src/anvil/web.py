@@ -758,6 +758,16 @@ class WebHTTPServer(ThreadingHTTPServer):
         return connection, address
 
 
+_WEB_ASSET_MIME_TYPES: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+_SAFE_WEB_ASSET_RE = re.compile(r"^/assets/([A-Za-z0-9._-]+\.(?:js|css|svg|png|woff2))$")
+
+
 def make_server(
     config_path: Path,
     port: int | None = None,
@@ -886,8 +896,9 @@ def make_server(
                 self.send_header("Retry-After", "1")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+                "default-src 'none'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+                "base-uri 'none'; frame-ancestors 'none'",
             )
             self.end_headers()
             self.wfile.write(body)
@@ -942,6 +953,19 @@ def make_server(
                     return
                 if self.path == "/":
                     body, content_type = page, "text/html; charset=utf-8"
+                elif (
+                    not query
+                    and (asset_match := _SAFE_WEB_ASSET_RE.fullmatch(request_path)) is not None
+                    and ".." not in asset_match[1]
+                ):
+                    asset_name = asset_match[1]
+                    suffix = Path(asset_name).suffix
+                    mime = _WEB_ASSET_MIME_TYPES.get(suffix)
+                    asset = files("anvil").joinpath("_data/web/assets", asset_name)
+                    if mime is None or not asset.is_file():
+                        self.send_error(404)
+                        return
+                    body, content_type = asset.read_bytes(), mime
                 elif self.path == "/api/catalog":
                     data = catalog(load_config(config_path))
                     data.update(

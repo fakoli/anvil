@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import type { ActionConfirmation, PreviewResponseV2 } from "../api/schema.generated";
+import type { ActionConfirmation, PreviewResolutionV2 } from "../api/schema.generated";
+
+export interface ConfirmModalPreview {
+  preview_id: string;
+  title: string;
+  details: string[];
+  requires_reason?: boolean;
+  resolutions?: PreviewResolutionV2[];
+}
 
 export interface ActionConfirmModalProps {
-  preview: PreviewResponseV2 | null;
+  preview: ConfirmModalPreview | null;
   busy?: boolean;
   confirmDisabled?: boolean;
   error?: string | null;
@@ -91,7 +99,7 @@ export function ActionConfirmModal({
         const first = focusable[0]!;
         const last = focusable[focusable.length - 1]!;
         const active = document.activeElement as HTMLElement | null;
-        if (!active || !dialogRef.current.contains(active)) {
+        if (!active || active === dialogRef.current || !dialogRef.current.contains(active)) {
           event.preventDefault();
           (event.shiftKey ? last : first).focus();
         } else if (event.shiftKey && active === first) {
