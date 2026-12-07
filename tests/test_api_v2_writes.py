@@ -1624,8 +1624,6 @@ def test_non_ascii_stdin_prd_decision_preview_and_durable_rollback_guards(
                 lambda _pid: prd_obj.validated_copy(status=web_actions.PRDStatus.rejected),
             )
             with pytest.MonkeyPatch.context() as mp:
-                from contextlib import contextmanager
-
                 @contextmanager
                 def fake_read(_repo: Any):
                     yield backend, None, None
@@ -1711,3 +1709,130 @@ def test_non_ascii_stdin_prd_decision_preview_and_durable_rollback_guards(
                 assert events_path.read_bytes() == events_snapshot
         finally:
             backend.close()
+
+
+def test_worker_stdin_byte_limit_durable_prd_abort_and_locked_release_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+    from types import SimpleNamespace
+
+    from anvil.state.backend import TransactionAborted
+    from anvil.state.models import ClaimStatus
+
+    # 1. >1_048_576-byte stdin payload is refused cleanly with invalid_request.
+    oversized = io.TextIOWrapper(io.BytesIO(b"{" + b" " * 1_048_576 + b"}"), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", oversized)
+    monkeypatch.setattr(sys, "argv", ["anvil.web_actions", "snapshot", "--stdin"])
+    web_actions.main()
+    err = json.loads(capsys.readouterr().out)
+    assert err["ok"] is False and err["error"]["code"] == "invalid_request"
+
+    # 2. revise_prd_action preserves on-disk PRD and raises outcome_unknown on post-log TransactionAborted.
+    env = _seed_workspace(tmp_path, monkeypatch)
+    prd_id = env["named_prd_id"]
+    prd_file = prd_source_path(env["state_dir"], prd_id)
+    backend = _new_backend(
+        env["state_dir"], env["repo_root"], FrozenClock(datetime(2026, 12, 7, 11, 25, tzinfo=UTC))
+    )
+    try:
+        prd_row = backend.get_prd(prd_id)
+        assert prd_row is not None
+        expected_rev = prd_row.revision
+        expected_digest = prd_row.source_sha256
+
+        # Test locked release guards (root_set_unsupported & claim_not_owned) inside execute_task_lock_action.
+        ready_task = backend.get_task("T099")
+        assert ready_task is not None
+        ver = web_actions._version(backend, ready_task)
+
+        rs_claim = SimpleNamespace(
+            id="CLM-RS-LOCKED",
+            task_id="T099",
+            claimed_by="fakoli",
+            status=ClaimStatus.active,
+            root_set={"reservation_id": "R1"},
+        )
+        other_claim = SimpleNamespace(
+            id="CLM-OTHER-LOCKED",
+            task_id="T099",
+            claimed_by="another-human",
+            status=ClaimStatus.active,
+            root_set=None,
+        )
+    finally:
+        backend.close()
+
+    with pytest.MonkeyPatch.context() as mp_rs:
+        mp_rs.setattr(
+            web_actions.SqliteBackend,
+            "task_action_context",
+            lambda _self, _tid: ([rs_claim], False),
+        )
+        with pytest.raises(web.WebError) as exc_rs:
+            web_actions.execute_task_lock_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "binding": {
+                        "kind": "task_lock",
+                        "task_id": "T099",
+                        "prd_id": "default",
+                        "action": "release",
+                        "task_version": ver,
+                        "claim_id": "CLM-RS-LOCKED",
+                    }
+                },
+            )
+        assert exc_rs.value.code == "root_set_unsupported"
+
+    with pytest.MonkeyPatch.context() as mp_own:
+        mp_own.setattr(
+            web_actions.SqliteBackend,
+            "task_action_context",
+            lambda _self, _tid: ([other_claim], False),
+        )
+        with pytest.raises(web.WebError) as exc_own:
+            web_actions.execute_task_lock_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "binding": {
+                        "kind": "task_lock",
+                        "task_id": "T099",
+                        "prd_id": "default",
+                        "action": "release",
+                        "task_version": ver,
+                        "claim_id": "CLM-OTHER-LOCKED",
+                    }
+                },
+            )
+        assert exc_own.value.code == "claim_not_owned"
+
+    aborted_md = _sample_prd_markdown(
+        title="Durable Abort PRD",
+        summary="Post-log SQLite abort keeps new disk source synchronized with events.jsonl.",
+    )
+    orig_append = web_actions.SqliteBackend.append
+
+    def append_log_then_abort(self: Any, draft: Any, *args: Any, **kwargs: Any) -> Any:
+        if draft.action == "prd.revised":
+            orig_append(self, draft, *args, **kwargs)
+            raise TransactionAborted("simulated sqlite commit failure after log append")
+        return orig_append(self, draft, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp_abort:
+        mp_abort.setattr(web_actions.SqliteBackend, "append", append_log_then_abort)
+        with pytest.raises(web.WebError) as exc_abort:
+            web_actions.revise_prd_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "prd_id": prd_id,
+                    "expected_revision": expected_rev,
+                    "expected_source_digest": expected_digest,
+                    "markdown": aborted_md,
+                },
+            )
+        assert exc_abort.value.code == "outcome_unknown"
+        assert prd_file.read_text(encoding="utf-8") == aborted_md

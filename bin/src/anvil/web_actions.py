@@ -1372,10 +1372,7 @@ def execute_prd_action(
             apply_decision_to_markdown,
             find_unresolved_decisions,
         )
-        from anvil.planning.prd_persistence import (
-            PrdRevisionError,
-            build_prd_persistence_plan,
-        )
+        from anvil.planning.prd_persistence import build_prd_persistence_plan
         from anvil.planning.template import parse_prd
         from anvil.state.transitions import TransitionError, prd_decision_resolved
 
@@ -1544,7 +1541,7 @@ def execute_prd_action(
                     )
                     if persistence.draft is not None:
                         backend.append(persistence.draft)
-                except (PrdRevisionError, BaseException):
+                except BaseException:
                     raise WebError(
                         "outcome_unknown",
                         "Decision recorded on disk, but refreshing state could not be confirmed.",
