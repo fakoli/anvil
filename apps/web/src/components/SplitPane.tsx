@@ -5,6 +5,7 @@ const SPLIT_STORAGE_KEY = "anvil.ui.split_percent.v2";
 const DEFAULT_PERCENT = 47;
 const LEFT_MIN_PX = 320;
 const RIGHT_MIN_PX = 360;
+const HANDLE_WIDTH_PX = 6;
 
 function readInitialSplitPercent(): number {
   if (typeof window === "undefined") {
@@ -44,11 +45,12 @@ export function SplitPane({
   const clampPercent = useCallback(
     (candidatePercent: number): number => {
       const width = containerRef.current?.getBoundingClientRect().width ?? 0;
-      if (width <= leftMinPx + rightMinPx) {
+      const availableWidth = Math.max(0, width - HANDLE_WIDTH_PX);
+      if (availableWidth <= leftMinPx + rightMinPx) {
         return Math.min(75, Math.max(25, candidatePercent));
       }
-      const minPct = (leftMinPx / width) * 100;
-      const maxPct = ((width - rightMinPx) / width) * 100;
+      const minPct = (leftMinPx / availableWidth) * 100;
+      const maxPct = ((availableWidth - rightMinPx) / availableWidth) * 100;
       return Math.min(maxPct, Math.max(minPct, candidatePercent));
     },
     [leftMinPx, rightMinPx],

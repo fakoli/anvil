@@ -350,6 +350,10 @@ textarea {
     flex-direction: column;
   }
 
+  .split-pane {
+    flex: 0 0 auto !important;
+  }
+
   .split-handle {
     display: none;
   }

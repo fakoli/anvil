@@ -157,6 +157,8 @@ describe("AnvilApiClient", () => {
 
     const ac = new AbortController();
     await client.getRepositorySnapshot(REPO_ID, { signal: ac.signal });
+    await client.getTaskInspection(REPO_ID, "default", "T001");
+    await client.getPrdDocument(REPO_ID, "default");
     await client.reviseTask(REPO_ID, "default", "T001", {
       expected_revision: 1,
       expected_status: "ready",
@@ -186,6 +188,18 @@ describe("AnvilApiClient", () => {
       confirmed: true,
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(10);
+    expect(fetchMock).toHaveBeenCalledTimes(12);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/tasks/default/T001/inspection`,
+    );
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/prds/default`,
+    );
+
+    client.setCsrfToken("bad\ntoken");
+    await expect(client.previewBundleClaim(REPO_ID, "B001")).rejects.toMatchObject({
+      status: 403,
+      code: "csrf_missing",
+    });
   });
 });

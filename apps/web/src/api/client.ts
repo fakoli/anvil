@@ -88,6 +88,8 @@ function defaultErrorMessageForStatus(status: number): string {
       return "Version conflict or expired preview token. Refresh state and retry.";
     case 413:
       return "Payload exceeds configured server size limit.";
+    case 502:
+      return "Repository snapshot or projection failed.";
     case 503:
       return "Workbench server is temporarily busy. Retry shortly.";
     default:
@@ -97,7 +99,8 @@ function defaultErrorMessageForStatus(status: number): string {
 
 function isAsciiToken(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
-    if (value.charCodeAt(i) > 0x7f) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code >= 0x7f) {
       return false;
     }
   }
@@ -445,7 +448,13 @@ export class AnvilApiClient {
       if (looksJson && rawText) {
         try {
           const parsed = JSON.parse(rawText) as Partial<ApiV2ErrorEnvelope>;
-          if (parsed?.ok === false && parsed.error && typeof parsed.error.code === "string") {
+          if (
+            parsed?.ok === false &&
+            parsed.error &&
+            typeof parsed.error.code === "string" &&
+            parsed.error.code.length > 0 &&
+            typeof parsed.error.message === "string"
+          ) {
             throw new ApiV2ClientError(
               response.status,
               parsed.error.code,

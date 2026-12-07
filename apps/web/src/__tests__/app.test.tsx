@@ -1,31 +1,52 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { AnvilApiClient } from "../api/client";
 import type { FrontierEventSourceLike } from "../api/useFrontierEvents";
 
 const REPO_ID = "0123456789abcdef01234567";
+const REPO_B_ID = "fedcba9876543210fedcba98";
 
-function jsonResponse(payload: unknown): Response {
+function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
-    status: 200,
+    status,
     headers: { "Content-Type": "application/json" },
   });
 }
 
-function fakeEventSource(): FrontierEventSourceLike {
-  return {
-    onopen: null,
-    onmessage: null,
-    onerror: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    close: vi.fn(),
-  };
+class ControlledEventSource implements FrontierEventSourceLike {
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  private listeners = new Map<string, Set<EventListener>>();
+  readonly close = vi.fn();
+
+  addEventListener(type: string, listener: EventListener): void {
+    const bucket = this.listeners.get(type) ?? new Set<EventListener>();
+    bucket.add(listener);
+    this.listeners.set(type, bucket);
+  }
+
+  removeEventListener(type: string, listener: EventListener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  emitOpen(): void {
+    this.onopen?.(new Event("open"));
+  }
+
+  emitFrontier(payload: unknown): void {
+    const event = new MessageEvent("frontier", { data: JSON.stringify(payload) });
+    for (const listener of this.listeners.get("frontier") ?? []) {
+      listener(event);
+    }
+  }
 }
 
 describe("App shell", () => {
-  it("renders navigation rail, theme toggle, repository selection, and keyboard-resizable split pane", async () => {
+  it("renders navigation rail, theme toggle, split pane keyboard/pointer resize, and live SSE updates without flicker", async () => {
+    let inboxCount = 1;
+    let observedAt = "2026-12-07T15:00:00Z";
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/api/v2/catalog")) {
@@ -49,12 +70,12 @@ describe("App shell", () => {
       if (url.endsWith("/api/v2/inbox")) {
         return jsonResponse({
           api_version: "2.0",
-          observed_at: "2026-12-07T15:00:00Z",
+          observed_at: observedAt,
           summary: {
             repositories_total: 1,
             repositories_ok: 1,
             repositories_failed: 0,
-            needs_review_count: 1,
+            needs_review_count: inboxCount,
             decision_count: 2,
           },
           tasks: [],
@@ -65,7 +86,7 @@ describe("App shell", () => {
       if (url.includes(`/api/v2/repositories/${REPO_ID}/snapshot`)) {
         return jsonResponse({
           api_version: "2.0",
-          observed_at: "2026-12-07T15:00:00Z",
+          observed_at: observedAt,
           machine: { id: "local-box", kind: "local", label: "dev-box" },
           repository: {
             id: REPO_ID,
@@ -84,14 +105,24 @@ describe("App shell", () => {
       return jsonResponse({});
     });
 
+    let capturedSource: ControlledEventSource | null = null;
     const client = new AnvilApiClient({ fetchImpl: fetchMock });
-    render(<App client={client} createEventSource={fakeEventSource} />);
+    render(
+      <App
+        client={client}
+        createEventSource={() => {
+          capturedSource = new ControlledEventSource();
+          return capturedSource;
+        }}
+      />,
+    );
 
     await waitFor(() => {
       expect(screen.getByText("anvil-core — Stages & Columns")).toBeTruthy();
+      expect(screen.getByText(/Project anvil-ui-v2 loaded at 2026-12-07T15:00:00Z/)).toBeTruthy();
+      expect(screen.getByLabelText("3 pending items")).toBeTruthy();
     });
     expect(screen.getByText("write: operator")).toBeTruthy();
-    expect(screen.getByLabelText("3 pending items")).toBeTruthy();
 
     const themeBtn = screen.getByRole("button", { name: /Switch theme/i });
     const initialTheme = document.documentElement.dataset.theme;
@@ -102,8 +133,140 @@ describe("App shell", () => {
     const initialValue = Number(separator.getAttribute("aria-valuenow"));
     fireEvent.keyDown(separator, { key: "ArrowRight" });
     expect(Number(separator.getAttribute("aria-valuenow"))).toBeGreaterThan(initialValue);
+    fireEvent.keyDown(separator, { key: "Home" });
+    expect(Number(separator.getAttribute("aria-valuenow"))).toBe(25);
+    fireEvent.keyDown(separator, { key: "Enter" });
+    expect(Number(separator.getAttribute("aria-valuenow"))).toBe(47);
+
+    // Emit live SSE frontier update and verify inbox + snapshot update without clearing snapshot
+    inboxCount = 4;
+    observedAt = "2026-12-07T15:05:00Z";
+    act(() => {
+      capturedSource?.emitOpen();
+      capturedSource?.emitFrontier({
+        api_version: "2.0",
+        observed_at: observedAt,
+        repositories: [
+          {
+            repository_id: REPO_ID,
+            available: true,
+            event_count: 10,
+            frontier_sha256: "b".repeat(64),
+            size_bytes: 100,
+          },
+        ],
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("6 pending items")).toBeTruthy();
+    });
+    expect(screen.getByText(/Project anvil-ui-v2 loaded at 2026-12-07T15:05:00Z/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Review Inbox/i }));
-    expect(screen.getByText(/1 task\(s\) in review, 2 open PRD decision\(s\)/)).toBeTruthy();
+    expect(screen.getByText(/4 task\(s\) in review, 2 open PRD decision\(s\)/)).toBeTruthy();
+  });
+
+  it("discards out-of-order responses on rapid repo switching and renders API errors cleanly", async () => {
+    let resolveSlowRepoA: ((res: Response) => void) | null = null;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/catalog")) {
+        return jsonResponse({
+          api_version: "2.0",
+          machine: { id: "local-box", kind: "local", label: "dev-box" },
+          repositories: [
+            {
+              id: REPO_ID,
+              label: "repo-alpha",
+              project_id: "proj-alpha",
+              expected_schema_version: 28,
+              native_writer: true,
+              writable: true,
+            },
+            {
+              id: REPO_B_ID,
+              label: "repo-beta",
+              project_id: "proj-beta",
+              expected_schema_version: 28,
+              native_writer: true,
+              writable: true,
+            },
+          ],
+          workflow: { enabled: false, actor: null, reason: "Read-only" },
+          csrf_token: null,
+        });
+      }
+      if (url.endsWith("/api/v2/inbox")) {
+        return jsonResponse(
+          { ok: false, error: { code: "busy", message: "Inbox snapshot temporarily busy." } },
+          503,
+        );
+      }
+      if (url.includes(`/api/v2/repositories/${REPO_ID}/snapshot`)) {
+        return new Promise<Response>((resolve) => {
+          resolveSlowRepoA = resolve;
+        });
+      }
+      if (url.includes(`/api/v2/repositories/${REPO_B_ID}/snapshot`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:01:00Z",
+          machine: { id: "local-box", kind: "local", label: "dev-box" },
+          repository: {
+            id: REPO_B_ID,
+            label: "repo-beta",
+            project_id: "proj-beta",
+            expected_schema_version: 28,
+            native_writer: true,
+            writable: true,
+          },
+          snapshot: { tasks: [] },
+          task_revisions: {},
+          task_editability: {},
+          workflow: { enabled: false, versions: {} },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const client = new AnvilApiClient({ fetchImpl: fetchMock });
+    render(<App client={client} createEventSource={() => new ControlledEventSource()} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "repo-beta" })).toBeTruthy();
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Inbox snapshot temporarily busy.");
+
+    // Switch quickly to repo-beta before slow repo-alpha resolves
+    fireEvent.click(screen.getByRole("button", { name: "repo-beta" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Project proj-beta loaded/)).toBeTruthy();
+    });
+
+    // Stale slow response from repo-alpha arrives late and must be ignored
+    await act(async () => {
+      resolveSlowRepoA?.(
+        jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T14:59:00Z",
+          machine: { id: "local-box", kind: "local", label: "dev-box" },
+          repository: {
+            id: REPO_ID,
+            label: "repo-alpha",
+            project_id: "proj-alpha",
+            expected_schema_version: 28,
+            native_writer: true,
+            writable: true,
+          },
+          snapshot: { tasks: [] },
+          task_revisions: {},
+          task_editability: {},
+          workflow: { enabled: false, versions: {} },
+        }),
+      );
+    });
+    expect(screen.getByText(/Project proj-beta loaded/)).toBeTruthy();
+    expect(screen.queryByText(/Project proj-alpha loaded/)).toBeNull();
   });
 });

@@ -30,20 +30,40 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [frontierTick, setFrontierTick] = useState(0);
 
+  const bootstrapControllerRef = useRef<AbortController | null>(null);
   const selectionSeqRef = useRef(0);
+
+  const refreshInbox = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const nextInbox = await client.getInbox({ signal });
+        if (!signal?.aborted) {
+          setInbox(nextInbox);
+        }
+      } catch (err) {
+        if (signal?.aborted || (err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        const message =
+          err instanceof ApiV2ClientError
+            ? `${err.code}: ${err.message}`
+            : err instanceof Error
+              ? err.message
+              : "Failed to load review inbox.";
+        setErrorMessage((current) => current ?? message);
+      }
+    },
+    [client],
+  );
 
   const loadBootstrap = useCallback(
     async (signal?: AbortSignal) => {
       try {
-        const [nextCatalog, nextInbox] = await Promise.all([
-          client.getCatalog({ signal }),
-          client.getInbox({ signal }),
-        ]);
+        const nextCatalog = await client.getCatalog({ signal });
         if (signal?.aborted) {
           return;
         }
         setCatalog(nextCatalog);
-        setInbox(nextInbox);
         setSelectedRepoId((current) => {
           if (current && nextCatalog.repositories.some((repo) => repo.id === current)) {
             return current;
@@ -53,7 +73,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         });
         setErrorMessage(null);
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") {
+        if (signal?.aborted || (err as { name?: string })?.name === "AbortError") {
           return;
         }
         const message =
@@ -68,15 +88,31 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           setLoading(false);
         }
       }
+      await refreshInbox(signal);
     },
-    [client],
+    [client, refreshInbox],
   );
 
   useEffect(() => {
     const controller = new AbortController();
+    bootstrapControllerRef.current = controller;
     void loadBootstrap(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (bootstrapControllerRef.current === controller) {
+        bootstrapControllerRef.current = null;
+      }
+    };
   }, [loadBootstrap]);
+
+  useEffect(() => {
+    if (frontierTick === 0) {
+      return;
+    }
+    const controller = new AbortController();
+    void refreshInbox(controller.signal);
+    return () => controller.abort();
+  }, [frontierTick, refreshInbox]);
 
   useEffect(() => {
     if (!selectedRepoId) {
@@ -85,7 +121,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     }
     const seq = ++selectionSeqRef.current;
     const controller = new AbortController();
-    setSnapshot(null);
+    setSnapshot((prev) => (prev?.repository.id === selectedRepoId ? prev : null));
 
     void client
       .getRepositorySnapshot(selectedRepoId, { signal: controller.signal })

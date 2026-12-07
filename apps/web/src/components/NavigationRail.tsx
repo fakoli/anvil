@@ -77,7 +77,7 @@ export function NavigationRail({
                   key={repo.id}
                   type="button"
                   className={`rail-item ${isSelected ? "is-active" : ""}`}
-                  aria-current={isSelected ? "page" : undefined}
+                  aria-pressed={isSelected}
                   onClick={() => onSelectRepository(repo.id)}
                 >
                   <span>{repo.label}</span>

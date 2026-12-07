@@ -69,6 +69,7 @@ export function useFrontierEvents({
     let disposed = false;
     let attempt = 0;
     let activeSource: FrontierEventSourceLike | null = null;
+    let detachActive: (() => void) | null = null;
     let reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 
     const handlePayload = (rawData: string) => {
@@ -105,10 +106,23 @@ export function useFrontierEvents({
         }
       };
 
+      let cleaned = false;
+      const detachSource = (target: FrontierEventSourceLike) => {
+        if (cleaned) {
+          return;
+        }
+        cleaned = true;
+        target.removeEventListener("frontier", onNamedFrontier);
+        target.onopen = null;
+        target.onmessage = null;
+        target.onerror = null;
+        target.close();
+      };
+
       source.addEventListener("frontier", onNamedFrontier);
 
       source.onopen = () => {
-        if (disposed) {
+        if (disposed || activeSource !== source) {
           return;
         }
         attempt = 0;
@@ -117,24 +131,33 @@ export function useFrontierEvents({
       };
 
       source.onmessage = (evt) => {
+        if (disposed || activeSource !== source) {
+          return;
+        }
         if (typeof evt.data === "string") {
           handlePayload(evt.data);
         }
       };
 
       source.onerror = () => {
-        if (disposed) {
+        if (disposed || activeSource !== source) {
           return;
         }
-        source.removeEventListener("frontier", onNamedFrontier);
-        source.close();
+        detachSource(source);
         activeSource = null;
+        if (reconnectTimer !== null) {
+          globalThis.clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
         attempt += 1;
         setReconnectAttempt(attempt);
         setStatus("reconnecting");
-        const delayMs = Math.min(maxBackoffMs, baseBackoffMs * 2 ** (attempt - 1));
+        const exponent = Math.min(30, attempt - 1);
+        const delayMs = Math.min(maxBackoffMs, baseBackoffMs * 2 ** exponent);
         reconnectTimer = globalThis.setTimeout(connect, delayMs);
       };
+
+      detachActive = () => detachSource(source);
     };
 
     connect();
@@ -143,11 +166,13 @@ export function useFrontierEvents({
       disposed = true;
       if (reconnectTimer !== null) {
         globalThis.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
       }
-      if (activeSource) {
-        activeSource.close();
-        activeSource = null;
+      if (detachActive) {
+        detachActive();
+        detachActive = null;
       }
+      activeSource = null;
     };
   }, [eventsUrl, enabled, baseBackoffMs, maxBackoffMs]);
 
