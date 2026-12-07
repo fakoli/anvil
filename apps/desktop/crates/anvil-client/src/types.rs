@@ -166,6 +166,23 @@ pub struct InboxResponseV2 {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ClaimTelemetryV2 {
+    pub claim_id: String,
+    pub claimed_by: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub created_at: String,
+    pub lease_expires_at: String,
+    pub last_heartbeat_at: String,
+    pub renewal_count: u64,
+    #[serde(default)]
+    pub last_renewed_at: Option<String>,
+    #[serde(default)]
+    pub latest_progress_phase: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskEditabilityV2 {
     pub editable: bool,
     pub reason: Option<String>,
@@ -182,6 +199,8 @@ pub struct RepositorySnapshotResponseV2 {
     pub snapshot: Map<String, Value>,
     pub task_revisions: BTreeMap<String, u64>,
     pub task_editability: BTreeMap<String, TaskEditabilityV2>,
+    #[serde(default)]
+    pub claim_telemetry: BTreeMap<String, ClaimTelemetryV2>,
     pub workflow: Map<String, Value>,
 }
 
@@ -232,6 +251,8 @@ pub struct TaskInspectionResponseV2 {
     pub evidence_preflight: Map<String, Value>,
     pub reviews: Vec<Map<String, Value>>,
     pub git_diff: GitDiffSummaryV2,
+    #[serde(default)]
+    pub claim_telemetry: Option<ClaimTelemetryV2>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -830,4 +851,198 @@ pub struct HarnessesResponseV2 {
     pub active_provider: String,
     pub llm_allow_api: bool,
     pub harnesses: Vec<HarnessCapabilityV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConflictGroupItemV2 {
+    pub id: String,
+    pub name: String,
+    pub task_ids: Vec<String>,
+    pub reason: String,
+    #[serde(default)]
+    pub active_task_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActiveClaimSummaryV2 {
+    pub claim_id: String,
+    pub task_id: String,
+    pub prd_id: String,
+    pub local_task_id: String,
+    pub claimed_by: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub created_at: String,
+    pub lease_expires_at: String,
+    pub last_heartbeat_at: String,
+    pub renewal_count: u64,
+    #[serde(default)]
+    pub last_renewed_at: Option<String>,
+    #[serde(default)]
+    pub latest_progress_phase: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConflictsResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub repository_id: String,
+    pub project_id: String,
+    #[serde(default)]
+    pub prd_id: Option<String>,
+    pub conflict_groups: Vec<ConflictGroupItemV2>,
+    pub count: u64,
+    #[serde(default)]
+    pub active_claims: Vec<ActiveClaimSummaryV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckSiblingHolderV2 {
+    pub task_id: String,
+    pub claim_id: String,
+    pub claimed_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckSiblingConflictV2 {
+    pub branch: String,
+    pub tasks: Vec<MergeCheckSiblingHolderV2>,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckSharedSurfaceHitV2 {
+    pub surface: String,
+    pub files: Vec<String>,
+    pub sibling_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckSiblingSurfaceV2 {
+    pub branch: String,
+    pub tasks: Vec<MergeCheckSiblingHolderV2>,
+    pub surfaces: Vec<MergeCheckSharedSurfaceHitV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckSiblingSkippedV2 {
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub tasks: Vec<MergeCheckSiblingHolderV2>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckSurfaceSkippedV2 {
+    pub branch: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckSiblingsV2 {
+    #[serde(default)]
+    pub probed: u64,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub conflicts: Vec<MergeCheckSiblingConflictV2>,
+    #[serde(default)]
+    pub skipped: Vec<MergeCheckSiblingSkippedV2>,
+    #[serde(default)]
+    pub shared_surfaces: Vec<MergeCheckSiblingSurfaceV2>,
+    #[serde(default)]
+    pub surface_skipped: Vec<MergeCheckSurfaceSkippedV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeCheckResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub repository_id: String,
+    pub prd_id: String,
+    pub task_id: String,
+    pub stored_task_id: String,
+    pub available: bool,
+    pub ok: bool,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub base_ref: Option<String>,
+    #[serde(default)]
+    pub remote_checked: bool,
+    #[serde(default)]
+    pub base_reason: Option<String>,
+    #[serde(default)]
+    pub behind_count: Option<u64>,
+    #[serde(default)]
+    pub has_conflicts: Option<bool>,
+    #[serde(default)]
+    pub conflict_probe: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub siblings: MergeCheckSiblingsV2,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimRenewPreviewRequestV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_minutes: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimRenewConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimRenewOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    pub claim_id: String,
+    pub renewed: bool,
+    pub progress_source: String,
+    pub lease_expires_at: String,
+    pub last_heartbeat_at: String,
+    pub renewal_count: u64,
+    #[serde(default)]
+    pub last_renewed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrdCreatePreviewRequestV2 {
+    pub prd_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrdCreateConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
 }

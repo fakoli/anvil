@@ -23,6 +23,7 @@ fn openapi_contract_contains_all_typed_schemas() {
     let expected_schemas = [
         "ActionConfirmation",
         "ActionOutcomeV2",
+        "ActiveClaimSummaryV2",
         "ApiV2ErrorDetail",
         "ApiV2ErrorEnvelope",
         "BundleClaimConfirmRequestV2",
@@ -31,6 +32,12 @@ fn openapi_contract_contains_all_typed_schemas() {
         "BundlesResponseV2",
         "CatalogResponseV2",
         "CatalogWorkflowV2",
+        "ClaimRenewConfirmRequestV2",
+        "ClaimRenewOutcomeV2",
+        "ClaimRenewPreviewRequestV2",
+        "ClaimTelemetryV2",
+        "ConflictGroupItemV2",
+        "ConflictsResponseV2",
         "ExecutionConfirmation",
         "ExecutionContinuation",
         "ExecutionOptions",
@@ -50,9 +57,19 @@ fn openapi_contract_contains_all_typed_schemas() {
         "InboxSummaryV2",
         "InboxTaskItemV2",
         "MachineIdentityV2",
+        "MergeCheckResponseV2",
+        "MergeCheckSharedSurfaceHitV2",
+        "MergeCheckSiblingConflictV2",
+        "MergeCheckSiblingHolderV2",
+        "MergeCheckSiblingSkippedV2",
+        "MergeCheckSiblingSurfaceV2",
+        "MergeCheckSiblingsV2",
+        "MergeCheckSurfaceSkippedV2",
         "MetadataPreviewRequest",
         "PrdActionConfirmRequestV2",
         "PrdActionPreviewRequestV2",
+        "PrdCreateConfirmRequestV2",
+        "PrdCreatePreviewRequestV2",
         "PrdDecisionItemV2",
         "PrdDocumentResponseV2",
         "PrdReviseRequestV2",
@@ -429,4 +446,124 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
     };
     let conf_req_val = serde_json::to_value(&conf_req).expect("serialize settings confirm req");
     assert_eq!(conf_req_val["confirmed"], true);
+
+    // ClaimTelemetryV2, ConflictsResponseV2, MergeCheckResponseV2, ClaimRenewOutcomeV2, PrdCreate*
+    let tel_json = json!({
+        "claim_id": "C73C215E6",
+        "claimed_by": "fakoli",
+        "session_id": "sess-1",
+        "created_at": "2026-12-07T20:00:00Z",
+        "lease_expires_at": "2026-12-08T00:00:00Z",
+        "last_heartbeat_at": "2026-12-07T21:00:00Z",
+        "renewal_count": 2,
+        "last_renewed_at": "2026-12-07T21:00:00Z",
+        "latest_progress_phase": "testing"
+    });
+    let tel: ClaimTelemetryV2 =
+        serde_json::from_value(tel_json.clone()).expect("claim telemetry fixture");
+    assert_eq!(tel.renewal_count, 2);
+    let mut bad_tel = tel_json;
+    bad_tel["extra"] = json!(1);
+    assert!(serde_json::from_value::<ClaimTelemetryV2>(bad_tel).is_err());
+
+    let conflicts_json = json!({
+        "api_version": "2.0",
+        "repository_id": repo_id,
+        "project_id": "anvil-ui-v2",
+        "prd_id": "default",
+        "conflict_groups": [{
+            "id": "CG-1",
+            "name": "API files",
+            "task_ids": ["T001", "T002"],
+            "reason": "Shared bin/src/anvil/api/reads.py",
+            "active_task_ids": ["T001"]
+        }],
+        "count": 1,
+        "active_claims": [{
+            "claim_id": "C73C215E6",
+            "task_id": "T001",
+            "prd_id": "default",
+            "local_task_id": "T001",
+            "claimed_by": "fakoli",
+            "session_id": null,
+            "branch": "agent/t001",
+            "created_at": "2026-12-07T20:00:00Z",
+            "lease_expires_at": "2026-12-08T00:00:00Z",
+            "last_heartbeat_at": "2026-12-07T21:00:00Z",
+            "renewal_count": 1,
+            "last_renewed_at": "2026-12-07T21:00:00Z",
+            "latest_progress_phase": "implementing"
+        }]
+    });
+    let conflicts: ConflictsResponseV2 =
+        serde_json::from_value(conflicts_json.clone()).expect("conflicts fixture");
+    assert_eq!(conflicts.count, 1);
+    assert_eq!(conflicts.active_claims.len(), 1);
+    let mut bad_conflicts = conflicts_json;
+    bad_conflicts["conflict_groups"][0]["unknown"] = json!(true);
+    assert!(serde_json::from_value::<ConflictsResponseV2>(bad_conflicts).is_err());
+
+    let mc_json = json!({
+        "api_version": "2.0",
+        "repository_id": repo_id,
+        "prd_id": "default",
+        "task_id": "T001",
+        "stored_task_id": "T001",
+        "available": true,
+        "ok": true,
+        "branch": "agent/t001",
+        "base_ref": "main",
+        "remote_checked": false,
+        "base_reason": "no remote named 'origin'",
+        "behind_count": 0,
+        "has_conflicts": false,
+        "conflict_probe": "merge-tree",
+        "reason": null,
+        "siblings": {
+            "probed": 1,
+            "truncated": false,
+            "conflicts": [],
+            "skipped": [],
+            "shared_surfaces": [{
+                "branch": "agent/t002",
+                "tasks": [{"task_id": "T002", "claim_id": "C2", "claimed_by": "other"}],
+                "surfaces": [{"surface": "Cargo.toml", "files": ["Cargo.toml"], "sibling_files": ["Cargo.toml"]}]
+            }],
+            "surface_skipped": []
+        }
+    });
+    let mc: MergeCheckResponseV2 =
+        serde_json::from_value(mc_json.clone()).expect("merge-check fixture");
+    assert!(mc.ok);
+    assert_eq!(mc.siblings.shared_surfaces.len(), 1);
+    let mut bad_mc = mc_json;
+    bad_mc["siblings"]["extra"] = json!(1);
+    assert!(serde_json::from_value::<MergeCheckResponseV2>(bad_mc).is_err());
+
+    let renew_out: ClaimRenewOutcomeV2 = serde_json::from_value(json!({
+        "ok": true,
+        "claim_id": "C73C215E6",
+        "renewed": true,
+        "progress_source": "file_changed",
+        "lease_expires_at": "2026-12-08T02:00:00Z",
+        "last_heartbeat_at": "2026-12-07T22:00:00Z",
+        "renewal_count": 1,
+        "last_renewed_at": "2026-12-07T22:00:00Z"
+    }))
+    .expect("claim renew outcome fixture");
+    assert!(renew_out.renewed);
+
+    let renew_prev = ClaimRenewPreviewRequestV2 {
+        claim_id: Some("C73C215E6".into()),
+        lease_minutes: Some(120.0),
+    };
+    assert_eq!(serde_json::to_value(&renew_prev).unwrap()["lease_minutes"], 120.0);
+
+    let create_prev = PrdCreatePreviewRequestV2 {
+        prd_id: "overseer-v3".into(),
+        title: Some("Overseer v3".into()),
+        summary: Some("Next phase".into()),
+        markdown: None,
+    };
+    assert_eq!(serde_json::to_value(&create_prev).unwrap()["prd_id"], "overseer-v3");
 }

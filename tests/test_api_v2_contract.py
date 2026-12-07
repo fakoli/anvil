@@ -255,7 +255,9 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         "/api/v2/harnesses",
         "/api/v2/events",
         f"/api/v2/repositories/{sample_repo}/snapshot",
+        f"/api/v2/repositories/{sample_repo}/conflicts",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/inspection",
+        f"/api/v2/repositories/{sample_repo}/tasks/default/T001/merge-check",
         f"/api/v2/repositories/{sample_repo}/prds/default",
         f"/api/v2/repositories/{sample_repo}/bundles",
     ]
@@ -264,8 +266,12 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         "/api/v2/settings/confirm",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/revise",
         f"/api/v2/repositories/{sample_repo}/prds/default/revise",
+        f"/api/v2/repositories/{sample_repo}/prds/create/preview",
+        f"/api/v2/repositories/{sample_repo}/prds/create/confirm",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/preview",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/confirm",
+        f"/api/v2/repositories/{sample_repo}/tasks/default/T001/claim/renew/preview",
+        f"/api/v2/repositories/{sample_repo}/tasks/default/T001/claim/renew/confirm",
         f"/api/v2/repositories/{sample_repo}/prds/default/actions/preview",
         f"/api/v2/repositories/{sample_repo}/prds/default/actions/confirm",
         f"/api/v2/repositories/{sample_repo}/bundles/B001/claim/preview",
@@ -287,7 +293,9 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
 
     server_regexes = (
         api_server._REPO_SNAPSHOT_RE,
+        api_server._CONFLICTS_RE,
         api_server._TASK_INSPECTION_RE,
+        api_server._MERGE_CHECK_RE,
         api_server._PRD_DOC_RE,
         api_server._BUNDLES_RE,
     )
@@ -295,7 +303,9 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         api_writes._SETTINGS_ACTION_RE,
         api_writes._TASK_REVISE_RE,
         api_writes._PRD_REVISE_RE,
+        api_writes._PRD_CREATE_RE,
         api_writes._TASK_ACTION_RE,
+        api_writes._CLAIM_RENEW_RE,
         api_writes._PRD_ACTION_RE,
         api_writes._BUNDLE_CLAIM_RE,
         api_writes._EXECUTION_RE,
@@ -431,9 +441,14 @@ def test_runtime_payloads_conform_to_openapi_schemas(tmp_path: Path, monkeypatch
         for path, schema_name in (
             ("/api/v2/inbox", "InboxResponseV2"),
             (f"/api/v2/repositories/{repo_id}/snapshot", "RepositorySnapshotResponseV2"),
+            (f"/api/v2/repositories/{repo_id}/conflicts", "ConflictsResponseV2"),
             (
                 f"/api/v2/repositories/{repo_id}/tasks/default/T001/inspection",
                 "TaskInspectionResponseV2",
+            ),
+            (
+                f"/api/v2/repositories/{repo_id}/tasks/default/T001/merge-check",
+                "MergeCheckResponseV2",
             ),
             (f"/api/v2/repositories/{repo_id}/prds/default", "PrdDocumentResponseV2"),
             (f"/api/v2/repositories/{repo_id}/bundles", "BundlesResponseV2"),
@@ -492,6 +507,63 @@ def test_runtime_payloads_conform_to_openapi_schemas(tmp_path: Path, monkeypatch
         assert st == 200, out_claim
         _validate_against_schema(out_claim, schemas["TaskLockOutcomeV2"], schemas, path="Lock")
         _validate_against_schema(out_claim, confirm_task_schema, schemas, path="confirmTaskOneOf")
+
+        # 4b. Live claim/renew preview/confirm + snapshot/inspection claim_telemetry
+        st, prev_renew = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/T001/claim/renew/preview",
+            body={"claim_id": out_claim["claim_id"]},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, prev_renew
+        _validate_against_schema(prev_renew, schemas["PreviewResponseV2"], schemas, path="RenewPrev")
+        st, out_renew = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/T001/claim/renew/confirm",
+            body={"preview_id": prev_renew["preview_id"], "confirmed": True},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, out_renew
+        _validate_against_schema(
+            out_renew, schemas["ClaimRenewOutcomeV2"], schemas, path="ClaimRenewOutcomeV2"
+        )
+        st, snap_after_claim = _http_request(
+            server, "GET", f"/api/v2/repositories/{repo_id}/snapshot"
+        )
+        assert st == 200
+        _validate_against_schema(
+            snap_after_claim,
+            schemas["RepositorySnapshotResponseV2"],
+            schemas,
+            path="SnapshotWithTelemetry",
+        )
+        assert "default:T001" in snap_after_claim["claim_telemetry"]
+
+        # 4c. Live prds/create preview/confirm -> PrdDocumentResponseV2
+        st, prev_prd_create = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            body={"prd_id": "contract-new", "title": "Contract Created PRD"},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, prev_prd_create
+        _validate_against_schema(
+            prev_prd_create, schemas["PreviewResponseV2"], schemas, path="PrdCreatePrev"
+        )
+        st, out_prd_create = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/confirm",
+            body={"preview_id": prev_prd_create["preview_id"], "confirmed": True},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, out_prd_create
+        _validate_against_schema(
+            out_prd_create, schemas["PrdDocumentResponseV2"], schemas, path="PrdCreateDoc"
+        )
 
         commit_sha = subprocess.run(
             ["git", "-C", str(repo_root), "rev-parse", "HEAD"],

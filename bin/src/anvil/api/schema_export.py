@@ -26,9 +26,14 @@ from anvil.web import (
 
 from .models import (
     API_V2_VERSION,
+    ActiveClaimSummaryV2,
     BundlesResponseV2,
     CatalogResponseV2,
     CatalogWorkflowV2,
+    ClaimRenewOutcomeV2,
+    ClaimTelemetryV2,
+    ConflictGroupItemV2,
+    ConflictsResponseV2,
     FrontierEventV2,
     FrontierRepoStateV2,
     GitDiffFileStatV2,
@@ -42,6 +47,14 @@ from .models import (
     InboxSummaryV2,
     InboxTaskItemV2,
     MachineIdentityV2,
+    MergeCheckResponseV2,
+    MergeCheckSharedSurfaceHitV2,
+    MergeCheckSiblingConflictV2,
+    MergeCheckSiblingHolderV2,
+    MergeCheckSiblingSkippedV2,
+    MergeCheckSiblingSurfaceV2,
+    MergeCheckSiblingsV2,
+    MergeCheckSurfaceSkippedV2,
     PrdDecisionItemV2,
     PrdDocumentResponseV2,
     RepositorySnapshotResponseV2,
@@ -54,8 +67,12 @@ from .models import (
 from .writes import (
     BundleClaimConfirmRequestV2,
     BundleClaimPreviewRequestV2,
+    ClaimRenewConfirmRequestV2,
+    ClaimRenewPreviewRequestV2,
     PrdActionConfirmRequestV2,
     PrdActionPreviewRequestV2,
+    PrdCreateConfirmRequestV2,
+    PrdCreatePreviewRequestV2,
     PrdReviseRequestV2,
     SettingsConfirmRequestV2,
     SettingsUpdatePreviewRequestV2,
@@ -260,12 +277,16 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         ActionConfirmation,
         BundleClaimConfirmRequestV2,
         BundleClaimPreviewRequestV2,
+        ClaimRenewConfirmRequestV2,
+        ClaimRenewPreviewRequestV2,
         ExecutionConfirmation,
         ExecutionOptions,
         ExecutionPreviewRequest,
         MetadataPreviewRequest,
         PrdActionConfirmRequestV2,
         PrdActionPreviewRequestV2,
+        PrdCreateConfirmRequestV2,
+        PrdCreatePreviewRequestV2,
         PrdReviseRequestV2,
         SettingsConfirmRequestV2,
         SettingsUpdatePreviewRequestV2,
@@ -274,12 +295,17 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
     ]
     response_models: list[type[BaseModel]] = [
         ActionOutcomeV2,
+        ActiveClaimSummaryV2,
         ApiV2ErrorDetail,
         ApiV2ErrorEnvelope,
         BundleClaimOutcomeV2,
         BundlesResponseV2,
         CatalogResponseV2,
         CatalogWorkflowV2,
+        ClaimRenewOutcomeV2,
+        ClaimTelemetryV2,
+        ConflictGroupItemV2,
+        ConflictsResponseV2,
         ExecutionPreviewResponseV2,
         ExecutionStatusResponseV2,
         FrontierEventV2,
@@ -295,6 +321,14 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         InboxSummaryV2,
         InboxTaskItemV2,
         MachineIdentityV2,
+        MergeCheckResponseV2,
+        MergeCheckSharedSurfaceHitV2,
+        MergeCheckSiblingConflictV2,
+        MergeCheckSiblingHolderV2,
+        MergeCheckSiblingSkippedV2,
+        MergeCheckSiblingSurfaceV2,
+        MergeCheckSiblingsV2,
+        MergeCheckSurfaceSkippedV2,
         PrdDecisionItemV2,
         PrdDocumentResponseV2,
         PreviewResolutionV2,
@@ -511,6 +545,52 @@ def build_openapi_v2() -> dict[str, Any]:
                 },
             }
         },
+        "/api/v2/repositories/{repository_id}/tasks/{prd_id}/{task_id}/merge-check": {
+            "get": {
+                "operationId": "getTaskMergeCheck",
+                "summary": (
+                    "Read non-mutating branch freshness, base conflicts, and sibling "
+                    "claim conflict/surface probes for a task."
+                ),
+                "parameters": [_repo_id_param(), _prd_id_param(), _task_id_param()],
+                "responses": {
+                    "200": {
+                        "description": "Task merge-check readiness and sibling probe report.",
+                        "content": _json_content("MergeCheckResponseV2"),
+                    },
+                    **_common_error_responses(),
+                },
+            }
+        },
+        "/api/v2/repositories/{repository_id}/conflicts": {
+            "get": {
+                "operationId": "listConflicts",
+                "summary": (
+                    "List persisted conflict groups and active task claim leases "
+                    "for a repository."
+                ),
+                "parameters": [
+                    _repo_id_param(),
+                    {
+                        "name": "prd_id",
+                        "in": "query",
+                        "required": False,
+                        "schema": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                            "maxLength": 128,
+                        },
+                    },
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Persisted conflict groups and active claim summaries.",
+                        "content": _json_content("ConflictsResponseV2"),
+                    },
+                    **_common_error_responses(),
+                },
+            }
+        },
         "/api/v2/repositories/{repository_id}/prds/{prd_id}": {
             "get": {
                 "operationId": "getPrdDocument",
@@ -629,6 +709,50 @@ def build_openapi_v2() -> dict[str, Any]:
                     **_common_error_responses(include_write=True),
                 },
             }
+        },
+        "/api/v2/repositories/{repository_id}/tasks/{prd_id}/{task_id}/claim/renew/preview": {
+            "post": post_op(
+                operation_id="previewClaimRenew",
+                summary="Create a single-use preview token to renew a task's active claim lease.",
+                parameters=[_repo_id_param(), _prd_id_param(), _task_id_param()],
+                request_schema="ClaimRenewPreviewRequestV2",
+                ok_status="200",
+                ok_schema="PreviewResponseV2",
+                ok_description="Single-use claim renewal preview payload.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/tasks/{prd_id}/{task_id}/claim/renew/confirm": {
+            "post": post_op(
+                operation_id="confirmClaimRenew",
+                summary="Consume a single-use preview token to extend an active claim lease.",
+                parameters=[_repo_id_param(), _prd_id_param(), _task_id_param()],
+                request_schema="ClaimRenewConfirmRequestV2",
+                ok_status="200",
+                ok_schema="ClaimRenewOutcomeV2",
+                ok_description="Updated claim lease and renewal counter outcome.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/prds/create/preview": {
+            "post": post_op(
+                operation_id="previewPrdCreate",
+                summary="Create a single-use preview token to create and parse a new PRD.",
+                parameters=[_repo_id_param()],
+                request_schema="PrdCreatePreviewRequestV2",
+                ok_status="200",
+                ok_schema="PreviewResponseV2",
+                ok_description="Single-use PRD creation preview payload.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/prds/create/confirm": {
+            "post": post_op(
+                operation_id="confirmPrdCreate",
+                summary="Consume a single-use preview token to write and parse a new PRD.",
+                parameters=[_repo_id_param()],
+                request_schema="PrdCreateConfirmRequestV2",
+                ok_status="200",
+                ok_schema="PrdDocumentResponseV2",
+                ok_description="Created PRD document and decision list.",
+            )
         },
         "/api/v2/repositories/{repository_id}/prds/{prd_id}/actions/preview": {
             "post": post_op(

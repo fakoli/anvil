@@ -20,6 +20,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from anvil.actors import ActorIdentityError, canonicalize_new_actor
+from anvil.cli._helpers import PrdSourceIngestError, validate_prd_id
 from anvil.config import _ExactDumper, parse_bounded_yaml
 from anvil.execution import sync_directory
 from anvil.redaction import redact_secrets
@@ -39,6 +40,7 @@ from anvil.web import (
 
 from .models import (
     ApiV2Error,
+    ClaimRenewOutcomeV2,
     LlmProviderNameV2,
     LlmReasoningEffortV2,
     LlmTierNameV2,
@@ -62,6 +64,12 @@ _TASK_REVISE_RE = re.compile(
 _PRD_REVISE_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/prds/([^/]+)/revise$")
 _TASK_ACTION_RE = re.compile(
     r"^/api/v2/repositories/([0-9a-f]{24})/tasks/([^/]+)/([^/]+)/(preview|confirm)$"
+)
+_CLAIM_RENEW_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/tasks/([^/]+)/([^/]+)/claim/renew/(preview|confirm)$"
+)
+_PRD_CREATE_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/prds/create/(preview|confirm)$"
 )
 _PRD_ACTION_RE = re.compile(
     r"^/api/v2/repositories/([0-9a-f]{24})/prds/([^/]+)/actions/(preview|confirm)$"
@@ -370,6 +378,108 @@ class BundleClaimPreviewRequestV2(BaseModel):
 
 
 class BundleClaimConfirmRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preview_id: str = Field(min_length=32, max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmed_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
+class ClaimRenewPreviewRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    claim_id: str | None = Field(default=None, min_length=1, max_length=128)
+    lease_minutes: float | None = Field(default=None, gt=0, le=1440, allow_inf_nan=False)
+
+    @field_validator("claim_id")
+    @classmethod
+    def validate_claim_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = _check_no_control_chars(value, "claim_id").strip()
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            raise ValueError("claim_id cannot be blank or contain whitespace.")
+        return cleaned
+
+
+class ClaimRenewConfirmRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preview_id: str = Field(min_length=32, max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmed_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
+class PrdCreatePreviewRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    prd_id: str = Field(min_length=1, max_length=128)
+    title: str | None = Field(default=None, min_length=1, max_length=256)
+    summary: str | None = Field(default=None, max_length=8192)
+    markdown: str | None = Field(default=None, min_length=1, max_length=MAX_REVISION_BYTES)
+
+    @field_validator("prd_id")
+    @classmethod
+    def validate_new_prd_id(cls, value: str) -> str:
+        if ":" in value or ".." in value or "/" in value or "\\" in value:
+            raise ValueError("Invalid prd_id identifier.")
+        try:
+            validated = validate_prd_id(value)
+        except PrdSourceIngestError as exc:
+            raise ValueError("Invalid prd_id identifier.") from exc
+        if validated in {"prd", "create"}:
+            raise ValueError("Reserved prd_id identifier; use 'default' or a campaign slug.")
+        return validated
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = _check_no_control_chars(value, "title").strip()
+        if not cleaned:
+            raise ValueError("PRD title cannot be blank.")
+        return cleaned
+
+    @field_validator("summary")
+    @classmethod
+    def validate_summary(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if "\x00" in value or any(
+            ord(ch) < 0x20 and ch not in {"\n", "\r", "\t"} or ord(ch) == 0x7F
+            for ch in value
+        ):
+            raise ValueError("PRD summary contains disallowed control characters.")
+        return value
+
+    @field_validator("markdown")
+    @classmethod
+    def reject_nul_bytes(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            raise ValueError("PRD markdown cannot contain NUL bytes.")
+        return value
+
+    @model_validator(mode="after")
+    def require_title_or_markdown(self) -> PrdCreatePreviewRequestV2:
+        if self.markdown is None and not self.title:
+            raise ValueError("title is required when markdown is omitted.")
+        return self
+
+
+class PrdCreateConfirmRequestV2(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     preview_id: str = Field(min_length=32, max_length=128)
@@ -810,6 +920,102 @@ def dispatch_api_v2_post(
                         },
                     )
                 response_bytes = json.dumps(result).encode("utf-8")
+        elif (match := _CLAIM_RENEW_RE.fullmatch(request_path)) is not None:
+            repository = lookup_writable_repo(match[1])
+            prd_id, task_id, stored_id = _validate_prd_task(match[2], match[3])
+            phase = match[4]
+            if phase == "preview":
+                renew_prev = ClaimRenewPreviewRequestV2.model_validate_json(raw_body)
+                result = action_worker(
+                    repository,
+                    actor,
+                    "claim_renew_preview",
+                    {
+                        "prd_id": prd_id,
+                        "task_id": task_id,
+                        **renew_prev.model_dump(exclude_none=True),
+                    },
+                )
+                binding = result.pop("binding")
+                result["preview_id"] = _store_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    repository=repository,
+                    binding=binding,
+                )
+                response_bytes = json.dumps(result).encode("utf-8")
+            else:
+                renew_conf = ClaimRenewConfirmRequestV2.model_validate_json(raw_body)
+                binding = _pop_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    preview_id=renew_conf.preview_id,
+                    repository=repository,
+                    expected_kinds={"claim_renew"},
+                )
+                if binding.get("prd_id") != prd_id or binding.get("task_id") != stored_id:
+                    raise WebError(
+                        "preview_kind_mismatch",
+                        "Preview does not match this task.",
+                    )
+                result = action_worker(
+                    repository,
+                    actor,
+                    "claim_renew_execute",
+                    {"binding": binding},
+                )
+                response_bytes = (
+                    ClaimRenewOutcomeV2.model_validate(result)
+                    .model_dump_json()
+                    .encode("utf-8")
+                )
+        elif (match := _PRD_CREATE_RE.fullmatch(request_path)) is not None:
+            repository = lookup_writable_repo(match[1])
+            phase = match[2]
+            if phase == "preview":
+                create_prev = PrdCreatePreviewRequestV2.model_validate_json(raw_body)
+                result = action_worker(
+                    repository,
+                    actor,
+                    "prd_create_preview",
+                    create_prev.model_dump(exclude_none=True),
+                )
+                binding = result.pop("binding")
+                result["preview_id"] = _store_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    repository=repository,
+                    binding=binding,
+                )
+                response_bytes = json.dumps(result).encode("utf-8")
+            else:
+                create_conf = PrdCreateConfirmRequestV2.model_validate_json(raw_body)
+                binding = _pop_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    preview_id=create_conf.preview_id,
+                    repository=repository,
+                    expected_kinds={"prd_create"},
+                )
+                action_worker(
+                    repository,
+                    actor,
+                    "prd_create_execute",
+                    {"binding": binding},
+                )
+                created_prd_id = str(binding["prd_id"])
+                try:
+                    response_bytes = (
+                        build_prd_document(repository, created_prd_id)
+                        .model_dump_json()
+                        .encode("utf-8")
+                    )
+                except (ApiV2Error, WebError) as exc:
+                    raise WebError(
+                        "outcome_unknown",
+                        "PRD creation was dispatched, but the created document could not be "
+                        "confirmed. Refresh before retrying.",
+                    ) from exc
         elif (match := _PRD_ACTION_RE.fullmatch(request_path)) is not None:
             repository = lookup_writable_repo(match[1])
             prd_id = validate_identifier(unquote(match[2]), field="prd_id")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -25,6 +26,11 @@ from anvil.attempt_view import (
 )
 from anvil.bundles.execution import build_bundle_execution_plan
 from anvil.cli._helpers import PrdSourceIngestError, _resolve_state_dir, prd_source_path
+from anvil.cli.merge_check import (
+    _branch_for_task,
+    _probe_siblings,
+    _sibling_branches,
+)
 from anvil.clock import SystemClock
 from anvil.config import (
     _GLOBAL_CONFIG_ENV,
@@ -35,6 +41,7 @@ from anvil.config import (
     _normalize_config_aliases,
     parse_bounded_yaml,
 )
+from anvil.git_ops.freshness import check_freshness, resolve_base
 from anvil.planning.decisions import find_unresolved_decisions
 from anvil.planning.template import parse_prd
 from anvil.prd_content import PrdContentRefusal, read_prd_content
@@ -68,10 +75,14 @@ from anvil.web import (
 from anvil.web_actions import ACTION_LABELS
 
 from .models import (
+    ActiveClaimSummaryV2,
     ApiV2Error,
     BundlesResponseV2,
     CatalogResponseV2,
     CatalogWorkflowV2,
+    ClaimTelemetryV2,
+    ConflictGroupItemV2,
+    ConflictsResponseV2,
     GitDiffFileStatV2,
     GitDiffSummaryV2,
     GlobalSettingsResponseV2,
@@ -83,6 +94,14 @@ from .models import (
     InboxSummaryV2,
     InboxTaskItemV2,
     MachineIdentityV2,
+    MergeCheckResponseV2,
+    MergeCheckSharedSurfaceHitV2,
+    MergeCheckSiblingConflictV2,
+    MergeCheckSiblingHolderV2,
+    MergeCheckSiblingSkippedV2,
+    MergeCheckSiblingSurfaceV2,
+    MergeCheckSiblingsV2,
+    MergeCheckSurfaceSkippedV2,
     PrdDecisionItemV2,
     PrdDocumentResponseV2,
     RepositorySnapshotResponseV2,
@@ -797,6 +816,152 @@ def build_inbox(
     )
 
 
+def _parse_iso_utc(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def _build_claim_telemetry_map(
+    connection: sqlite3.Connection,
+    tasks_by_id: dict[str, Task],
+    active_claims: list[Claim],
+    *,
+    forbidden_paths: tuple[str, ...],
+) -> dict[str, ClaimTelemetryV2]:
+    if not active_claims:
+        return {}
+
+    claim_ids = [claim.id for claim in active_claims]
+    bundle_claim_ids = sorted(
+        {claim.bundle_claim_id for claim in active_claims if claim.bundle_claim_id}
+    )
+    task_ids = sorted({claim.task_id for claim in active_claims})
+
+    renewal_counts: dict[str, int] = {}
+    last_renewed_map: dict[str, str] = {}
+    claim_placeholders = ",".join("?" for _ in claim_ids)
+    for target_id, ts_str, raw_payload in connection.execute(
+        f"SELECT target_id, timestamp, payload_json FROM events "
+        f"WHERE target_kind = 'claim' AND action = 'claim.renewed' "
+        f"AND target_id IN ({claim_placeholders}) ORDER BY rowid ASC",
+        claim_ids,
+    ):
+        renewal_counts[target_id] = renewal_counts.get(target_id, 0) + 1
+        renew_ts: str | None = ts_str if isinstance(ts_str, str) else None
+        try:
+            payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+        except (TypeError, ValueError):
+            payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("last_heartbeat_at"), str):
+            renew_ts = payload["last_heartbeat_at"]
+        if renew_ts:
+            last_renewed_map[target_id] = renew_ts
+
+    bundle_renewal_counts: dict[str, int] = {}
+    bundle_last_renewed: dict[str, str] = {}
+    if bundle_claim_ids:
+        bundle_placeholders = ",".join("?" for _ in bundle_claim_ids)
+        bundle_set = set(bundle_claim_ids)
+        for ts_str, raw_payload in connection.execute(
+            "SELECT timestamp, payload_json FROM events "
+            "WHERE target_kind = 'bundle' AND action = 'bundle.claim_renewed' "
+            "AND target_id IN ("
+            f"SELECT bundle_id FROM bundle_claims WHERE id IN ({bundle_placeholders})"
+            ") ORDER BY rowid ASC",
+            bundle_claim_ids,
+        ):
+            try:
+                payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            bc_id = payload.get("bundle_claim_id")
+            if not isinstance(bc_id, str) or bc_id not in bundle_set:
+                continue
+            bundle_renewal_counts[bc_id] = bundle_renewal_counts.get(bc_id, 0) + 1
+            renew_ts = (
+                payload["last_heartbeat_at"]
+                if isinstance(payload.get("last_heartbeat_at"), str)
+                else (ts_str if isinstance(ts_str, str) else None)
+            )
+            if renew_ts:
+                bundle_last_renewed[bc_id] = renew_ts
+
+    progress_by_task: dict[str, list[tuple[datetime, str]]] = {}
+    task_placeholders = ",".join("?" for _ in task_ids)
+    for target_id, ts_str, raw_payload in connection.execute(
+        f"SELECT target_id, timestamp, payload_json FROM events "
+        f"WHERE target_kind = 'task' AND action = 'progress.noted' "
+        f"AND target_id IN ({task_placeholders}) ORDER BY rowid DESC",
+        task_ids,
+    ):
+        evt_ts = _parse_iso_utc(ts_str if isinstance(ts_str, str) else None)
+        if evt_ts is None:
+            continue
+        try:
+            payload = json.loads(raw_payload) if isinstance(raw_payload, str) else raw_payload
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        phase = payload.get("phase")
+        if isinstance(phase, str) and phase.strip():
+            progress_by_task.setdefault(target_id, []).append((evt_ts, phase.strip()))
+
+    telemetry: dict[str, ClaimTelemetryV2] = {}
+    for claim in active_claims:
+        task = tasks_by_id.get(claim.task_id)
+        if task is None:
+            continue
+        claim_created = _parse_iso_utc(claim.created_at.isoformat())
+        latest_phase: str | None = None
+        for evt_ts, phase in progress_by_task.get(claim.task_id, ()):
+            if claim_created is None or evt_ts >= claim_created:
+                latest_phase = str(
+                    _redact_nested(phase, forbidden_paths=forbidden_paths)
+                )
+                break
+
+        count = renewal_counts.get(claim.id, 0)
+        last_renewed: str | None = last_renewed_map.get(claim.id)
+        if claim.bundle_claim_id is not None:
+            count += bundle_renewal_counts.get(claim.bundle_claim_id, 0)
+            bundle_ts = bundle_last_renewed.get(claim.bundle_claim_id)
+            if bundle_ts is not None:
+                if last_renewed is None:
+                    last_renewed = bundle_ts
+                else:
+                    dt_a = _parse_iso_utc(last_renewed)
+                    dt_b = _parse_iso_utc(bundle_ts)
+                    if dt_b is not None and (dt_a is None or dt_b > dt_a):
+                        last_renewed = bundle_ts
+
+        telemetry[_task_key(task)] = ClaimTelemetryV2(
+            claim_id=claim.id,
+            claimed_by=str(_redact_nested(claim.claimed_by, forbidden_paths=forbidden_paths)),
+            session_id=(
+                str(_redact_nested(claim.session_id, forbidden_paths=forbidden_paths))
+                if claim.session_id is not None
+                else None
+            ),
+            created_at=claim.created_at.isoformat(),
+            lease_expires_at=claim.lease_expires_at.isoformat(),
+            last_heartbeat_at=claim.last_heartbeat_at.isoformat(),
+            renewal_count=count,
+            last_renewed_at=last_renewed,
+            latest_progress_phase=latest_phase,
+        )
+    return telemetry
+
+
 def build_repository_snapshot(
     repository: Repository,
     *,
@@ -849,9 +1014,12 @@ def build_repository_snapshot(
 
     task_revisions: dict[str, int] = {}
     task_editability: dict[str, TaskEditabilityV2] = {}
+    claim_telemetry: dict[str, ClaimTelemetryV2] = {}
     try:
-        with _open_read_backend(repository, snapshot=True) as (backend, _, __, ___):
-            for task in backend.list_tasks():
+        with _open_read_backend(repository, snapshot=True) as (backend, connection, __, state_dir):
+            tasks = backend.list_tasks()
+            tasks_by_id = {task.id: task for task in tasks}
+            for task in tasks:
                 key = _task_key(task)
                 task_revisions[key] = task.revision
                 editable, reason = _task_editability(backend, task)
@@ -864,6 +1032,12 @@ def build_repository_snapshot(
                         else (None if can_edit else "Read-only session or external reader.")
                     ),
                 )
+            claim_telemetry = _build_claim_telemetry_map(
+                connection,
+                tasks_by_id,
+                backend.list_active_claims(),
+                forbidden_paths=(repository.root, str(state_dir)),
+            )
     except ApiV2Error:
         # Custom non-native readers (or uninitialized mocks) may not have a live local .anvil;
         # extract canonical TaskRecordV1 keys cleanly with default revision=1.
@@ -899,6 +1073,7 @@ def build_repository_snapshot(
         snapshot=snapshot,
         task_revisions=task_revisions,
         task_editability=task_editability,
+        claim_telemetry=claim_telemetry,
         workflow=workflow,
     )
 
@@ -931,7 +1106,7 @@ def build_task_inspection(
     native = _native_writer(repository)
     effective_actor = actor if allow_writes and actor else "human"
 
-    with _open_read_backend(repository) as (backend, _, __, state_dir):
+    with _open_read_backend(repository) as (backend, connection, __, state_dir):
         task = backend.get_task(stored_id)
         if task is None or task.prd_id != prd_id:
             raise ApiV2Error(
@@ -948,6 +1123,13 @@ def build_task_inspection(
             else []
         )
         active_claims = [c for c in claims if c.status == ClaimStatus.active]
+        telemetry_map = _build_claim_telemetry_map(
+            connection,
+            {task.id: task},
+            active_claims,
+            forbidden_paths=(repository.root, str(state_dir)),
+        )
+        claim_telemetry = telemetry_map.get(_task_key(task))
         execution = {
             "run": bool(
                 allow_writes
@@ -1017,6 +1199,275 @@ def build_task_inspection(
         evidence_preflight=safe_preflight,
         reviews=reviews,
         git_diff=git_diff,
+        claim_telemetry=claim_telemetry,
+    )
+
+
+def build_conflicts(
+    repository: Repository,
+    *,
+    prd_id: str | None = None,
+) -> ConflictsResponseV2:
+    if prd_id is not None:
+        prd_id = validate_identifier(prd_id, field="prd_id")
+        if ":" in prd_id:
+            raise ApiV2Error(
+                "invalid_identifier",
+                "Invalid prd_id identifier.",
+                status_code=400,
+            )
+
+    with _open_read_backend(repository, snapshot=True) as (backend, connection, __, state_dir):
+        if prd_id is not None and backend.get_prd(prd_id) is None:
+            raise ApiV2Error("prd_not_found", "Campaign does not exist.", status_code=404)
+        tasks = backend.list_tasks()
+        tasks_by_id = {task.id: task for task in tasks}
+        scoped_task_ids = {
+            task.id for task in tasks if prd_id is None or task.prd_id == prd_id
+        }
+        active_claims = backend.list_active_claims()
+        active_task_set = {claim.task_id for claim in active_claims}
+        forbidden = (repository.root, str(state_dir))
+        telemetry_map = _build_claim_telemetry_map(
+            connection,
+            tasks_by_id,
+            active_claims,
+            forbidden_paths=forbidden,
+        )
+        groups = backend.list_conflict_groups()
+
+    if prd_id is not None:
+        groups = [
+            group
+            for group in groups
+            if any(tid in scoped_task_ids for tid in group.task_ids)
+        ]
+
+    group_items = [
+        ConflictGroupItemV2(
+            id=str(_redact_nested(group.id, forbidden_paths=forbidden)),
+            name=str(_redact_nested(group.name, forbidden_paths=forbidden)),
+            task_ids=[
+                str(_redact_nested(tid, forbidden_paths=forbidden)) for tid in group.task_ids
+            ],
+            reason=str(_redact_nested(group.reason, forbidden_paths=forbidden)),
+            active_task_ids=[
+                str(_redact_nested(tid, forbidden_paths=forbidden))
+                for tid in group.task_ids
+                if tid in active_task_set
+            ],
+        )
+        for group in groups
+    ]
+
+    claim_items: list[ActiveClaimSummaryV2] = []
+    for claim in active_claims:
+        if claim.task_id not in scoped_task_ids:
+            continue
+        task = tasks_by_id.get(claim.task_id)
+        if task is None:
+            continue
+        local_id = _local_entity_id(task.id, task.prd_id)
+        tel = telemetry_map.get(_task_key(task))
+        branch = (
+            str(_redact_nested(claim.branch, forbidden_paths=forbidden))
+            if claim.branch is not None
+            else None
+        )
+        claim_items.append(
+            ActiveClaimSummaryV2(
+                claim_id=claim.id,
+                task_id=task.id,
+                prd_id=task.prd_id,
+                local_task_id=local_id,
+                claimed_by=tel.claimed_by if tel is not None else claim.claimed_by,
+                session_id=tel.session_id if tel is not None else claim.session_id,
+                branch=branch,
+                created_at=claim.created_at.isoformat(),
+                lease_expires_at=claim.lease_expires_at.isoformat(),
+                last_heartbeat_at=claim.last_heartbeat_at.isoformat(),
+                renewal_count=tel.renewal_count if tel is not None else 0,
+                last_renewed_at=tel.last_renewed_at if tel is not None else None,
+                latest_progress_phase=tel.latest_progress_phase if tel is not None else None,
+            )
+        )
+    claim_items.sort(key=lambda item: (item.prd_id, item.local_task_id, item.claim_id))
+
+    return ConflictsResponseV2(
+        repository_id=repository.id,
+        project_id=repository.project_id,
+        prd_id=prd_id,
+        conflict_groups=group_items,
+        count=len(group_items),
+        active_claims=claim_items,
+    )
+
+
+def build_merge_check(
+    repository: Repository,
+    prd_id: str,
+    task_id: str,
+) -> MergeCheckResponseV2:
+    prd_id = validate_identifier(prd_id, field="prd_id")
+    if ":" in prd_id:
+        raise ApiV2Error(
+            "invalid_identifier",
+            "Invalid prd_id identifier.",
+            status_code=400,
+        )
+    task_id = validate_identifier(task_id, field="task_id")
+    stored_id = _stored_task_id(prd_id, task_id)
+    try:
+        local_id = _local_entity_id(stored_id, prd_id)
+    except ProjectSnapshotError as exc:
+        raise ApiV2Error(
+            "invalid_identifier",
+            "Invalid task_id identifier.",
+            status_code=400,
+        ) from exc
+
+    repo_root = Path(repository.root)
+    sibling_branches: dict[str, list[dict[str, str]]] = {}
+    sibling_skips: list[dict[str, object]] = []
+    with _open_read_backend(repository) as (backend, _, __, state_dir):
+        task = backend.get_task(stored_id)
+        if task is None or task.prd_id != prd_id:
+            raise ApiV2Error(
+                "task_not_found",
+                "Task does not exist in this campaign.",
+                status_code=404,
+            )
+        branch = _branch_for_task(backend, stored_id, repo_root)
+        if branch is not None:
+            sibling_branches, sibling_skips = _sibling_branches(backend, stored_id, branch)
+
+    forbidden = (repository.root, str(state_dir))
+    if branch is None:
+        return MergeCheckResponseV2(
+            repository_id=repository.id,
+            prd_id=prd_id,
+            task_id=local_id,
+            stored_task_id=stored_id,
+            available=False,
+            ok=False,
+            reason="No claim with a recorded branch found for this task.",
+        )
+
+    if not _is_safe_git_ref(branch):
+        return MergeCheckResponseV2(
+            repository_id=repository.id,
+            prd_id=prd_id,
+            task_id=local_id,
+            stored_task_id=stored_id,
+            available=False,
+            ok=False,
+            reason="Recorded claim branch name is invalid.",
+        )
+
+    base = resolve_base(repo_root, fetch=False)
+    report = check_freshness(branch, cwd=repo_root, base=base)
+    siblings_raw = _probe_siblings(
+        branch, sibling_branches, sibling_skips, repo_root, report.base.ref
+    )
+    safe_siblings = _redact_nested(siblings_raw, forbidden_paths=forbidden)
+
+    siblings = MergeCheckSiblingsV2(
+        probed=int(safe_siblings.get("probed", 0)),
+        truncated=bool(safe_siblings.get("truncated", False)),
+        conflicts=[
+            MergeCheckSiblingConflictV2(
+                branch=str(item["branch"]),
+                tasks=[
+                    MergeCheckSiblingHolderV2(
+                        task_id=str(t["task_id"]),
+                        claim_id=str(t["claim_id"]),
+                        claimed_by=str(t["claimed_by"]),
+                    )
+                    for t in item.get("tasks", [])
+                ],
+                files=[str(f) for f in item.get("files", [])],
+            )
+            for item in safe_siblings.get("conflicts", [])
+        ],
+        skipped=[
+            MergeCheckSiblingSkippedV2(
+                branch=str(item["branch"]) if item.get("branch") is not None else None,
+                tasks=[
+                    MergeCheckSiblingHolderV2(
+                        task_id=str(t["task_id"]),
+                        claim_id=str(t["claim_id"]),
+                        claimed_by=str(t["claimed_by"]),
+                    )
+                    for t in item.get("tasks", [])
+                ],
+                reason=str(item["reason"]),
+            )
+            for item in safe_siblings.get("skipped", [])
+        ],
+        shared_surfaces=[
+            MergeCheckSiblingSurfaceV2(
+                branch=str(item["branch"]),
+                tasks=[
+                    MergeCheckSiblingHolderV2(
+                        task_id=str(t["task_id"]),
+                        claim_id=str(t["claim_id"]),
+                        claimed_by=str(t["claimed_by"]),
+                    )
+                    for t in item.get("tasks", [])
+                ],
+                surfaces=[
+                    MergeCheckSharedSurfaceHitV2(
+                        surface=str(s["surface"]),
+                        files=[str(f) for f in s.get("files", [])],
+                        sibling_files=[str(f) for f in s.get("sibling_files", [])],
+                    )
+                    for s in item.get("surfaces", [])
+                ],
+            )
+            for item in safe_siblings.get("shared_surfaces", [])
+        ],
+        surface_skipped=[
+            MergeCheckSurfaceSkippedV2(
+                branch=str(item["branch"]),
+                reason=str(item["reason"]),
+            )
+            for item in safe_siblings.get("surface_skipped", [])
+        ],
+    )
+
+    stale = bool(report.behind_count)
+    conflicted = report.has_conflicts is True
+    available = report.base.ref is not None and report.behind_count is not None
+    ok = available and not stale and not conflicted
+
+    return MergeCheckResponseV2(
+        repository_id=repository.id,
+        prd_id=prd_id,
+        task_id=local_id,
+        stored_task_id=stored_id,
+        available=available,
+        ok=ok,
+        branch=str(_redact_nested(branch, forbidden_paths=forbidden)),
+        base_ref=(
+            str(_redact_nested(report.base.ref, forbidden_paths=forbidden))
+            if report.base.ref is not None
+            else None
+        ),
+        remote_checked=bool(report.base.remote_checked),
+        base_reason=(
+            _sanitize_error_message(report.base.reason, forbidden_paths=forbidden)
+            if report.base.reason is not None
+            else None
+        ),
+        behind_count=report.behind_count,
+        has_conflicts=report.has_conflicts,
+        conflict_probe=str(_redact_nested(report.conflict_probe, forbidden_paths=forbidden)),
+        reason=(
+            _sanitize_error_message(report.reason, forbidden_paths=forbidden)
+            if report.reason is not None
+            else None
+        ),
+        siblings=siblings,
     )
 
 
