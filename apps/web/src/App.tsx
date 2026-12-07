@@ -91,9 +91,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [bundlesAfterCursor, setBundlesAfterCursor] = useState<string | undefined>(undefined);
 
   const selectionSeqRef = useRef(0);
+  const inboxSeqRef = useRef(0);
   const rightSeqRef = useRef(0);
   const bundlesSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
+  const modalEpochRef = useRef(0);
   const modalBusyRef = useRef(false);
   const loadedSnapshotRepoIdRef = useRef<string | null>(null);
   const loadedRightKeyRef = useRef<string | null>(null);
@@ -104,14 +106,19 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   const refreshInbox = useCallback(
     async (signal?: AbortSignal) => {
+      const seq = ++inboxSeqRef.current;
       try {
         const nextInbox = await client.getInbox({ signal });
-        if (!signal?.aborted) {
+        if (!signal?.aborted && seq === inboxSeqRef.current) {
           setInbox(nextInbox);
           setErrors((prev) => (prev.inbox === undefined ? prev : { ...prev, inbox: undefined }));
         }
       } catch (err) {
-        if (signal?.aborted || (err as { name?: string })?.name === "AbortError") {
+        if (
+          signal?.aborted ||
+          seq !== inboxSeqRef.current ||
+          (err as { name?: string })?.name === "AbortError"
+        ) {
           return;
         }
         const message = formatError(err, "Failed to load review inbox.");
@@ -383,6 +390,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       rightSeqRef.current += 1;
       bundlesSeqRef.current += 1;
       previewSeqRef.current += 1;
+      modalEpochRef.current += 1;
       loadedSnapshotRepoIdRef.current = null;
       loadedRightKeyRef.current = null;
       modalBusyRef.current = false;
@@ -413,6 +421,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   const handleSelectRepository = useCallback(
     (repositoryId: string) => {
+      if (modalBusyRef.current) {
+        return;
+      }
       pendingJumpRef.current = null;
       setNoticeBanner(null);
       if (repositoryId !== selectedRepoId) {
@@ -426,6 +437,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const handleSelectPrd = useCallback((prdId: string) => {
     pendingJumpRef.current = null;
     rightSeqRef.current += 1;
+    previewSeqRef.current += 1;
     loadedRightKeyRef.current = null;
     setNoticeBanner(null);
     setSelectedPrdId(prdId);
@@ -437,11 +449,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   const handleOpenPrdEditor = useCallback((prdId: string) => {
     setNoticeBanner(null);
+    setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
     setRightMode({ kind: "prd", prdId });
   }, []);
 
   const handleSelectTask = useCallback((task: TaskEntry) => {
     setNoticeBanner(null);
+    setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
     setRightMode({ kind: "task", prdId: task.prd_id, taskId: task.task_id });
   }, []);
 
@@ -450,6 +464,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setNoticeBanner(null);
       if (repoId === selectedRepoId) {
         pendingJumpRef.current = null;
+        setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
         setSelectedPrdId(prdId);
         setRightMode({ kind: "task", prdId, taskId });
         setActiveLens("workbench");
@@ -466,6 +481,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setNoticeBanner(null);
       if (repoId === selectedRepoId) {
         pendingJumpRef.current = null;
+        setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
         setSelectedPrdId(prdId);
         setRightMode({ kind: "prd", prdId });
         setActiveLens("workbench");
@@ -480,7 +496,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const handleRequestTransition = useCallback(
     async (task: TaskEntry, action: WorkflowActionEntry, taskVersion: string) => {
       const repoId = selectedRepoId;
-      if (!repoId) {
+      if (!repoId || modalBusyRef.current) {
         return;
       }
       const previewSeq = ++previewSeqRef.current;
@@ -494,7 +510,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           task.task_id,
           { action: action.id, task_version: taskVersion },
         );
-        if (previewSeq !== previewSeqRef.current) {
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
           return;
         }
         setPendingModal({
@@ -517,7 +533,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const handleRequestBundleClaim = useCallback(
     async (bundleId: string) => {
       const repoId = selectedRepoId;
-      if (!repoId) {
+      if (!repoId || modalBusyRef.current) {
         return;
       }
       const previewSeq = ++previewSeqRef.current;
@@ -528,7 +544,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         const preview = await client.previewBundleClaim(repoId, bundleId, {
           bundle_id: bundleId,
         });
-        if (previewSeq !== previewSeqRef.current) {
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
           return;
         }
         setPendingModal({
@@ -558,6 +574,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       if (!pendingModal || modalBusyRef.current || modalRetryBlocked) {
         return;
       }
+      const confirmEpoch = ++modalEpochRef.current;
       modalBusyRef.current = true;
       setModalBusy(true);
       setModalError(null);
@@ -575,12 +592,18 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             confirmed: true,
           });
         }
+        if (confirmEpoch !== modalEpochRef.current) {
+          return;
+        }
         modalBusyRef.current = false;
         setPendingModal(null);
         setModalBusy(false);
         setModalRetryBlocked(false);
         setRefreshTick((t) => t + 1);
       } catch (err) {
+        if (confirmEpoch !== modalEpochRef.current) {
+          return;
+        }
         modalBusyRef.current = false;
         setModalBusy(false);
         if (err instanceof ApiV2ClientError && err.isOutcomeUnknown) {
@@ -602,6 +625,17 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     },
     [client, pendingModal, modalRetryBlocked],
   );
+
+  const handleCancelModal = useCallback(() => {
+    if (modalBusyRef.current) {
+      return;
+    }
+    previewSeqRef.current += 1;
+    modalEpochRef.current += 1;
+    setPendingModal(null);
+    setModalError(null);
+    setModalRetryBlocked(false);
+  }, []);
 
   const selectedTaskKey =
     rightMode?.kind === "task" ? `${rightMode.prdId}:${rightMode.taskId}` : null;
@@ -719,9 +753,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         inboxPendingCount={pendingCount}
         frontierStatus={frontier.status}
         theme={resolvedTheme}
-        onSelectInbox={() => setActiveLens("inbox")}
+        onSelectInbox={() => {
+          previewSeqRef.current += 1;
+          setActiveLens("inbox");
+        }}
         onSelectRepository={handleSelectRepository}
         onSelectLens={(lens) => {
+          previewSeqRef.current += 1;
           setNoticeBanner(null);
           setActiveLens(lens);
         }}
@@ -771,14 +809,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         busy={modalBusy}
         confirmDisabled={modalRetryBlocked}
         error={modalError}
-        onCancel={() => {
-          if (!modalBusy) {
-            modalBusyRef.current = false;
-            setPendingModal(null);
-            setModalError(null);
-            setModalRetryBlocked(false);
-          }
-        }}
+        onCancel={handleCancelModal}
         onConfirm={(payload) => {
           void handleConfirmModal(payload);
         }}

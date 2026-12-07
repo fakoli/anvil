@@ -40,7 +40,12 @@ export function BundlesLens({
   if (!bundles) {
     return (
       <div className="pane-card">
-        <p className="pane-muted">Select an enrolled repository to inspect execution bundles.</p>
+        <div className="lens-header">
+          <p className="pane-muted">Select an enrolled repository to inspect execution bundles.</p>
+          <button type="button" className="btn-secondary" onClick={onRefresh}>
+            Refresh
+          </button>
+        </div>
       </div>
     );
   }

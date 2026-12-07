@@ -304,6 +304,12 @@ describe("App shell", () => {
     // Inbox error banner must remain visible even after snapshot succeeds
     expect(screen.getByRole("alert").textContent).toContain("Inbox snapshot temporarily busy.");
 
+    // Switching to Review Inbox when inbox === null still exposes a Refresh retry button
+    fireEvent.click(screen.getByRole("button", { name: /Review Inbox/i }));
+    expect(screen.getByText("Review Inbox unavailable.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "repo-beta" }));
+
     // Stale slow response from repo-alpha arrives late and must be ignored
     await act(async () => {
       resolveSlowRepoA?.(

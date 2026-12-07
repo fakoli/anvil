@@ -275,7 +275,7 @@ describe("ColumnsView drag-and-drop & Preview -> Confirm flow", () => {
                     {
                       id: "close",
                       label: "Close task",
-                      column: "done",
+                      column: "closed",
                       requires_reason: true,
                     },
                   ],
@@ -292,7 +292,7 @@ describe("ColumnsView drag-and-drop & Preview -> Confirm flow", () => {
           requires_reason: true,
           resolutions: [
             { id: "duplicate", label: "Duplicate" },
-            { id: "wont_fix", label: "Won't fix" },
+            { id: "wont_do", label: "Won’t do" },
           ],
         });
       }
@@ -318,8 +318,20 @@ describe("ColumnsView drag-and-drop & Preview -> Confirm flow", () => {
       expect(screen.getByLabelText("Duplicate of task ID (required)")).toBeTruthy();
     });
 
-    // Empty reason must fail validation
+    // Verify Tab focus trapping keeps focus inside dialog
+    const resolutionSelect = screen.getByLabelText("Resolution");
     const confirmBtn = screen.getByRole("button", { name: "Confirm" });
+    confirmBtn.focus();
+    fireEvent.keyDown(window, { key: "Tab" });
+    expect(document.activeElement).toBe(screen.getByLabelText("Close confirmation dialog"));
+
+    // Switching away from duplicate hides duplicate_of input, switching back restores it
+    fireEvent.change(resolutionSelect, { target: { value: "wont_do" } });
+    expect(screen.queryByLabelText("Duplicate of task ID (required)")).toBeNull();
+    fireEvent.change(resolutionSelect, { target: { value: "duplicate" } });
+    expect(screen.getByLabelText("Duplicate of task ID (required)")).toBeTruthy();
+
+    // Empty reason must fail validation
     fireEvent.click(confirmBtn);
     expect(screen.getByRole("alert").textContent).toContain("concise reason");
 

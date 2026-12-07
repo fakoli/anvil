@@ -26,7 +26,12 @@ export function ReviewInbox({
   if (!inbox) {
     return (
       <div className="pane-card">
-        <p className="pane-muted">Review Inbox unavailable.</p>
+        <div className="lens-header">
+          <p className="pane-muted">Review Inbox unavailable.</p>
+          <button type="button" className="btn-secondary" onClick={onRefresh}>
+            Refresh
+          </button>
+        </div>
       </div>
     );
   }
