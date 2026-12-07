@@ -22,6 +22,8 @@ from .models import ApiV2Error
 from .reads import (
     build_bundles,
     build_catalog,
+    build_global_settings,
+    build_harnesses_response,
     build_inbox,
     build_prd_document,
     build_repository_snapshot,
@@ -161,6 +163,20 @@ def dispatch_api_v2_get(
                 load_config(config_path),
                 actor=(actor or "") if allow_writes else "",
             ).model_dump_json().encode("utf-8")
+        elif request_path == "/api/v2/settings":
+            _reject_unexpected_query(query)
+            payload_bytes = (
+                build_global_settings(allow_writes=allow_writes)
+                .model_dump_json()
+                .encode("utf-8")
+            )
+        elif request_path == "/api/v2/harnesses":
+            _reject_unexpected_query(query)
+            payload_bytes = (
+                build_harnesses_response(allow_writes=allow_writes)
+                .model_dump_json()
+                .encode("utf-8")
+            )
         elif request_path == "/api/v2/events":
             params = _parse_query_params(
                 query,

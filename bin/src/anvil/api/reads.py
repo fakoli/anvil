@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
 import signal
 import sqlite3
 import stat as stat_mod
@@ -24,6 +26,15 @@ from anvil.attempt_view import (
 from anvil.bundles.execution import build_bundle_execution_plan
 from anvil.cli._helpers import PrdSourceIngestError, _resolve_state_dir, prd_source_path
 from anvil.clock import SystemClock
+from anvil.config import (
+    _GLOBAL_CONFIG_ENV,
+    _GLOBAL_CONFIG_SUBPATH,
+    _XDG_CONFIG_HOME_ENV,
+    _expand_home_path,
+    _home_dir,
+    _normalize_config_aliases,
+    parse_bounded_yaml,
+)
 from anvil.planning.decisions import find_unresolved_decisions
 from anvil.planning.template import parse_prd
 from anvil.prd_content import PrdContentRefusal, read_prd_content
@@ -63,6 +74,9 @@ from .models import (
     CatalogWorkflowV2,
     GitDiffFileStatV2,
     GitDiffSummaryV2,
+    GlobalSettingsResponseV2,
+    HarnessCapabilityV2,
+    HarnessesResponseV2,
     InboxDecisionItemV2,
     InboxRepoErrorV2,
     InboxResponseV2,
@@ -1090,3 +1104,415 @@ def build_bundles(
                 "page_size": 50,
             },
         )
+
+
+_MAX_GLOBAL_CONFIG_BYTES = 1024 * 1024
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
+_AWS_KEY_ID_RE = re.compile(r"(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}")
+_VALID_LLM_PROVIDERS_V2 = frozenset(
+    {"agent-sdk", "codex", "agy", "harness", "openai", "anthropic", "bedrock", "custom"}
+)
+_VALID_LLM_TIERS_V2 = frozenset({"opus", "sonnet", "haiku"})
+_VALID_EFFORTS_V2 = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+def _resolve_global_config_paths() -> tuple[Path, Path, tuple[Path, ...]]:
+    """Return raw, resolved, and owned-ancestor paths without creating files."""
+    candidates: list[Path] = []
+    home_dir = _home_dir().absolute()
+    env_home = os.environ.get("HOME")
+    if env_home is not None and env_home.strip() != "":
+        env_home_path = Path(env_home.strip()).expanduser()
+        if ".." not in env_home_path.parts:
+            candidates.append(env_home_path.absolute())
+
+    override = os.environ.get(_GLOBAL_CONFIG_ENV)
+    if override is not None and override.strip() != "":
+        raw = _expand_home_path(override.strip())
+        if ".." in raw.parts:
+            raise ApiV2Error(
+                "unsafe_config_path",
+                "Global configuration path cannot traverse parent directories.",
+                status_code=502,
+            )
+        raw_abs = raw.absolute()
+        candidates.extend([raw_abs.parent, raw_abs])
+        try:
+            rel_home = raw_abs.relative_to(home_dir)
+        except ValueError:
+            rel_home = None
+        if rel_home is not None:
+            cur = home_dir
+            candidates.append(cur)
+            for part in rel_home.parts:
+                cur = cur / part
+                candidates.append(cur)
+    else:
+        xdg = os.environ.get(_XDG_CONFIG_HOME_ENV)
+        if xdg is not None and xdg.strip() != "":
+            xdg_base = _expand_home_path(xdg.strip())
+            if ".." in xdg_base.parts:
+                raise ApiV2Error(
+                    "unsafe_config_path",
+                    "Global configuration path cannot traverse parent directories.",
+                    status_code=502,
+                )
+            xdg_abs = xdg_base.absolute()
+            raw = xdg_base / _GLOBAL_CONFIG_SUBPATH
+            raw_abs = raw.absolute()
+            candidates.extend([xdg_abs, xdg_abs / "anvil", raw_abs])
+        else:
+            raw = home_dir / ".config" / _GLOBAL_CONFIG_SUBPATH
+            raw_abs = raw.absolute()
+            candidates.extend(
+                [home_dir, home_dir / ".config", home_dir / ".config" / "anvil", raw_abs]
+            )
+
+    if ".." in raw_abs.parts:
+        raise ApiV2Error(
+            "unsafe_config_path",
+            "Global configuration path cannot traverse parent directories.",
+            status_code=502,
+        )
+    try:
+        resolved = raw_abs.resolve()
+    except OSError as exc:
+        raise ApiV2Error(
+            "unsafe_config_path",
+            "Global configuration path could not be validated safely.",
+            status_code=502,
+        ) from exc
+    deduped = tuple(dict.fromkeys(candidates))
+    return raw_abs, resolved, deduped
+
+
+def _assert_non_symlink_global_config(check_ancestors: tuple[Path, ...]) -> None:
+    try:
+        for candidate in check_ancestors:
+            if candidate.is_symlink():
+                raise ApiV2Error(
+                    "unsafe_config_path",
+                    "Global configuration cannot use symbolic links.",
+                    status_code=502,
+                )
+    except OSError as exc:
+        raise ApiV2Error(
+            "unsafe_config_path",
+            "Global configuration path could not be validated safely.",
+            status_code=502,
+        ) from exc
+
+
+def _read_global_config_state() -> tuple[Path, bool, bytes, str, dict[str, Any]]:
+    raw_abs, resolved, check_ancestors = _resolve_global_config_paths()
+    _assert_non_symlink_global_config(check_ancestors)
+    try:
+        exists = raw_abs.exists()
+        is_dir = exists and raw_abs.is_dir()
+    except OSError as exc:
+        raise ApiV2Error(
+            "config_read_error",
+            "Could not inspect global configuration.",
+            status_code=502,
+        ) from exc
+    if not exists:
+        empty_digest = hashlib.sha256(b"").hexdigest()
+        return raw_abs, False, b"", empty_digest, {}
+    if is_dir:
+        raise ApiV2Error(
+            "unsafe_config_path",
+            "Global configuration path points to a directory.",
+            status_code=502,
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(raw_abs, flags)
+    except OSError as exc:
+        raise ApiV2Error(
+            "config_read_error",
+            "Could not open global configuration.",
+            status_code=502,
+        ) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat_mod.S_ISREG(st.st_mode):
+            raise ApiV2Error(
+                "unsafe_config_path",
+                "Global configuration must be a regular file.",
+                status_code=502,
+            )
+        if st.st_size > _MAX_GLOBAL_CONFIG_BYTES:
+            raise ApiV2Error(
+                "config_too_large",
+                "Global configuration exceeds maximum size.",
+                status_code=502,
+            )
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > _MAX_GLOBAL_CONFIG_BYTES:
+                raise ApiV2Error(
+                    "config_too_large",
+                    "Global configuration exceeds maximum size.",
+                    status_code=502,
+                )
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+    finally:
+        os.close(fd)
+
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        text = raw_bytes.decode("utf-8")
+        if text.strip() == "":
+            mapping: dict[str, Any] = {}
+        else:
+            loaded = parse_bounded_yaml(text, read_limit=_MAX_GLOBAL_CONFIG_BYTES)
+            if loaded is None:
+                mapping = {}
+            elif not isinstance(loaded, dict):
+                raise ValueError("Global config root must be a mapping.")
+            else:
+                mapping = _normalize_config_aliases(loaded)
+    except Exception as exc:
+        raise ApiV2Error(
+            "config_parse_error",
+            _sanitize_error_message(
+                f"Global configuration is invalid YAML: {exc}",
+                fallback="Global configuration is invalid.",
+                forbidden_paths=(str(raw_abs), str(resolved)),
+            ),
+            status_code=502,
+        ) from exc
+    return raw_abs, True, raw_bytes, digest, mapping
+
+
+def _opt_str(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _opt_safe_str(value: Any) -> str | None:
+    text = _opt_str(value)
+    if text is None:
+        return None
+    if (
+        redact_secrets(text) != text
+        or "PRIVATE KEY-----" in text
+        or _AWS_KEY_ID_RE.search(text) is not None
+    ):
+        return None
+    return text
+
+
+def build_global_settings(*, allow_writes: bool) -> GlobalSettingsResponseV2:
+    _, exists, _, digest, mapping = _read_global_config_state()
+    raw_provider = _opt_str(mapping.get("llm_provider"))
+    llm_provider = raw_provider if raw_provider in _VALID_LLM_PROVIDERS_V2 else None
+    raw_tier = _opt_str(mapping.get("llm_tier"))
+    llm_tier = raw_tier if raw_tier in _VALID_LLM_TIERS_V2 else None
+    raw_effort = _opt_str(mapping.get("llm_reasoning_effort")) or "medium"
+    llm_reasoning_effort = raw_effort if raw_effort in _VALID_EFFORTS_V2 else "medium"
+
+    raw_threshold = mapping.get("auto_expand_threshold", 4)
+    auto_expand_threshold = (
+        raw_threshold
+        if type(raw_threshold) is int and 1 <= raw_threshold <= 5
+        else 4
+    )
+    raw_ceiling = mapping.get("score_ceiling")
+    score_ceiling = (
+        raw_ceiling if type(raw_ceiling) is int and 1 <= raw_ceiling <= 5 else None
+    )
+    raw_allow_api = mapping.get("llm_allow_api", False)
+    llm_allow_api = raw_allow_api if isinstance(raw_allow_api, bool) else False
+    raw_auto_expand = mapping.get("auto_expand", True)
+    auto_expand = raw_auto_expand if isinstance(raw_auto_expand, bool) else True
+
+    raw_api_key_env = _opt_safe_str(mapping.get("custom_api_key_env"))
+    if raw_api_key_env and _ENV_VAR_NAME_RE.fullmatch(raw_api_key_env) is None:
+        raw_api_key_env = None
+
+    return GlobalSettingsResponseV2(
+        exists=exists,
+        writable=allow_writes,
+        llm_provider=llm_provider,  # type: ignore[arg-type]
+        llm_allow_api=llm_allow_api,
+        llm_model=_opt_safe_str(mapping.get("llm_model")),
+        llm_tier=llm_tier,  # type: ignore[arg-type]
+        llm_reasoning_effort=llm_reasoning_effort,  # type: ignore[arg-type]
+        auto_expand=auto_expand,
+        auto_expand_threshold=auto_expand_threshold,
+        score_ceiling=score_ceiling,
+        default_actor=_opt_safe_str(mapping.get("default_actor")),
+        bedrock_region=_opt_safe_str(mapping.get("bedrock_region")),
+        bedrock_profile=_opt_safe_str(mapping.get("bedrock_profile")),
+        custom_base_url=_opt_safe_str(mapping.get("custom_base_url")),
+        custom_api_key_env=raw_api_key_env,
+        config_digest=digest,
+    )
+
+
+def build_harnesses_response(*, allow_writes: bool = False) -> HarnessesResponseV2:
+    del allow_writes
+    settings = build_global_settings(allow_writes=False)
+    active_provider = settings.llm_provider or "agent-sdk"
+    allow_api = settings.llm_allow_api
+
+    def _cli_probe(
+        binary: str,
+        label: str,
+        harness_id: Any,
+        *,
+        effort: bool,
+        tiers: bool,
+    ) -> HarnessCapabilityV2:
+        found = shutil.which(binary) is not None
+        return HarnessCapabilityV2(
+            id=harness_id,
+            label=label,
+            billing_mode="subscription",
+            recommended=True,
+            available=found,
+            configured=found and active_provider == harness_id,
+            status_detail=(
+                f"{binary} CLI found on PATH (subscription)"
+                if found
+                else f"Install {binary} CLI and sign in to subscription"
+            ),
+            supports_reasoning_effort=effort,
+            supports_tiers=tiers,
+        )
+
+    has_anthropic_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
+    has_openai_key = bool(os.environ.get("OPENAI_API_KEY"))
+    has_aws_region = bool(
+        settings.bedrock_region
+        or os.environ.get("AWS_REGION")
+        or os.environ.get("AWS_DEFAULT_REGION")
+    )
+    custom_key_var = settings.custom_api_key_env
+    has_custom_url = bool(
+        settings.custom_base_url or os.environ.get("CUSTOM_LLM_BASE_URL")
+    )
+    has_custom_key = bool(
+        (custom_key_var and os.environ.get(custom_key_var))
+        or os.environ.get("CUSTOM_LLM_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+    )
+
+    harnesses = [
+        _cli_probe(
+            "claude",
+            "Claude Code (Subscription)",
+            "agent-sdk",
+            effort=False,
+            tiers=True,
+        ),
+        _cli_probe(
+            "codex",
+            "Codex CLI (Subscription)",
+            "codex",
+            effort=True,
+            tiers=False,
+        ),
+        _cli_probe(
+            "agy",
+            "Antigravity CLI (Subscription)",
+            "agy",
+            effort=True,
+            tiers=False,
+        ),
+        HarnessCapabilityV2(
+            id="anthropic",
+            label="Anthropic API (Token)",
+            billing_mode="api_token",
+            recommended=False,
+            available=allow_api and has_anthropic_key,
+            configured=allow_api and has_anthropic_key and active_provider == "anthropic",
+            status_detail=(
+                "Requires llm_allow_api=true"
+                if not allow_api
+                else (
+                    "ANTHROPIC_API_KEY present in env"
+                    if has_anthropic_key
+                    else "ANTHROPIC_API_KEY not set"
+                )
+            ),
+            supports_reasoning_effort=False,
+            supports_tiers=True,
+        ),
+        HarnessCapabilityV2(
+            id="openai",
+            label="OpenAI API (Token)",
+            billing_mode="api_token",
+            recommended=False,
+            available=allow_api and has_openai_key,
+            configured=allow_api and has_openai_key and active_provider == "openai",
+            status_detail=(
+                "Requires llm_allow_api=true"
+                if not allow_api
+                else (
+                    "OPENAI_API_KEY present in env"
+                    if has_openai_key
+                    else "OPENAI_API_KEY not set"
+                )
+            ),
+            supports_reasoning_effort=True,
+            supports_tiers=False,
+        ),
+        HarnessCapabilityV2(
+            id="bedrock",
+            label="AWS Bedrock (Token)",
+            billing_mode="api_token",
+            recommended=False,
+            available=allow_api and has_aws_region,
+            configured=allow_api and has_aws_region and active_provider == "bedrock",
+            status_detail=(
+                "Requires llm_allow_api=true"
+                if not allow_api
+                else (
+                    "Bedrock region configured"
+                    if has_aws_region
+                    else "Set bedrock_region or AWS_REGION"
+                )
+            ),
+            supports_reasoning_effort=False,
+            supports_tiers=True,
+        ),
+        HarnessCapabilityV2(
+            id="custom",
+            label="Custom OpenAI-Compatible Endpoint (Token)",
+            billing_mode="api_token",
+            recommended=False,
+            available=allow_api and has_custom_url and has_custom_key,
+            configured=(
+                allow_api
+                and has_custom_url
+                and has_custom_key
+                and active_provider == "custom"
+            ),
+            status_detail=(
+                "Requires llm_allow_api=true"
+                if not allow_api
+                else (
+                    "Custom base URL and env key configured"
+                    if (has_custom_url and has_custom_key)
+                    else "Configure custom_base_url and API key env var"
+                )
+            ),
+            supports_reasoning_effort=False,
+            supports_tiers=False,
+        ),
+    ]
+    return HarnessesResponseV2(
+        active_provider=active_provider,
+        llm_allow_api=allow_api,
+        harnesses=harnesses,
+    )

@@ -1848,3 +1848,223 @@ def test_worker_stdin_byte_limit_durable_prd_abort_and_locked_release_guards(
             )
         assert exc_abort.value.code == "outcome_unknown"
         assert prd_file.read_text(encoding="utf-8") == aborted_md
+
+
+def _post_v2(
+    server: Any,
+    path: str,
+    payload: dict[str, Any],
+    *,
+    token: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    body = json.dumps(payload).encode("utf-8")
+    headers: dict[str, str] = {
+        "Host": f"127.0.0.1:{server.server_port}",
+        "Origin": f"http://127.0.0.1:{server.server_port}",
+        "Content-Type": "application/json",
+        "Content-Length": str(len(body)),
+    }
+    if token is not None:
+        headers["X-Anvil-CSRF"] = token
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        ctype = resp.getheader("Content-Type") or ""
+        return resp.status, (json.loads(raw) if "application/json" in ctype and raw else {})
+    finally:
+        conn.close()
+
+
+def test_v2_global_settings_preview_confirm_security_and_cas(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_workspace(tmp_path, monkeypatch)
+    fake_home = tmp_path / "home"
+    monkeypatch.delenv("ANVIL_GLOBAL_CONFIG", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    cfg_path = tmp_path / "web-settings.json"
+    cfg = web.WebConfig()
+    cfg_path.write_text(cfg.model_dump_json(indent=2), encoding="utf-8")
+    cfg_path.chmod(0o600)
+
+    # Read-only server refuses settings mutations with 405
+    ro_server = web.make_server(cfg_path, port=0, allow_writes=False)
+    ro_thread = threading.Thread(target=ro_server.serve_forever, daemon=True)
+    ro_thread.start()
+    try:
+        st_ro, _ = _post_v2(ro_server, "/api/v2/settings/preview", {"llm_provider": "agy"})
+        assert st_ro == 405
+    finally:
+        ro_server.shutdown()
+        ro_thread.join(timeout=3)
+        ro_server.server_close()
+
+    # Pre-seed unrelated global config key (jev) to prove preservation
+    global_cfg = fake_home / ".config" / "anvil" / "config.yaml"
+    global_cfg.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    global_cfg.write_text(
+        "jev:\n  enabled: true\n  model: jev-1.13.0\n",
+        encoding="utf-8",
+    )
+
+    server = web.make_server(cfg_path, port=0, allow_writes=True, actor="fakoli")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/v2/catalog")
+        cat = json.loads(conn.getresponse().read().decode("utf-8"))
+        conn.close()
+        csrf = cat["csrf_token"]
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/v2/settings")
+        initial_settings = json.loads(conn.getresponse().read().decode("utf-8"))
+        conn.close()
+
+        # Missing CSRF -> 403
+        st_nocsrf, _ = _post_v2(
+            server, "/api/v2/settings/preview", {"llm_provider": "agy"}, token=None
+        )
+        assert st_nocsrf == 403
+
+        # Reject unknown fields, literal API keys, unsafe URLs, query secrets, and scheme models
+        for bad_payload in (
+            {"secret_api_key": "sk-123"},
+            {"llm_model": "sk-ant-secret-literal-1234"},
+            {"custom_api_key_env": "sk-live-secret-key"},
+            {"custom_api_key_env": "AKIAIOSFODNN7EXAMPLE"},
+            {"custom_base_url": "http://example.test/v1"},
+            {"custom_base_url": "https://user:pass@example.test/v1"},
+            {"custom_base_url": "https://:@example.test/v1"},
+            {"custom_base_url": "https://example.test/v1?api_key=secret123"},
+            {"custom_base_url": "https://example.test/v1#fragment"},
+            {"default_actor": "ghp_1234567890abcdefghijklmnopqrstuvwxyz"},
+            {"bedrock_profile": "glpat-1234567890abcdefghij"},
+            {"llm_model": "gemini-api://attacker.invalid/models/x"},
+            {"auto_expand_threshold": 9},
+            {"llm_provider": "agy", "clear_fields": ["llm_provider"]},
+            {},
+        ):
+            st_bad, _ = _post_v2(server, "/api/v2/settings/preview", bad_payload, token=csrf)
+            assert st_bad == 400, f"Expected 400 for {bad_payload}"
+
+        # Preserve existing parent directory permissions while enforcing 0600 on config file
+        global_cfg.parent.chmod(0o755)
+
+        # Valid preview -> confirm updates settings atomically with 0600 mode and preserves jev
+        st_prev, prev = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "llm_provider": "agy",
+                "llm_model": "gemini-3-pro",
+                "llm_reasoning_effort": "high",
+                "auto_expand_threshold": 3,
+                "expected_config_digest": initial_settings["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_prev == 200, prev
+        assert prev["requires_confirmation"] is True
+        assert sorted(prev["diff_keys"]) == [
+            "auto_expand_threshold",
+            "llm_model",
+            "llm_provider",
+            "llm_reasoning_effort",
+        ]
+
+        st_conf, outcome = _post_v2(
+            server,
+            "/api/v2/settings/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True},
+            token=csrf,
+        )
+        assert st_conf == 200, outcome
+        assert outcome["settings"]["llm_provider"] == "agy"
+        assert outcome["settings"]["llm_model"] == "gemini-3-pro"
+        assert (global_cfg.stat().st_mode & 0o777) == 0o600
+        assert (global_cfg.parent.stat().st_mode & 0o777) == 0o755
+        assert "jev-1.13.0" in global_cfg.read_text(encoding="utf-8")
+
+        # Replaying single-use preview returns 409 preview_expired
+        st_replay, err_replay = _post_v2(
+            server,
+            "/api/v2/settings/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True},
+            token=csrf,
+        )
+        assert st_replay == 409
+        assert err_replay["error"]["code"] == "preview_expired"
+
+        # Stale digest -> 409 settings_conflict
+        st_stale, err_stale = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "llm_provider": "codex",
+                "expected_config_digest": initial_settings["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_stale == 409
+        assert err_stale["error"]["code"] == "settings_conflict"
+
+        # Disk change between preview and confirm -> 409 settings_conflict
+        st_prev2, prev2 = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "clear_fields": ["llm_model"],
+                "expected_config_digest": outcome["settings"]["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_prev2 == 200
+        global_cfg.write_text("llm_provider: codex\n", encoding="utf-8")
+        st_race, err_race = _post_v2(
+            server,
+            "/api/v2/settings/confirm",
+            {"preview_id": prev2["preview_id"], "confirmed": True},
+            token=csrf,
+        )
+        assert st_race == 409
+        assert err_race["error"]["code"] == "settings_conflict"
+
+        # Atomic write OSError surfaces 502 config_write_error and cleans up temp file
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/v2/settings")
+        latest_settings = json.loads(conn.getresponse().read().decode("utf-8"))
+        conn.close()
+        st_prev3, prev3 = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "llm_provider": "codex",
+                "expected_config_digest": latest_settings["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_prev3 == 200
+        with monkeypatch.context() as mp:
+            def _fail_replace(src: Any, dst: Any) -> None:
+                raise OSError("simulated replace failure")
+
+            mp.setattr("anvil.api.writes.os.replace", _fail_replace)
+            st_ioerr, err_io = _post_v2(
+                server,
+                "/api/v2/settings/confirm",
+                {"preview_id": prev3["preview_id"], "confirmed": True},
+                token=csrf,
+            )
+        assert st_ioerr == 502
+        assert err_io["error"]["code"] == "config_write_error"
+        assert not list(global_cfg.parent.glob("*.tmp"))
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()

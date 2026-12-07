@@ -629,3 +629,205 @@ pub struct MetadataPreviewRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LlmProviderNameV2 {
+    AgentSdk,
+    Codex,
+    Agy,
+    Harness,
+    Openai,
+    Anthropic,
+    Bedrock,
+    Custom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmTierNameV2 {
+    Opus,
+    Sonnet,
+    Haiku,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmReasoningEffortV2 {
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClearableSettingFieldV2 {
+    LlmProvider,
+    LlmModel,
+    LlmTier,
+    ScoreCeiling,
+    DefaultActor,
+    BedrockRegion,
+    BedrockProfile,
+    CustomBaseUrl,
+    CustomApiKeyEnv,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+fn default_expand_threshold() -> u64 {
+    4
+}
+
+fn default_reasoning_effort() -> LlmReasoningEffortV2 {
+    LlmReasoningEffortV2::Medium
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalSettingsResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub exists: bool,
+    pub writable: bool,
+    #[serde(default)]
+    pub llm_provider: Option<LlmProviderNameV2>,
+    #[serde(default)]
+    pub llm_allow_api: bool,
+    #[serde(default)]
+    pub llm_model: Option<String>,
+    #[serde(default)]
+    pub llm_tier: Option<LlmTierNameV2>,
+    #[serde(default = "default_reasoning_effort")]
+    pub llm_reasoning_effort: LlmReasoningEffortV2,
+    #[serde(default = "default_true_bool")]
+    pub auto_expand: bool,
+    #[serde(default = "default_expand_threshold")]
+    pub auto_expand_threshold: u64,
+    #[serde(default)]
+    pub score_ceiling: Option<u64>,
+    #[serde(default)]
+    pub default_actor: Option<String>,
+    #[serde(default)]
+    pub bedrock_region: Option<String>,
+    #[serde(default)]
+    pub bedrock_profile: Option<String>,
+    #[serde(default)]
+    pub custom_base_url: Option<String>,
+    #[serde(default)]
+    pub custom_api_key_env: Option<String>,
+    pub config_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsUpdatePreviewRequestV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_provider: Option<LlmProviderNameV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_allow_api: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_tier: Option<LlmTierNameV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub llm_reasoning_effort: Option<LlmReasoningEffortV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_expand: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_expand_threshold: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score_ceiling: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bedrock_region: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bedrock_profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear_fields: Vec<ClearableSettingFieldV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_config_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPreviewResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub preview_id: String,
+    pub expires_at: String,
+    pub actor: String,
+    #[serde(default = "default_true_bool")]
+    pub requires_confirmation: bool,
+    pub summary: String,
+    pub diff_keys: Vec<String>,
+    pub expected_config_digest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsUpdateOutcomeV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub updated_keys: Vec<String>,
+    pub settings: GlobalSettingsResponseV2,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessBillingModeV2 {
+    Subscription,
+    ApiToken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessIdV2 {
+    AgentSdk,
+    Codex,
+    Agy,
+    Anthropic,
+    Openai,
+    Bedrock,
+    Custom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessCapabilityV2 {
+    pub id: HarnessIdV2,
+    pub label: String,
+    pub billing_mode: HarnessBillingModeV2,
+    pub recommended: bool,
+    pub available: bool,
+    pub configured: bool,
+    pub status_detail: String,
+    pub supports_reasoning_effort: bool,
+    pub supports_tiers: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HarnessesResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub active_provider: String,
+    pub llm_allow_api: bool,
+    pub harnesses: Vec<HarnessCapabilityV2>,
+}
