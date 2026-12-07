@@ -8,7 +8,7 @@ import json
 import sqlite3
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +20,6 @@ from anvil.cli._helpers import (
     _open_backend,
     _reap_stale_claims,
     _resolve_state_dir,
-    _TyperClickException,
     ingest_prd_source_for_id,
     replace_prd_source_for_id,
 )
@@ -701,45 +700,6 @@ def _sanitize_message(
     return cleaned[:4096]
 
 
-def _invoke_cli(
-    arguments: list[str],
-    *,
-    expect_json: bool = True,
-) -> tuple[int, str, str, dict[str, Any] | None]:
-    import click
-    import typer
-
-    from anvil.cli import app
-
-    stdout = io.StringIO()
-    stderr = io.StringIO()
-    exit_code = 0
-    with redirect_stdout(stdout), redirect_stderr(stderr):
-        try:
-            returned = app(args=arguments, standalone_mode=False)
-            if isinstance(returned, int) and not isinstance(returned, bool):
-                exit_code = returned
-        except (typer.Exit, click.exceptions.Exit) as exc:
-            exit_code = int(exc.exit_code)
-        except (_TyperClickException, click.exceptions.ClickException) as exc:
-            exit_code = int(getattr(exc, "exit_code", 1))
-            stderr.write(str(exc))
-        except SystemExit as exc:
-            code = exc.code
-            exit_code = 0 if code in (None, 0) else (int(code) if isinstance(code, int) else 1)
-    out_text = stdout.getvalue()
-    err_text = stderr.getvalue()
-    parsed: dict[str, Any] | None = None
-    if expect_json and out_text.strip():
-        try:
-            loaded = json.loads(out_text)
-            if isinstance(loaded, dict):
-                parsed = loaded
-        except ValueError:
-            parsed = None
-    return exit_code, out_text, err_text, parsed
-
-
 def revise_task_action(
     repository: Repository, actor: str, request: dict[str, Any],
 ) -> dict[str, Any]:
@@ -925,6 +885,12 @@ def revise_prd_action(
                             "PRD parse failed and restoring previous source "
                             "could not be confirmed.",
                         ) from None
+                else:
+                    raise WebError(
+                        "outcome_unknown",
+                        "PRD revision event landed in the log, "
+                        "but SQLite confirmation could not complete.",
+                    ) from None
                 if isinstance(exc, (PrdRevisionError, EventRejected)):
                     raise WebError(
                         "revision_conflict",
@@ -1082,6 +1048,11 @@ def execute_task_lock_action(
             try:
                 with RootSetRegistry().ordinary_claim_coordinator(Path(repository.root)):
                     with backend.claim_operation_lock():
+                        project = backend.get_project()
+                        if project is None or project.id != repository.project_id:
+                            raise WebError(
+                                "project_identity_changed", "Repository identity changed."
+                            )
                         task_row = backend.get_task(binding["task_id"])
                         if task_row is None or task_row.prd_id != binding["prd_id"]:
                             raise WebError("task_not_found", "Task no longer exists.")
@@ -1127,6 +1098,9 @@ def execute_task_lock_action(
                     ),
                 ) from None
         with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
             task_row = backend.get_task(binding["task_id"])
             if (
                 task_row is None
@@ -1150,17 +1124,19 @@ def execute_task_lock_action(
                     "claim_not_owned",
                     "Only the current lock owner can release this claim.",
                 )
-        manager = ClaimManager(
-            backend, SystemClock(), actor=actor, project_root=Path(repository.root),
-        )
-        try:
-            manager.release(str(binding["claim_id"]), reason=request.get("reason"))
-            return {"ok": True, "action": "release", "claim_id": binding["claim_id"]}
-        except (ClaimError, EventRejected) as error:
-            raise WebError(
-                "claim_conflict",
-                _sanitize_message(str(error), repository, state_dir, fallback="Task lock refused."),
-            ) from None
+            manager = ClaimManager(
+                backend, SystemClock(), actor=actor, project_root=Path(repository.root),
+            )
+            try:
+                manager.release(str(binding["claim_id"]), reason=request.get("reason"))
+                return {"ok": True, "action": "release", "claim_id": binding["claim_id"]}
+            except (ClaimError, EventRejected) as error:
+                raise WebError(
+                    "claim_conflict",
+                    _sanitize_message(
+                        str(error), repository, state_dir, fallback="Task lock refused.",
+                    ),
+                ) from None
     finally:
         backend.close()
 
@@ -1585,6 +1561,9 @@ def execute_prd_action(
     raise WebError("invalid_action", "Unknown PRD action.")
 
 
+_MAX_EVENT_RECOVERY_BYTES = 16 * 1024 * 1024
+
+
 def _event_appended_after(
     events_path: Path,
     *,
@@ -1595,12 +1574,12 @@ def _event_appended_after(
     try:
         with events_path.open("rb") as stream:
             stream.seek(previous_size)
-            appended = stream.read(1_048_577)
+            appended = stream.read(_MAX_EVENT_RECOVERY_BYTES + 1)
     except OSError:
         return False
     if (
         not appended
-        or len(appended) > 1_048_576
+        or len(appended) > _MAX_EVENT_RECOVERY_BYTES
         or not appended.endswith(b"\n")
         or appended.count(b"\n") != 1
     ):
@@ -1624,9 +1603,20 @@ def main() -> None:
     try:
         operation, encoded = sys.argv[1:]
         if encoded == "--stdin":
-            raw_payload = sys.stdin.read(1_048_577)
-            if len(raw_payload) > 1_048_576:
-                raise WebError("invalid_request", "Worker payload exceeds its bounded stdin limit.")
+            stdin_buffer = getattr(sys.stdin, "buffer", None)
+            if stdin_buffer is not None:
+                raw_bytes = stdin_buffer.read(1_048_577)
+                if len(raw_bytes) > 1_048_576:
+                    raise WebError(
+                        "invalid_request", "Worker payload exceeds its bounded stdin limit."
+                    )
+                raw_payload = raw_bytes.decode("utf-8", errors="strict")
+            else:
+                raw_payload = sys.stdin.read(1_048_577)
+                if len(raw_payload.encode("utf-8")) > 1_048_576:
+                    raise WebError(
+                        "invalid_request", "Worker payload exceeds its bounded stdin limit."
+                    )
         else:
             raw_payload = encoded
         request = json.loads(raw_payload)

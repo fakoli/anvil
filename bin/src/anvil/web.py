@@ -292,6 +292,10 @@ def _bounded_reader_output(
         reader.start()
         try:
             process.wait(timeout=READER_TIMEOUT_SECONDS)
+            reader.join(timeout=1)
+            if reader.is_alive():
+                _kill_reader(process)
+                raise WebError("reader_timeout", "Snapshot reader output did not close")
         except subprocess.TimeoutExpired as error:
             _kill_reader(process)
             process.wait(timeout=2)
@@ -306,15 +310,12 @@ def _bounded_reader_output(
                 _kill_reader(process)
             if writer is not None:
                 writer.join(timeout=1)
+            reader.join(timeout=1)
             if process.stdout is not None:
                 try:
                     process.stdout.close()
                 except OSError:
                     pass
-        reader.join(timeout=1)
-        if reader.is_alive():
-            _kill_reader(process)
-            raise WebError("reader_timeout", "Snapshot reader output did not close")
         if len(output) > MAX_OUTPUT_BYTES:
             raise WebError(
                 "reader_output_limit", "Snapshot reader exceeded its 17 MiB output limit"

@@ -1401,21 +1401,30 @@ def test_large_prd_revise_over_stdin_and_lock_canonical_prd_and_rollback(
         assert events_path.read_bytes() == events_before_rollback
 
 
-def test_cli_exit_capture_colon_task_id_and_post_commit_unknown(
+def test_validation_guards_note_only_colon_task_id_and_post_commit_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = _seed_workspace(tmp_path, monkeypatch)
     repo_id = env["repo"].id
 
-    # Verify _invoke_cli properly captures Typer's non-zero int exit code even without --json.
-    exit_code, _out, _err, _parsed = web_actions._invoke_cli(
-        ["prd", "review", "--prd", "nonexistent-prd", "--cwd", str(env["repo_root"])],
-        expect_json=False,
-    )
-    assert exit_code != 0
-
     with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
         token = _csrf_token(server)
+
+        # Reject note-only task revision at API boundary with 400 invalid_request.
+        st_note, err_note = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{env['primary_task_id']}/revise",
+            {
+                "expected_revision": 1,
+                "expected_status": "drafted",
+                "expected_updated_at": "2026-12-07T11:00:00Z",
+                "note": "Note-only patch must be rejected",
+            },
+            token=token,
+        )
+        assert st_note == 400 and isinstance(err_note, dict)
+        assert err_note["error"]["code"] == "invalid_request"
 
         # Reject ':' inside URL task_id with 400 invalid_identifier.
         st_col, err_col = _http_json(
@@ -1491,21 +1500,42 @@ def test_cli_exit_capture_colon_task_id_and_post_commit_unknown(
         assert err_rev["error"]["code"] == "outcome_unknown"
 
 
-def test_non_ascii_stdin_prd_decision_preview_guards_and_click_exception(
+def test_non_ascii_stdin_prd_decision_preview_and_durable_rollback_guards(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env = _seed_workspace(tmp_path, monkeypatch)
     repo_id = env["repo"].id
     prd_id = env["named_prd_id"]
     prd_file = prd_source_path(env["state_dir"], prd_id)
+    events_path = env["state_dir"] / "events.jsonl"
 
-    # Verify _invoke_cli catches _TyperClickException (not raised/uncaught) cleanly.
-    code, _out, err_txt, _parsed = web_actions._invoke_cli(
-        ["prd", "find-decisions", "--prd", "nonexistent-prd", "--cwd", str(env["repo_root"])],
-        expect_json=False,
+    # Verify _event_appended_after handles >1 MiB event lines and TransactionAborted preserves durable disk writes.
+    large_line = (
+        json.dumps(
+            {
+                "action": "prd.revised",
+                "target_kind": "prd",
+                "target_id": prd_id,
+                "actor": "anvil-cli",
+                "payload_json": {"blob": "B" * 1_200_000},
+            }
+        ).encode("utf-8")
+        + b"\n"
     )
-    assert code != 0
-    assert err_txt != ""
+    tmp_log = tmp_path / "big_events.jsonl"
+    tmp_log.write_bytes(b"{}\n" + large_line)
+    assert web_actions._event_appended_after(
+        tmp_log,
+        previous_size=3,
+        draft=web_actions.EventDraft(
+            timestamp=datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
+            actor="anvil-cli",
+            action="prd.revised",
+            target_kind="prd",
+            target_id=prd_id,
+            payload_json={"blob": "B" * 1_200_000},
+        ),
+    )
 
     with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
         token = _csrf_token(server)
@@ -1613,5 +1643,71 @@ def test_non_ascii_stdin_prd_decision_preview_guards_and_click_exception(
                         },
                     )
                 assert exc_rej.value.code == "transition_refused"
+
+            # Root-set active claim cannot be released via web lock action -> 409 root_set_unsupported.
+            from types import SimpleNamespace
+
+            from anvil.state.models import ClaimStatus
+
+            fake_claim = SimpleNamespace(
+                id="CLM-RS-1",
+                task_id="T099",
+                claimed_by="fakoli",
+                status=ClaimStatus.active,
+                root_set={"reservation_id": "R1"},
+            )
+            task_ready = backend.get_task("T099")
+            assert task_ready is not None
+            monkeypatch.setattr(backend, "task_action_context", lambda _tid: ([fake_claim], False))
+            with pytest.MonkeyPatch.context() as mp2:
+                @contextmanager
+                def fake_read2(_repo: Any):
+                    yield backend, None, None
+
+                mp2.setattr(web_actions, "_read_backend", fake_read2)
+                with pytest.raises(web.WebError) as exc_rs:
+                    web_actions.preview_task_lock_action(
+                        env["repo"],
+                        "fakoli",
+                        {
+                            "prd_id": "default",
+                            "task_id": "T099",
+                            "action": "release",
+                            "task_version": web_actions._version(backend, task_ready),
+                        },
+                    )
+                assert exc_rs.value.code == "root_set_unsupported"
+
+            # Verify resolve_decision rolls back disk cleanly if append fails BEFORE events.jsonl write.
+            disk_snapshot = prd_file.read_bytes()
+            events_snapshot = events_path.read_bytes()
+            with pytest.MonkeyPatch.context() as mp3:
+                mp3.setattr(
+                    web_actions.SqliteBackend,
+                    "append",
+                    lambda *_a, **_kw: (_ for _ in ()).throw(web_actions.EventRejected("refused")),
+                )
+                with pytest.raises(web.WebError) as exc_dec:
+                    web_actions.execute_prd_action(
+                        env["repo"],
+                        "fakoli",
+                        {
+                            "resolution": "Resolved anyway",
+                            "binding": {
+                                "kind": "prd_action",
+                                "prd_id": prd_id,
+                                "action": "resolve_decision",
+                                "expected_revision": doc_uni["revision"],
+                                "expected_status": doc_uni["status"],
+                                "expected_source_sha256": doc_uni["source_digest"],
+                                "decision_id": decision_id,
+                                "resolution": None,
+                                "notes": None,
+                            },
+                        },
+                    )
+                assert exc_dec.value.code == "resolution_failed"
+                assert prd_file.read_bytes() == disk_snapshot
+                assert events_path.read_bytes() == events_snapshot
         finally:
             backend.close()
