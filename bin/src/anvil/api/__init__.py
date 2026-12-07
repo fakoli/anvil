@@ -27,6 +27,7 @@ from .reads import (
     build_repository_snapshot,
     build_task_inspection,
 )
+from .schema_export import build_openapi_v2, render_openapi_v2_json
 from .server import dispatch_api_v2_get
 from .sse import FrontierTracker, format_sse_event, stream_sse_events
 from .writes import dispatch_api_v2_post
@@ -51,11 +52,13 @@ __all__ = [
     "build_bundles",
     "build_catalog",
     "build_inbox",
+    "build_openapi_v2",
     "build_prd_document",
     "build_repository_snapshot",
     "build_task_inspection",
     "dispatch_api_v2_get",
     "dispatch_api_v2_post",
     "format_sse_event",
+    "render_openapi_v2_json",
     "stream_sse_events",
 ]
