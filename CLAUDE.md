@@ -50,13 +50,16 @@ can be inferred from the code, it does not belong here.
   compatibility exception.** Claude Code pins plugin pickups to the `version`
   string: an unchanged version means `/plugin marketplace update` is a no-op and
   users keep running stale code, however many commits landed. Day-to-day commits
-  therefore change no version file. But any change to a CLI command or flag that
-  a shipped skill requires must bump the candidate **patch version in the same
-  PR**, add `release-contracts/<version>.json`, and be published promptly after
-  approval; skill and CLI changes must never ship under different versions.
-  `tests/test_release_artifact_contract.py` builds and installs the wheel in a
-  clean environment, while `scripts/check_release_contract.py` prevents the
-  frozen contract of an existing version from being rewritten. Reserve
+  therefore change no version file. Because `scripts/check_release_contract.py`
+  hashes the **entire** `anvil describe --json` CLI surface, **any** addition
+  or change to a CLI command, option, or contract metadata against a
+  tagged/frozen version requires bumping the candidate **patch version in the
+  same PR** (`python3 scripts/release.py patch`) and freezing
+  `release-contracts/<version>.json` from `anvil describe --json` (skill and CLI
+  changes must never ship under different versions). Verify pre-push with CI's
+  Python floor:
+  `uv run --project bin --python 3.11 pytest tests/test_release_artifact_contract.py tests/test_version_sync.py tests/test_install_manifests.py -q`.
+  Reserve
   **minor/major** for bigger releases. To publish, promote the `CHANGELOG.md`
   `## [Unreleased]` block to the new version.
 - **One PR per item.** Merge only after CI is green **and** the automated
@@ -68,7 +71,11 @@ can be inferred from the code, it does not belong here.
   **Re-reviews are not automatic** — a push does not re-trigger Copilot. A finding
   fixed with a small, direct change needs no re-review. For a **substantial or
   multi-line fix**, re-request Copilot's review on the PR (re-request review /
-  `@copilot`) so it re-checks the changed code.
+  `@copilot`) so it re-checks the changed code. If Copilot posts an
+  insufficient-quota notice instead of reviewing, do not silently skip the gate:
+  surface the notice and ask the user whether to merge with an independent
+  review (e.g., `anvil-review` `Approve` + green CI) or hold the PR for a
+  lower-effort retry.
 
 ## Map
 
