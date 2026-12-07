@@ -8,6 +8,9 @@ use anvil_desktop::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarg
 use anvil_desktop::editor::{
     DraftKey, DraftStore, EditorFocusField, MAX_DRAFT_BYTES, PrdDraft, RightPaneTab, TaskDraft,
 };
+use anvil_desktop::hosts::{
+    HostModalField, HostProfile, HostProfileStore, MAX_HOSTS_FILE_BYTES, WorkbenchHostsFile,
+};
 use anvil_desktop::macos::{
     NotificationDispatcher, NotificationPayload, PendingReviewMenuModel,
     RecordingNotificationBackend, build_osascript_args, sanitize_notification_text,
@@ -18,7 +21,7 @@ use anvil_desktop::review_cockpit::{
 };
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use anvil_desktop::settings::{SettingsDraft, SettingsModalState, SettingsTextField};
-use anvil_desktop::state::LeftViewMode;
+use anvil_desktop::state::{ActiveLens, ConnectionStatus, LeftViewMode};
 use anvil_desktop::theme::DesignSystem;
 use anvil_desktop::{
     ConfirmCas, ExitEditor, NextTask, OpenInbox, PaletteConfirm, SaveDraft, TogglePalette,
@@ -2405,6 +2408,792 @@ async fn gpui_t003_settings_load_preview_confirm_and_conflict_recovery(cx: &mut 
         assert!(loaded.llm_allow_api);
         assert_eq!(loaded.llm_provider, Some(LlmProviderNameV2::Custom));
     });
+
+    bridge.send(RuntimeCommand::Shutdown);
+    drop(bridge);
+}
+
+#[test]
+fn host_profile_store_persists_0600_refuses_symlinks_traversal_and_unsafe_urls() {
+    for bad_url in [
+        "http://localhost:8780",
+        "https://localhost:8780",
+        "https://sub.localhost:8780",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:8780\\sub",
+        "http://127.0.0.1:8780 extra",
+        "http://example.test:8780",
+        "http://192.168.1.50:8780",
+        "http://[::1]:8780",
+        "http://user@127.0.0.1:8780",
+        "http://user:pass@127.0.0.1:8780",
+        "http://127.0.0.1:8780/prefix",
+        "http://127.0.0.1:8780?q=1",
+        "http://127.0.0.1:8780#frag",
+        "ftp://127.0.0.1:8780",
+        "javascript:alert(1)",
+        "",
+    ] {
+        assert!(
+            anvil_client::validate_endpoint(bad_url).is_err(),
+            "anvil_client should reject {bad_url:?}"
+        );
+        assert!(
+            HostProfile::new("bad", "Bad Host", bad_url, None).is_err(),
+            "HostProfile should reject {bad_url:?}"
+        );
+    }
+
+    let p1 = HostProfile::new("local", "Local Controller", "http://127.0.0.1:8780/", None)
+        .expect("loopback http accepted");
+    assert_eq!(p1.base_url, "http://127.0.0.1:8780");
+
+    let p2 = HostProfile::new(
+        "remote-node",
+        "Remote Node",
+        "https://host-b.example.test/",
+        Some("secret-bearer-token-123".to_string()),
+    )
+    .expect("https profile accepted");
+    assert_eq!(p2.base_url, "https://host-b.example.test");
+    let dbg = format!("{p2:?}");
+    assert!(!dbg.contains("secret-bearer-token-123"));
+    assert!(dbg.contains("[REDACTED]"));
+
+    let p3 = HostProfile::new(
+        "synthetic-cgnat",
+        "Synthetic HTTPS",
+        "https://100.64.0.10:8443",
+        None,
+    )
+    .expect("https synthetic IP accepted");
+    assert_eq!(p3.base_url, "https://100.64.0.10:8443");
+
+    // Reject whitespace/control chars in bearer tokens.
+    assert!(
+        HostProfile::new(
+            "bad-tok",
+            "Bad Token",
+            "https://host-b.example.test",
+            Some("bad token".to_string())
+        )
+        .is_err()
+    );
+    assert!(
+        HostProfile::new(
+            "bad-crlf",
+            "Bad CRLF",
+            "https://host-b.example.test",
+            Some("tok\r\nX: 1".to_string())
+        )
+        .is_err()
+    );
+
+    let tmp = TempDirGuard::new("hosts");
+    assert!(HostProfileStore::new(tmp.path().join("../escape.json")).is_err());
+
+    let store_path = tmp.path().join("config").join("anvil").join("workbench-hosts.json");
+    let store = HostProfileStore::new(&store_path).expect("valid store path");
+    assert_eq!(store.load().expect("missing file ok"), None);
+
+    let hosts_file = WorkbenchHostsFile {
+        schema_version: 1,
+        active_host_id: Some("remote-node".to_string()),
+        hosts: vec![p1.clone(), p2.clone()],
+    };
+    store.save(&hosts_file).expect("atomic save succeeds");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file_mode = std::fs::symlink_metadata(&store_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+        let dir_mode = std::fs::symlink_metadata(store_path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+    }
+
+    let left_tmps: Vec<_> = std::fs::read_dir(store_path.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp_"))
+        .collect();
+    assert!(left_tmps.is_empty(), "no leftover temp files");
+
+    let reloaded = store
+        .load()
+        .expect("load saved hosts")
+        .expect("saved file present");
+    assert_eq!(reloaded, hosts_file);
+
+    // Oversized file refusal.
+    let huge_path = tmp.path().join("huge-hosts.json");
+    std::fs::write(&huge_path, vec![b' '; MAX_HOSTS_FILE_BYTES + 16]).unwrap();
+    let huge_store = HostProfileStore::new(&huge_path).unwrap();
+    assert!(huge_store.load().is_err());
+
+    // Symlink target & symlink parent directory refusal.
+    #[cfg(unix)]
+    {
+        let symlink_target = tmp.path().join("symlink-hosts.json");
+        std::os::unix::fs::symlink(&store_path, &symlink_target).unwrap();
+        let sym_store = HostProfileStore::new(&symlink_target).unwrap();
+        assert!(sym_store.load().is_err());
+        assert!(sym_store.save(&hosts_file).is_err());
+
+        let symlink_dir = tmp.path().join("symlink-dir");
+        std::os::unix::fs::symlink(store_path.parent().unwrap(), &symlink_dir).unwrap();
+        let sym_dir_store = HostProfileStore::new(symlink_dir.join("workbench-hosts.json")).unwrap();
+        assert!(sym_dir_store.load().is_err());
+        assert!(sym_dir_store.save(&hosts_file).is_err());
+    }
+}
+
+struct HostFixtureSpec {
+    repo_id: &'static str,
+    repo_label: &'static str,
+    prd_id: &'static str,
+    task_id: &'static str,
+    task_title: &'static str,
+    inbox_count: u64,
+    default_actor: &'static str,
+    llm_model: &'static str,
+    frontier_count: u64,
+    frontier_sha_char: char,
+    expected_bearer: Option<&'static str>,
+}
+
+struct HostMockStats {
+    sse_opened: AtomicUsize,
+    sse_active: AtomicUsize,
+    authorized_requests: AtomicUsize,
+    unauthorized_requests: AtomicUsize,
+}
+
+impl Default for HostMockStats {
+    fn default() -> Self {
+        Self {
+            sse_opened: AtomicUsize::new(0),
+            sse_active: AtomicUsize::new(0),
+            authorized_requests: AtomicUsize::new(0),
+            unauthorized_requests: AtomicUsize::new(0),
+        }
+    }
+}
+
+async fn spawn_distinct_host_mock(spec: HostFixtureSpec) -> (String, Arc<HostMockStats>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stats = Arc::new(HostMockStats::default());
+    let stats_srv = Arc::clone(&stats);
+    let spec = Arc::new(spec);
+
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let stats_conn = Arc::clone(&stats_srv);
+            let spec_conn = Arc::clone(&spec);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut first = String::new();
+                if reader.read_line(&mut first).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let target = parts.next().unwrap_or("").to_string();
+
+                let mut auth_header: Option<String> = None;
+                let mut content_length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        if k.eq_ignore_ascii_case("authorization") {
+                            auth_header = Some(v.trim().to_string());
+                        } else if k.eq_ignore_ascii_case("content-length") {
+                            content_length = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                }
+                if content_length > 0 {
+                    let mut body = vec![0u8; content_length];
+                    let _ = reader.read_exact(&mut body).await;
+                }
+
+                if let Some(expected_tok) = spec_conn.expected_bearer {
+                    let expected = format!("Bearer {expected_tok}");
+                    if auth_header.as_deref() == Some(expected.as_str()) {
+                        stats_conn.authorized_requests.fetch_add(1, Ordering::SeqCst);
+                    } else {
+                        stats_conn
+                            .unauthorized_requests
+                            .fetch_add(1, Ordering::SeqCst);
+                        let body = br#"{"ok":false,"error":{"code":"unauthorized","message":"missing bearer"}}"#;
+                        let head = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = socket.write_all(head.as_bytes()).await;
+                        let _ = socket.write_all(body).await;
+                        return;
+                    }
+                }
+
+                if method == "GET" && target == "/api/v2/events" {
+                    stats_conn.sse_opened.fetch_add(1, Ordering::SeqCst);
+                    stats_conn.sse_active.fetch_add(1, Ordering::SeqCst);
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                    if socket.write_all(head.as_bytes()).await.is_err() {
+                        stats_conn.sse_active.fetch_sub(1, Ordering::SeqCst);
+                        return;
+                    }
+                    let hello = json!({
+                        "api_version": "2.0",
+                        "observed_at": "2026-12-07T18:00:00Z",
+                        "repositories": [{
+                            "repository_id": spec_conn.repo_id,
+                            "available": true,
+                            "event_count": spec_conn.frontier_count,
+                            "frontier_sha256": spec_conn.frontier_sha_char.to_string().repeat(64),
+                            "size_bytes": 2048
+                        }]
+                    });
+                    if socket
+                        .write_all(format!("event: hello\ndata: {hello}\n\n").as_bytes())
+                        .await
+                        .is_err()
+                        || socket.flush().await.is_err()
+                    {
+                        stats_conn.sse_active.fetch_sub(1, Ordering::SeqCst);
+                        return;
+                    }
+                    // Keep SSE stream open until client closes its TCP connection.
+                    let (mut rd, mut wr) = socket.into_split();
+                    let mut read_buf = [0u8; 16];
+                    loop {
+                        tokio::select! {
+                            res = rd.read(&mut read_buf) => {
+                                if matches!(res, Ok(0) | Err(_)) {
+                                    break;
+                                }
+                            }
+                            _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                                if wr.write_all(b": keepalive\n\n").await.is_err()
+                                    || wr.flush().await.is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    stats_conn.sse_active.fetch_sub(1, Ordering::SeqCst);
+                    return;
+                }
+
+                let (status, body) = match (method.as_str(), target.as_str()) {
+                    ("GET", "/api/v2/catalog") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "machine": { "id": spec_conn.default_actor, "label": spec_conn.repo_label, "kind": "local" },
+                            "repositories": [{
+                                "id": spec_conn.repo_id,
+                                "label": spec_conn.repo_label,
+                                "project_id": spec_conn.prd_id,
+                                "expected_schema_version": 28,
+                                "writable": true,
+                                "native_writer": true
+                            }],
+                            "workflow": { "enabled": true, "actor": spec_conn.default_actor, "reason": null },
+                            "csrf_token": format!("csrf-{}", spec_conn.default_actor)
+                        }),
+                    ),
+                    ("GET", "/api/v2/inbox") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "observed_at": "2026-12-07T18:00:00Z",
+                            "tasks": [{
+                                "repository_id": spec_conn.repo_id,
+                                "repository_label": spec_conn.repo_label,
+                                "project_id": spec_conn.prd_id,
+                                "prd_id": spec_conn.prd_id,
+                                "task_id": spec_conn.task_id,
+                                "stored_task_id": format!("{}:{}", spec_conn.prd_id, spec_conn.task_id),
+                                "title": spec_conn.task_title,
+                                "priority": "high",
+                                "updated_at": "2026-12-07T18:00:00Z",
+                                "revision": 1,
+                                "has_evidence": false,
+                                "actions": []
+                            }],
+                            "decisions": [],
+                            "repository_errors": [],
+                            "summary": {
+                                "repositories_total": 1,
+                                "repositories_ok": 1,
+                                "repositories_failed": 0,
+                                "needs_review_count": spec_conn.inbox_count,
+                                "decision_count": 0
+                            }
+                        }),
+                    ),
+                    ("GET", p) if p == format!("/api/v2/repositories/{}/snapshot", spec_conn.repo_id) => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "observed_at": "2026-12-07T18:00:00Z",
+                            "machine": { "id": spec_conn.default_actor, "label": spec_conn.repo_label, "kind": "local" },
+                            "repository": {
+                                "id": spec_conn.repo_id,
+                                "label": spec_conn.repo_label,
+                                "project_id": spec_conn.prd_id,
+                                "expected_schema_version": 28,
+                                "writable": true,
+                                "native_writer": true
+                            },
+                            "snapshot": {
+                                "payload": {
+                                    "prds": [{ "ref": { "prd_id": spec_conn.prd_id }, "title": spec_conn.repo_label, "status": "approved" }],
+                                    "tasks": [{
+                                        "ref": { "prd_id": spec_conn.prd_id, "task_id": spec_conn.task_id },
+                                        "local_id": spec_conn.task_id,
+                                        "title": spec_conn.task_title,
+                                        "status": "needs_review",
+                                        "priority": "high",
+                                        "dependency_refs": []
+                                    }]
+                                }
+                            },
+                            "task_revisions": { format!("{}:{}", spec_conn.prd_id, spec_conn.task_id): 1 },
+                            "task_editability": {},
+                            "workflow": { "enabled": true }
+                        }),
+                    ),
+                    ("GET", p) if p == format!("/api/v2/repositories/{}/prds/{}", spec_conn.repo_id, spec_conn.prd_id) => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "repository_id": spec_conn.repo_id,
+                            "prd_id": spec_conn.prd_id,
+                            "title": spec_conn.repo_label,
+                            "status": "approved",
+                            "revision": 1,
+                            "is_default": false,
+                            "content_available": true,
+                            "source_digest": "d1",
+                            "content_digest": "c1",
+                            "source_size_bytes": 16,
+                            "markdown": format!("# {}", spec_conn.repo_label),
+                            "decisions": [],
+                            "counts_by_kind": {}
+                        }),
+                    ),
+                    ("GET", p) if p.starts_with(&format!("/api/v2/repositories/{}/bundles", spec_conn.repo_id)) => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "repository_id": spec_conn.repo_id,
+                            "project_id": spec_conn.prd_id,
+                            "prd_id": spec_conn.prd_id,
+                            "plans": [],
+                            "truncated": false,
+                            "pagination": {}
+                        }),
+                    ),
+                    ("GET", p) if p == format!(
+                        "/api/v2/repositories/{}/tasks/{}/{}/inspection",
+                        spec_conn.repo_id, spec_conn.prd_id, spec_conn.task_id
+                    ) => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "repository_id": spec_conn.repo_id,
+                            "prd_id": spec_conn.prd_id,
+                            "task_id": spec_conn.task_id,
+                            "stored_task_id": format!("{}:{}", spec_conn.prd_id, spec_conn.task_id),
+                            "revision": 1,
+                            "editable": false,
+                            "editability_reason": "in review",
+                            "task": {
+                                "id": spec_conn.task_id,
+                                "title": spec_conn.task_title,
+                                "description": "Host switch verification task",
+                                "status": "needs_review",
+                                "priority": "high"
+                            },
+                            "actions": [],
+                            "execution": { "state": "idle", "can_run": false, "can_continue": false },
+                            "evidence": null,
+                            "attempt_view": {},
+                            "evidence_preflight": {},
+                            "reviews": [],
+                            "git_diff": { "available": false }
+                        }),
+                    ),
+                    ("GET", "/api/v2/settings") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "exists": true,
+                            "writable": true,
+                            "llm_provider": "agent-sdk",
+                            "llm_allow_api": false,
+                            "llm_model": spec_conn.llm_model,
+                            "llm_tier": "sonnet",
+                            "llm_reasoning_effort": "medium",
+                            "auto_expand": true,
+                            "auto_expand_threshold": 4,
+                            "score_ceiling": null,
+                            "default_actor": spec_conn.default_actor,
+                            "bedrock_region": null,
+                            "bedrock_profile": null,
+                            "custom_base_url": null,
+                            "custom_api_key_env": null,
+                            "config_digest": spec_conn.frontier_sha_char.to_string().repeat(64)
+                        }),
+                    ),
+                    ("GET", "/api/v2/harnesses") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "active_provider": "agent-sdk",
+                            "llm_allow_api": false,
+                            "harnesses": [{
+                                "id": "agent-sdk",
+                                "label": "Claude Code (Subscription)",
+                                "billing_mode": "subscription",
+                                "recommended": true,
+                                "available": true,
+                                "configured": true,
+                                "status_detail": "Ready",
+                                "supports_reasoning_effort": true,
+                                "supports_tiers": true
+                            }]
+                        }),
+                    ),
+                    _ => (404, json!({ "ok": false, "error": { "code": "not_found", "message": "not found" } })),
+                };
+                let bytes = serde_json::to_vec(&body).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&bytes).await;
+            });
+        }
+    });
+
+    (format!("http://{addr}"), stats)
+}
+
+#[gpui::test]
+async fn gpui_t007_2_host_switch_tears_down_sse_resets_state_and_reloads_from_new_host(
+    cx: &mut TestAppContext,
+) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (url_a, stats_a) = rt.block_on(spawn_distinct_host_mock(HostFixtureSpec {
+        repo_id: "111111111111111111111111",
+        repo_label: "Alpha Host",
+        prd_id: "prd-alpha",
+        task_id: "TA01",
+        task_title: "Alpha Host Task",
+        inbox_count: 1,
+        default_actor: "actor-alpha",
+        llm_model: "model-alpha",
+        frontier_count: 101,
+        frontier_sha_char: 'a',
+        expected_bearer: None,
+    }));
+    let (url_b, stats_b) = rt.block_on(spawn_distinct_host_mock(HostFixtureSpec {
+        repo_id: "222222222222222222222222",
+        repo_label: "Beta Host",
+        prd_id: "prd-beta",
+        task_id: "TB02",
+        task_title: "Beta Host Task",
+        inbox_count: 2,
+        default_actor: "actor-beta",
+        llm_model: "model-beta",
+        frontier_count: 202,
+        frontier_sha_char: 'b',
+        expected_bearer: Some("tok-host-b"),
+    }));
+
+    let tmp = TempDirGuard::new("host-switch");
+    let hosts_path = tmp.path().join("config").join("anvil").join("workbench-hosts.json");
+    let host_store = HostProfileStore::new(&hosts_path).unwrap();
+    let profile_a = HostProfile::new("host-a", "Alpha Node", &url_a, None).unwrap();
+    let profile_b = HostProfile::new(
+        "host-b",
+        "Beta Node",
+        &url_b,
+        Some("tok-host-b".to_string()),
+    )
+    .unwrap();
+    host_store
+        .save(&WorkbenchHostsFile {
+            schema_version: 1,
+            active_host_id: Some("host-a".to_string()),
+            hosts: vec![profile_a.clone(), profile_b.clone()],
+        })
+        .unwrap();
+
+    let draft_store = DraftStore::new(tmp.path().join("drafts"));
+    let bridge = Arc::new(
+        AnvilRuntimeBridge::start_with_drafts(AnvilClientConfig::local(&url_a), draft_store)
+            .expect("start bridge on host A"),
+    );
+    let design = DesignSystem::from_embedded().unwrap();
+    let recorder = Arc::new(RecordingNotificationBackend::default());
+    let notifier = NotificationDispatcher::with_backend(recorder);
+
+    cx.update(register_keybindings);
+    let bridge_view = bridge.clone();
+    let store_view = host_store.clone();
+    let (shell_entity, window_cx) = cx.add_window_view(|window, cx| {
+        let view = WorkbenchShell::with_bridge_and_host_store_manual_pump(
+            design,
+            bridge_view,
+            notifier,
+            Some(store_view),
+            cx,
+        );
+        let focus = gpui::Focusable::focus_handle(&view, cx);
+        window.focus(&focus, cx);
+        view
+    });
+    let window = window_cx.window_handle();
+
+    // 1. Wait for Host A bootstrap + live SSE + inspection.
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(s.connection_status, ConnectionStatus::Connected)
+                && s.catalog
+                    .as_ref()
+                    .is_some_and(|c| c.repositories.first().map(|r| r.label.as_str()) == Some("Alpha Host"))
+                && s.active_inspection
+                    .as_ref()
+                    .is_some_and(|i| i.task_id == "TA01")
+                && s.latest_frontier
+                    .as_ref()
+                    .and_then(|f| f.repositories.first())
+                    .and_then(|r| r.event_count)
+                    == Some(101)
+                && s.inbox.as_ref().map(|i| i.summary.needs_review_count) == Some(1)
+        })
+        .await,
+        "Host A loaded completely"
+    );
+    assert_eq!(stats_a.sse_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(stats_a.sse_active.load(Ordering::SeqCst), 1);
+
+    // Load settings on Host A and inject transient UI state that must be cleared on host switch.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_settings_modal(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.settings.is_open && !s.settings.loading && s.settings.settings.is_some()
+        })
+        .await,
+        "Host A settings loaded"
+    );
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.close_settings_modal(cx);
+            shell.state.update(cx, |s, _| {
+                s.last_error = Some("stale host A error".to_string());
+                s.status_notice = Some("stale host A notice".to_string());
+                s.active_lens = ActiveLens::Inbox;
+                s.editing_prd = true;
+                s.decision_inputs.insert(
+                    (
+                        "111111111111111111111111".to_string(),
+                        "prd-alpha".to_string(),
+                        "DEC-A".to_string(),
+                    ),
+                    "stale input".to_string(),
+                );
+            });
+            shell.toggle_host_dropdown(cx);
+            assert!(shell.state.read(cx).host_dropdown_open);
+        });
+    });
+
+    // 2. Switch to Host B -> immediate reset + RuntimeCommand::SwitchHost.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.switch_to_host("host-b".to_string(), cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.host_switcher.active_host_id.as_deref(), Some("host-b"));
+        assert!(!s.host_dropdown_open);
+        assert!(matches!(s.connection_status, ConnectionStatus::Connecting));
+        assert!(s.catalog.is_none());
+        assert!(s.inbox.is_none());
+        assert!(s.snapshot.is_none());
+        assert!(s.active_prd.is_none());
+        assert!(s.bundles.is_none());
+        assert!(s.active_inspection.is_none());
+        assert!(s.latest_frontier.is_none());
+        assert!(s.settings.settings.is_none());
+        assert!(s.last_error.is_none());
+        assert!(s.status_notice.is_none());
+        assert!(s.decision_inputs.is_empty());
+        assert!(!s.editing_prd);
+        assert_eq!(s.active_lens, ActiveLens::Workspace);
+    });
+
+    // 3. Pump until Host B loads completely (including SSE + bearer token auth).
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.pending_host_switch
+                && matches!(s.connection_status, ConnectionStatus::Connected)
+                && s.catalog
+                    .as_ref()
+                    .is_some_and(|c| c.repositories.first().map(|r| r.label.as_str()) == Some("Beta Host"))
+                && s.selected_repo_id.as_deref() == Some("222222222222222222222222")
+                && s.selected_prd_id == "prd-beta"
+                && s.active_inspection
+                    .as_ref()
+                    .is_some_and(|i| i.task_id == "TB02")
+                && s.latest_frontier
+                    .as_ref()
+                    .and_then(|f| f.repositories.first())
+                    .and_then(|r| r.event_count)
+                    == Some(202)
+                && s.inbox.as_ref().map(|i| i.summary.needs_review_count) == Some(2)
+        })
+        .await,
+        "Host B loaded completely"
+    );
+    assert_eq!(bridge.base_url(), url_b);
+    assert_eq!(stats_b.sse_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(stats_b.sse_active.load(Ordering::SeqCst), 1);
+    assert!(stats_b.authorized_requests.load(Ordering::SeqCst) >= 5);
+    assert_eq!(stats_b.unauthorized_requests.load(Ordering::SeqCst), 0);
+
+    // Wait briefly for Host A's keepalive loop to detect client socket closure and verify 0 active SSEs on Host A.
+    let executor = cx.background_executor.clone();
+    for _ in 0..40 {
+        if stats_a.sse_active.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        executor.timer(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        stats_a.sse_active.load(Ordering::SeqCst),
+        0,
+        "Host A SSE subscription must be torn down after host switch"
+    );
+
+    // Verify Host B settings are fetched fresh without Host A contamination.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_settings_modal(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.settings.is_open && !s.settings.loading && s.settings.settings.is_some()
+        })
+        .await,
+        "Host B settings loaded"
+    );
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let settings = s.settings.settings.as_ref().unwrap();
+        assert_eq!(settings.default_actor.as_deref(), Some("actor-beta"));
+        assert_eq!(settings.llm_model.as_deref(), Some("model-beta"));
+    });
+    cx.dispatch_action(window, ExitEditor);
+
+    // Verify Host B became active in persisted workbench-hosts.json (mode 0600).
+    let persisted = host_store.load().unwrap().unwrap();
+    assert_eq!(persisted.active_host_id.as_deref(), Some("host-b"));
+
+    // 4. Attempting to add an unsafe URL via Host Manager modal fails closed without breaking Host B.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_host_modal(cx);
+            shell.focus_host_field(HostModalField::Label, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "B a d");
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.focus_host_field(HostModalField::BaseUrl, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "h t t p : / / l o c a l h o s t : 9 9 9 9");
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.save_and_connect_host_modal(cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.host_switcher.modal.is_open);
+        assert!(s.host_switcher.modal.error_message.is_some());
+        assert_eq!(s.host_switcher.active_host_id.as_deref(), Some("host-b"));
+        assert_eq!(s.selected_repo_id.as_deref(), Some("222222222222222222222222"));
+    });
+    cx.dispatch_action(window, ExitEditor);
+    cx.read(|app| {
+        assert!(!shell_entity.read(app).state.read(app).host_switcher.modal.is_open);
+    });
+
+    // 5. Switch back to Host A via Command Palette / SwitchHost and verify clean roundtrip.
+    cx.dispatch_action(window, TogglePalette);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "a l p h a space n o d e");
+    cx.dispatch_action(window, PaletteConfirm);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.pending_host_switch
+                && matches!(s.connection_status, ConnectionStatus::Connected)
+                && s.selected_repo_id.as_deref() == Some("111111111111111111111111")
+                && s.active_inspection
+                    .as_ref()
+                    .is_some_and(|i| i.task_id == "TA01")
+                && s.latest_frontier
+                    .as_ref()
+                    .and_then(|f| f.repositories.first())
+                    .and_then(|r| r.event_count)
+                    == Some(101)
+        })
+        .await,
+        "Switched back to Host A cleanly"
+    );
+    for _ in 0..40 {
+        if stats_b.sse_active.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        executor.timer(Duration::from_millis(10)).await;
+    }
+    assert_eq!(stats_b.sse_active.load(Ordering::SeqCst), 0);
 
     bridge.send(RuntimeCommand::Shutdown);
     drop(bridge);

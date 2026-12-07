@@ -3,6 +3,7 @@
 pub mod agentic_strip;
 pub mod cas_modal;
 pub mod editor;
+pub mod hosts;
 pub mod left_pane;
 pub mod macos;
 pub mod rail;
@@ -15,6 +16,7 @@ pub mod theme;
 use crate::agentic_strip::DraftProposal;
 use crate::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasReadyModal};
 use crate::editor::{DraftKey, EditorFocusField, RightPaneTab};
+use crate::hosts::{HostModalField, HostProfileStore, HostSwitcherState};
 use crate::macos::{NotificationDispatcher, PendingReviewMenuModel};
 use crate::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use crate::settings::SettingsTextField;
@@ -37,6 +39,7 @@ pub const PALETTE_KEY_CONTEXT: &str = "AnvilPalette";
 pub const EDITOR_KEY_CONTEXT: &str = "AnvilEditor";
 pub const CAS_MODAL_KEY_CONTEXT: &str = "AnvilCasModal";
 pub const SETTINGS_MODAL_KEY_CONTEXT: &str = "AnvilSettingsModal";
+pub const HOST_MODAL_KEY_CONTEXT: &str = "AnvilHostModal";
 
 actions!(
     anvil_desktop,
@@ -103,6 +106,7 @@ pub struct WorkbenchShell {
     pub state: Entity<AppState>,
     bridge: Option<Arc<AnvilRuntimeBridge>>,
     notifier: NotificationDispatcher,
+    host_store: Option<HostProfileStore>,
     focus_handle: FocusHandle,
 }
 
@@ -121,7 +125,36 @@ impl WorkbenchShell {
         notifier: NotificationDispatcher,
         cx: &mut Context<Self>,
     ) -> Self {
-        let state = cx.new(|_| AppState::new(design));
+        Self::with_notifier_and_host_store(design, bridge, notifier, None, None, cx)
+    }
+
+    pub fn with_notifier_and_host_store(
+        design: DesignSystem,
+        bridge: Option<Arc<AnvilRuntimeBridge>>,
+        notifier: NotificationDispatcher,
+        host_store: Option<HostProfileStore>,
+        launch_token: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut initial_state = AppState::new(design);
+        let launch_url = bridge
+            .as_ref()
+            .map(|b| b.base_url())
+            .unwrap_or_else(|| "http://127.0.0.1:8780".to_string());
+        let loaded_file = match &host_store {
+            Some(store) => match store.load() {
+                Ok(file) => file,
+                Err(err) => {
+                    initial_state.last_error = Some(err);
+                    None
+                }
+            },
+            None => None,
+        };
+        initial_state.host_switcher =
+            HostSwitcherState::from_file_and_launch(loaded_file, &launch_url, launch_token);
+
+        let state = cx.new(|_| initial_state);
         let focus_handle = cx.focus_handle();
 
         if let Some(active_bridge) = bridge.clone() {
@@ -143,6 +176,7 @@ impl WorkbenchShell {
             state,
             bridge,
             notifier,
+            host_store,
             focus_handle,
         }
     }
@@ -155,12 +189,38 @@ impl WorkbenchShell {
         notifier: NotificationDispatcher,
         cx: &mut Context<Self>,
     ) -> Self {
-        let state = cx.new(|_| AppState::new(design));
+        Self::with_bridge_and_host_store_manual_pump(design, bridge, notifier, None, cx)
+    }
+
+    pub fn with_bridge_and_host_store_manual_pump(
+        design: DesignSystem,
+        bridge: Arc<AnvilRuntimeBridge>,
+        notifier: NotificationDispatcher,
+        host_store: Option<HostProfileStore>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut initial_state = AppState::new(design);
+        let launch_url = bridge.base_url();
+        let loaded_file = match &host_store {
+            Some(store) => match store.load() {
+                Ok(file) => file,
+                Err(err) => {
+                    initial_state.last_error = Some(err);
+                    None
+                }
+            },
+            None => None,
+        };
+        initial_state.host_switcher =
+            HostSwitcherState::from_file_and_launch(loaded_file, &launch_url, None);
+
+        let state = cx.new(|_| initial_state);
         let focus_handle = cx.focus_handle();
         Self {
             state,
             bridge: Some(bridge),
             notifier,
+            host_store,
             focus_handle,
         }
     }
@@ -170,6 +230,12 @@ impl WorkbenchShell {
         let mut inbox_menu_update: Option<PendingReviewMenuModel> = None;
 
         self.state.update(cx, |state, cx| {
+            if state.pending_host_switch {
+                match &event {
+                    RuntimeEvent::HostSwitched { .. } | RuntimeEvent::HostSwitchFailed { .. } => {}
+                    _ => return,
+                }
+            }
             match event {
                 RuntimeEvent::CatalogLoaded(cat) => {
                     state.last_error = None;
@@ -446,6 +512,16 @@ impl WorkbenchShell {
                 RuntimeEvent::Frontier(update) => {
                     state.apply_frontier_update(update);
                 }
+                RuntimeEvent::HostSwitched { base_url } => {
+                    state.pending_host_switch = false;
+                    state.reset_for_host_switch();
+                    state.host_switcher.ensure_launch_host(&base_url, None);
+                    inbox_menu_update = Some(PendingReviewMenuModel::default());
+                }
+                RuntimeEvent::HostSwitchFailed { base_url, message } => {
+                    state.pending_host_switch = false;
+                    state.last_error = Some(format!("Failed switching host to {base_url}: {message}"));
+                }
                 RuntimeEvent::Error(err) => {
                     state.last_error = Some(err);
                 }
@@ -522,6 +598,174 @@ impl WorkbenchShell {
     pub fn toggle_repo_dropdown(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.toggle_repo_dropdown();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_host_dropdown(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.toggle_host_dropdown();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn open_host_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.cas_modal.is_some() || s.settings.busy {
+                return;
+            }
+            s.palette_open = false;
+            s.repo_dropdown_open = false;
+            s.host_dropdown_open = false;
+            s.editor_focus = None;
+            s.active_decision_id = None;
+            s.host_switcher.modal.open();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn close_host_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.host_switcher.modal.close();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn focus_host_field(&mut self, field: HostModalField, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.host_switcher.modal.is_open {
+                s.host_switcher.modal.active_field = Some(field);
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    fn persist_hosts_state(&self, s: &AppState) -> Result<(), String> {
+        let Some(store) = &self.host_store else {
+            return Ok(());
+        };
+        store.save(&s.host_switcher.to_hosts_file())
+    }
+
+    pub fn switch_to_host(&mut self, host_id: String, cx: &mut Context<Self>) {
+        let cmd = self.state.update(cx, |s, cx| {
+            s.host_dropdown_open = false;
+            let Some(profile) = s
+                .host_switcher
+                .hosts
+                .iter()
+                .find(|h| h.id == host_id)
+                .cloned()
+            else {
+                let err = format!("unknown host profile {host_id:?}");
+                if s.host_switcher.modal.is_open {
+                    s.host_switcher.modal.error_message = Some(err);
+                } else {
+                    s.last_error = Some(err);
+                }
+                cx.notify();
+                return None;
+            };
+            let cfg = match profile.to_client_config() {
+                Ok(c) => c,
+                Err(err) => {
+                    if s.host_switcher.modal.is_open {
+                        s.host_switcher.modal.error_message = Some(err);
+                    } else {
+                        s.last_error = Some(err);
+                    }
+                    cx.notify();
+                    return None;
+                }
+            };
+            let prev_active = s.host_switcher.active_host_id.clone();
+            s.host_switcher.active_host_id = Some(profile.id.clone());
+            if let Err(err) = self.persist_hosts_state(s) {
+                s.host_switcher.active_host_id = prev_active;
+                if s.host_switcher.modal.is_open {
+                    s.host_switcher.modal.error_message = Some(err);
+                } else {
+                    s.last_error = Some(err);
+                }
+                cx.notify();
+                return None;
+            }
+            s.host_switcher.modal.close();
+            s.reset_for_host_switch();
+            s.pending_host_switch = true;
+            cx.notify();
+            Some(cfg)
+        });
+        if let Some(cfg) = cmd {
+            macos::sync_app_menus(cx, &PendingReviewMenuModel::default());
+            if let Some(bridge) = &self.bridge {
+                bridge.send(RuntimeCommand::SwitchHost(cfg));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn save_and_connect_host_modal(&mut self, cx: &mut Context<Self>) {
+        let cmd = self.state.update(cx, |s, cx| {
+            let profile = match s.host_switcher.add_profile_from_inputs() {
+                Ok(p) => p,
+                Err(err) => {
+                    s.host_switcher.modal.error_message = Some(err);
+                    cx.notify();
+                    return None;
+                }
+            };
+            let cfg = match profile.to_client_config() {
+                Ok(c) => c,
+                Err(err) => {
+                    s.host_switcher.hosts.pop();
+                    s.host_switcher.modal.error_message = Some(err);
+                    cx.notify();
+                    return None;
+                }
+            };
+            let prev_active = s.host_switcher.active_host_id.clone();
+            s.host_switcher.active_host_id = Some(profile.id.clone());
+            if let Err(err) = self.persist_hosts_state(s) {
+                s.host_switcher.hosts.pop();
+                s.host_switcher.active_host_id = prev_active;
+                s.host_switcher.modal.error_message = Some(err);
+                cx.notify();
+                return None;
+            }
+            s.host_switcher.modal.clear_inputs();
+            s.host_switcher.modal.close();
+            s.reset_for_host_switch();
+            s.pending_host_switch = true;
+            cx.notify();
+            Some(cfg)
+        });
+        if let Some(cfg) = cmd {
+            macos::sync_app_menus(cx, &PendingReviewMenuModel::default());
+            if let Some(bridge) = &self.bridge {
+                bridge.send(RuntimeCommand::SwitchHost(cfg));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn remove_host_profile(&mut self, host_id: String, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            let snapshot_hosts = s.host_switcher.hosts.clone();
+            if let Err(err) = s.host_switcher.remove_profile(&host_id) {
+                s.host_switcher.modal.error_message = Some(err);
+                cx.notify();
+                return;
+            }
+            if let Err(err) = self.persist_hosts_state(s) {
+                s.host_switcher.hosts = snapshot_hosts;
+                s.host_switcher.modal.error_message = Some(err);
+            }
             cx.notify();
         });
         cx.notify();
@@ -826,7 +1070,12 @@ impl WorkbenchShell {
 
     pub fn save_active_draft(&mut self, cx: &mut Context<Self>) {
         let cmd = self.state.update(cx, |s, cx| {
-            if s.palette_open || s.cas_modal.is_some() || s.settings.is_open || s.save_in_flight {
+            if s.palette_open
+                || s.cas_modal.is_some()
+                || s.settings.is_open
+                || s.host_switcher.modal.is_open
+                || s.save_in_flight
+            {
                 return None;
             }
             if s.editing_prd {
@@ -1219,11 +1468,12 @@ impl WorkbenchShell {
 
     pub fn open_settings_modal(&mut self, cx: &mut Context<Self>) {
         let should_load = self.state.update(cx, |s, cx| {
-            if s.cas_modal.is_some() || s.settings.busy {
+            if s.cas_modal.is_some() || s.settings.busy || s.host_switcher.modal.is_open {
                 return false;
             }
             s.palette_open = false;
             s.repo_dropdown_open = false;
+            s.host_dropdown_open = false;
             s.editor_focus = None;
             s.active_decision_id = None;
             s.settings.open();
@@ -1445,7 +1695,7 @@ impl WorkbenchShell {
 
     pub fn toggle_palette(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            if s.cas_modal.is_some() || s.settings.is_open {
+            if s.cas_modal.is_some() || s.settings.is_open || s.host_switcher.modal.is_open {
                 return;
             }
             s.toggle_palette();
@@ -1570,6 +1820,23 @@ impl WorkbenchShell {
                 return false;
             }
 
+            if s.host_switcher.modal.is_open {
+                if is_backspace {
+                    if s.host_switcher.modal.pop_char() {
+                        cx.notify();
+                        return true;
+                    }
+                    return false;
+                }
+                if let Some(ch) = typed_char
+                    && s.host_switcher.modal.push_char(ch)
+                {
+                    cx.notify();
+                    return true;
+                }
+                return false;
+            }
+
             if let Some(dec_id) = s.active_decision_id.clone() {
                 let repo_id = s.selected_repo_id.clone().unwrap_or_default();
                 let prd_id = s.selected_prd_id.clone();
@@ -1685,6 +1952,8 @@ impl WorkbenchShell {
             PaletteAction::SelectTask(task) => self.select_task(task, cx),
             PaletteAction::OpenPrdEditor => self.open_prd_editor(cx),
             PaletteAction::OpenSettings => self.open_settings_modal(cx),
+            PaletteAction::OpenHostManager => self.open_host_modal(cx),
+            PaletteAction::SwitchHost(host_id) => self.switch_to_host(host_id, cx),
         }
     }
 }
@@ -1727,6 +1996,12 @@ impl Render for WorkbenchShell {
         };
         let cas_overlay = cas_modal::render_cas_modal(&state, palette, cx);
         let settings_overlay = settings::render_settings_modal(&state, palette, cx);
+        let host_overlay = hosts::render_host_modal(&state, palette, cx);
+        let active_host_badge = state
+            .host_switcher
+            .active_profile()
+            .map(|h| h.label.clone())
+            .unwrap_or_else(|| "Local Controller".to_string());
 
         let titlebar = div()
             .id("workbench-titlebar")
@@ -1769,6 +2044,24 @@ impl Render for WorkbenchShell {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.ink_primary)
                             .child("Anvil Workbench"),
+                    )
+                    .child(
+                        div()
+                            .id("titlebar-host-badge")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(palette.radius_px))
+                            .border_1()
+                            .border_color(palette.border_subtle)
+                            .bg(palette.bg_card)
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_secondary)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|shell, _, _, cx| shell.open_host_modal(cx)),
+                            )
+                            .child(active_host_badge),
                     ),
             )
             .child(
@@ -1865,6 +2158,8 @@ impl Render for WorkbenchShell {
             CAS_MODAL_KEY_CONTEXT
         } else if state.settings.is_open {
             SETTINGS_MODAL_KEY_CONTEXT
+        } else if state.host_switcher.modal.is_open {
+            HOST_MODAL_KEY_CONTEXT
         } else if state.editor_focus.is_some() || state.active_decision_id.is_some() {
             EDITOR_KEY_CONTEXT
         } else {
@@ -1889,6 +2184,7 @@ impl Render for WorkbenchShell {
                     if !s.palette_open
                         && s.cas_modal.is_none()
                         && !s.settings.is_open
+                        && !s.host_switcher.modal.is_open
                         && s.editor_focus.is_none()
                         && s.active_decision_id.is_none()
                     {
@@ -1929,6 +2225,7 @@ impl Render for WorkbenchShell {
                     if !s.palette_open
                         && s.cas_modal.is_none()
                         && !s.settings.is_open
+                        && !s.host_switcher.modal.is_open
                         && s.editor_focus.is_none()
                         && s.active_decision_id.is_none()
                     {
@@ -2003,9 +2300,13 @@ impl Render for WorkbenchShell {
                         s.active_decision_id = None;
                     } else if s.settings.is_open {
                         s.settings.close();
+                    } else if s.host_switcher.modal.is_open {
+                        s.host_switcher.modal.close();
                     } else if s.editor_focus.is_some() || s.active_decision_id.is_some() {
                         s.editor_focus = None;
                         s.active_decision_id = None;
+                    } else if s.host_dropdown_open {
+                        s.host_dropdown_open = false;
                     } else if s.repo_dropdown_open {
                         s.repo_dropdown_open = false;
                     } else if s.board_expanded {
@@ -2029,6 +2330,7 @@ impl Render for WorkbenchShell {
                 if !s.palette_open
                     && s.cas_modal.is_none()
                     && !s.settings.is_open
+                    && !s.host_switcher.modal.is_open
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -2040,6 +2342,7 @@ impl Render for WorkbenchShell {
                 if !s.palette_open
                     && s.cas_modal.is_none()
                     && !s.settings.is_open
+                    && !s.host_switcher.modal.is_open
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -2051,6 +2354,7 @@ impl Render for WorkbenchShell {
                 if !s.palette_open
                     && s.cas_modal.is_none()
                     && !s.settings.is_open
+                    && !s.host_switcher.modal.is_open
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -2071,6 +2375,9 @@ impl Render for WorkbenchShell {
         }
         if let Some(settings) = settings_overlay {
             shell_div = shell_div.child(settings);
+        }
+        if let Some(host_modal) = host_overlay {
+            shell_div = shell_div.child(host_modal);
         }
         if let Some(cas) = cas_overlay {
             shell_div = shell_div.child(cas);
@@ -2388,6 +2695,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("escape", ClosePalette, Some(PALETTE_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(CAS_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(SETTINGS_MODAL_KEY_CONTEXT)),
+        KeyBinding::new("escape", ExitEditor, Some(HOST_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("up", PaletteUp, Some(PALETTE_KEY_CONTEXT)),
@@ -2425,6 +2733,8 @@ fn open_workbench_now(cx: &mut App, config: DesktopLaunchConfig) {
         AnvilRuntimeBridge::start(config.to_client_config())
             .expect("validated anvil-web endpoint configuration"),
     );
+    let host_store = HostProfileStore::default_os_store().ok();
+    let launch_token = config.bearer_token.clone();
 
     let bounds = Bounds::centered(None, size(px(1360.0), px(860.0)), cx);
     let titlebar = TitlebarOptions {
@@ -2440,7 +2750,16 @@ fn open_workbench_now(cx: &mut App, config: DesktopLaunchConfig) {
             ..Default::default()
         },
         move |window, cx| {
-            let view = cx.new(|cx| WorkbenchShell::new(design, Some(bridge), cx));
+            let view = cx.new(|cx| {
+                WorkbenchShell::with_notifier_and_host_store(
+                    design,
+                    Some(bridge),
+                    NotificationDispatcher::os_default(),
+                    host_store,
+                    launch_token,
+                    cx,
+                )
+            });
             let focus = view.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
             view

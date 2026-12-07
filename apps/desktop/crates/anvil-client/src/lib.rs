@@ -24,7 +24,7 @@ pub const MAX_RESPONSE_BYTES: usize = 18 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Client configuration supporting local loopback (`127.0.0.1`) or Anvil Connect (`https://`).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AnvilClientConfig {
     pub base_url: String,
     pub bearer_token: Option<String>,
@@ -117,8 +117,18 @@ pub fn assert_valid_bundle_id(bundle_id: &str) -> Result<&str, AnvilClientError>
     Ok(bundle_id)
 }
 
-fn validate_endpoint(raw_url: &str) -> Result<String, AnvilClientError> {
+pub fn validate_endpoint(raw_url: &str) -> Result<String, AnvilClientError> {
     let trimmed = raw_url.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c == '\\' || c.is_control())
+    {
+        return Err(AnvilClientError::InvalidEndpoint(
+            "endpoint URL must be non-empty and free of whitespace, backslashes, or control chars"
+                .to_string(),
+        ));
+    }
     let parsed = Url::parse(trimmed)
         .map_err(|e| AnvilClientError::InvalidEndpoint(format!("malformed URL: {e}")))?;
 
@@ -136,6 +146,20 @@ fn validate_endpoint(raw_url: &str) -> Result<String, AnvilClientError> {
         return Err(AnvilClientError::InvalidEndpoint(
             "base_url must not contain a path prefix".to_string(),
         ));
+    }
+    if parsed.port() == Some(0) {
+        return Err(AnvilClientError::InvalidEndpoint(
+            "endpoint port 0 is not allowed".to_string(),
+        ));
+    }
+    if let Some(host_str) = parsed.host_str() {
+        let lower = host_str.trim_end_matches('.').to_ascii_lowercase();
+        if lower == "localhost" || lower.ends_with(".localhost") {
+            return Err(AnvilClientError::InvalidEndpoint(
+                "localhost hostnames are not allowed; use http://127.0.0.1 for local loopback"
+                    .to_string(),
+            ));
+        }
     }
 
     match parsed.scheme() {
@@ -172,7 +196,7 @@ fn validate_endpoint(raw_url: &str) -> Result<String, AnvilClientError> {
     Ok(origin)
 }
 
-fn is_valid_header_token(token: &str) -> bool {
+pub fn is_valid_header_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
 }
 

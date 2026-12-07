@@ -49,6 +49,187 @@ pub fn render_rail(
 
     let mut top = div().flex().flex_col().gap(px(state.design.spacing.md));
 
+    // Host Switcher dropdown selector
+    let active_host = state.host_switcher.active_profile();
+    let host_label = active_host
+        .map(|h| h.label.as_str())
+        .unwrap_or("Local Controller");
+    let host_url = active_host
+        .map(|h| h.base_url.as_str())
+        .unwrap_or("http://127.0.0.1:8780");
+
+    let mut host_section = div().flex().flex_col().gap(px(4.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(state.design.typography.xs))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.ink_muted)
+                    .child("HOST"),
+            )
+            .child(
+                div()
+                    .id("rail-host-manage-btn")
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(palette.radius_px))
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_card)
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.ink_secondary)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|shell, _, _, cx| shell.open_host_modal(cx)),
+                    )
+                    .child("Manage"),
+            ),
+    );
+
+    host_section = host_section.child(
+        div()
+            .id("rail-host-dropdown")
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .px(px(state.design.spacing.sm))
+            .py(px(6.0))
+            .rounded(px(palette.radius_px))
+            .border_1()
+            .border_color(if state.host_dropdown_open {
+                palette.accent
+            } else {
+                palette.border_strong
+            })
+            .bg(palette.bg_card)
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|shell, _, _, cx| shell.toggle_host_dropdown(cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .text_size(px(state.design.typography.sm))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.ink_primary)
+                            .child(host_label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_muted)
+                            .child(host_url.to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.ink_muted)
+                    .child(if state.host_dropdown_open { "^" } else { "v" }),
+            ),
+    );
+
+    if state.host_dropdown_open {
+        let mut menu = div()
+            .id("rail-host-menu")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(4.0))
+            .rounded(px(palette.radius_px))
+            .border_1()
+            .border_color(palette.border_strong)
+            .bg(palette.bg_elevated);
+
+        for (idx, host) in state.host_switcher.hosts.iter().enumerate() {
+            let host_id = host.id.clone();
+            let is_current = state.host_switcher.active_host_id.as_deref() == Some(host_id.as_str());
+            menu = menu.child(
+                div()
+                    .id(("rail-host", idx))
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.0))
+                    .px(px(6.0))
+                    .py(px(5.0))
+                    .rounded(px(palette.radius_px))
+                    .bg(if is_current {
+                        palette.accent_soft
+                    } else {
+                        palette.bg_elevated
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |shell, _, _, cx| shell.switch_to_host(host_id.clone(), cx)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .font_weight(if is_current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(palette.ink_primary)
+                            .child(host.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_muted)
+                            .child(host.base_url.clone()),
+                    ),
+            );
+        }
+
+        menu = menu.child(
+            div()
+                .id("rail-host-add-btn")
+                .w_full()
+                .px(px(6.0))
+                .py(px(5.0))
+                .mt(px(2.0))
+                .border_t_1()
+                .border_color(palette.border_subtle)
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.accent)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.open_host_modal(cx)),
+                )
+                .child("+ Add / Manage Hosts..."),
+        );
+
+        host_section = host_section.child(menu);
+    }
+    top = top.child(host_section);
+
     // Review Inbox card button
     let inbox_active = state.active_lens == ActiveLens::Inbox;
     let inbox_bg = if inbox_active {
