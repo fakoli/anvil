@@ -152,12 +152,6 @@
             "title": "Bundle Id",
             "type": "string"
           },
-          "claim_id": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Claim Id",
-            "type": "string"
-          },
           "ok": {
             "const": true,
             "default": true,
@@ -166,8 +160,7 @@
           }
         },
         "required": [
-          "bundle_id",
-          "claim_id"
+          "bundle_id"
         ],
         "title": "BundleClaimOutcomeV2",
         "type": "object"
@@ -506,31 +499,31 @@
       "ExecutionPreviewResponseV2": {
         "additionalProperties": false,
         "properties": {
-          "capabilities": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Capabilities"
-          },
           "details": {
             "items": {
+              "maxLength": 1024,
               "type": "string"
             },
+            "maxItems": 16,
             "title": "Details",
             "type": "array"
           },
           "inspection_id": {
-            "maxLength": 128,
-            "minLength": 32,
+            "pattern": "^[A-Za-z0-9_-]{43}$",
             "title": "Inspection Id",
             "type": "string"
+          },
+          "operation": {
+            "enum": [
+              "run",
+              "continue",
+              "metadata"
+            ],
+            "title": "Operation",
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/ExecutionOptions"
           },
           "preview_id": {
             "maxLength": 128,
@@ -545,11 +538,13 @@
             "type": "boolean"
           },
           "title": {
+            "maxLength": 128,
             "title": "Title",
             "type": "string"
           }
         },
         "required": [
+          "operation",
           "title",
           "details",
           "preview_id",
@@ -558,7 +553,7 @@
         "title": "ExecutionPreviewResponseV2",
         "type": "object"
       },
-      "ExecutionStatus": {
+      "ExecutionStatusResponseV2": {
         "additionalProperties": false,
         "properties": {
           "acceptance": {
@@ -578,6 +573,11 @@
               "unknown"
             ],
             "title": "Dispatch State",
+            "type": "string"
+          },
+          "inspection_id": {
+            "pattern": "^[A-Za-z0-9_-]{43}$",
+            "title": "Inspection Id",
             "type": "string"
           },
           "local_children_stopped": {
@@ -645,9 +645,10 @@
         "required": [
           "operation",
           "state",
-          "continuation"
+          "continuation",
+          "inspection_id"
         ],
-        "title": "ExecutionStatus",
+        "title": "ExecutionStatusResponseV2",
         "type": "object"
       },
       "FrontierEventV2": {
@@ -2099,9 +2100,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2109,19 +2115,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
-              }
-            },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
-          },
-          "404": {
-            "content": {
-              "application/json": {
+              },
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Repository, PRD, task, decision, or bundle not found."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "502": {
             "content": {
@@ -2141,7 +2142,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "summary": "List local machine identity, enrolled repositories, workflow mode, and CSRF token."
@@ -2178,9 +2179,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2188,9 +2194,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -2220,7 +2231,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "summary": "Subscribe to bounded SSE event-frontier invalidations across enrolled repositories."
@@ -2246,9 +2257,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2256,19 +2272,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
-              }
-            },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
-          },
-          "404": {
-            "content": {
-              "application/json": {
+              },
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Repository, PRD, task, decision, or bundle not found."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "502": {
             "content": {
@@ -2288,7 +2299,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "summary": "Aggregate human review tasks and unresolved PRD decisions across repositories."
@@ -2299,6 +2310,7 @@
         "operationId": "listBundles",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -2312,6 +2324,7 @@
             "name": "prd_id",
             "required": false,
             "schema": {
+              "maxLength": 128,
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
               "type": "string"
             }
@@ -2321,6 +2334,7 @@
             "name": "after_bundle_id",
             "required": false,
             "schema": {
+              "maxLength": 128,
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
               "type": "string"
             }
@@ -2343,9 +2357,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2353,9 +2372,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -2385,7 +2409,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "summary": "List active and planned execution bundles for a repository."
@@ -2396,6 +2420,7 @@
         "operationId": "confirmBundleClaim",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -2405,6 +2430,7 @@
             }
           },
           {
+            "description": "Execution bundle identifier. Colons (`:`) are permitted and percent-encoded path segments (such as `%3A`) are decoded server-side; `..` and slashes are rejected.",
             "in": "path",
             "name": "bundle_id",
             "required": true,
@@ -2441,9 +2467,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2451,9 +2482,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -2467,13 +2503,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -2487,13 +2523,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -2513,7 +2549,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -2529,6 +2565,7 @@
         "operationId": "previewBundleClaim",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -2538,6 +2575,7 @@
             }
           },
           {
+            "description": "Execution bundle identifier. Colons (`:`) are permitted and percent-encoded path segments (such as `%3A`) are decoded server-side; `..` and slashes are rejected.",
             "in": "path",
             "name": "bundle_id",
             "required": true,
@@ -2574,9 +2612,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2584,9 +2627,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -2600,13 +2648,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -2620,13 +2668,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -2646,7 +2694,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -2662,6 +2710,7 @@
         "operationId": "confirmExecution",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -2686,7 +2735,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ExecutionStatus"
+                  "$ref": "#/components/schemas/ExecutionStatusResponseV2"
                 }
               }
             },
@@ -2698,9 +2747,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2708,9 +2762,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -2724,13 +2783,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -2744,13 +2803,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -2770,7 +2829,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -2786,6 +2845,7 @@
         "operationId": "confirmExecutionMetadata",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -2810,7 +2870,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ExecutionStatus"
+                  "$ref": "#/components/schemas/ExecutionStatusResponseV2"
                 }
               }
             },
@@ -2822,9 +2882,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2832,9 +2897,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -2848,13 +2918,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -2868,13 +2938,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -2894,7 +2964,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -2910,6 +2980,7 @@
         "operationId": "previewExecutionMetadata",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -2946,9 +3017,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -2956,9 +3032,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -2972,13 +3053,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -2992,13 +3073,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -3018,7 +3099,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -3034,6 +3115,7 @@
         "operationId": "previewExecution",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3070,9 +3152,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3080,9 +3167,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3096,13 +3188,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -3116,13 +3208,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -3142,7 +3234,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -3158,6 +3250,7 @@
         "operationId": "getPrdDocument",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3167,6 +3260,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -3193,9 +3287,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3203,9 +3302,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3235,7 +3339,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "summary": "Read PRD markdown, source digest, revision, and unresolved decision markers."
@@ -3246,6 +3350,7 @@
         "operationId": "confirmPrdAction",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3255,6 +3360,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -3291,9 +3397,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3301,9 +3412,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3317,13 +3433,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -3337,13 +3453,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -3363,7 +3479,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -3379,6 +3495,7 @@
         "operationId": "previewPrdAction",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3388,6 +3505,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -3424,9 +3542,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3434,9 +3557,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3450,13 +3578,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -3470,13 +3598,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -3496,7 +3624,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -3512,6 +3640,7 @@
         "operationId": "revisePrd",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3521,6 +3650,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -3557,9 +3687,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3567,9 +3702,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3583,13 +3723,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -3603,13 +3743,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -3629,7 +3769,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -3645,6 +3785,7 @@
         "operationId": "getRepositorySnapshot",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3671,9 +3812,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3681,9 +3827,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3713,7 +3864,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "summary": "Read repository snapshot, task revisions, editability, and workflow availability."
@@ -3724,6 +3875,7 @@
         "operationId": "confirmTaskAction",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3733,6 +3885,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -3742,6 +3895,7 @@
             }
           },
           {
+            "description": "Task identifier local to the selected PRD (without `<prd_id>:` prefix). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "task_id",
             "required": true,
@@ -3785,9 +3939,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3795,9 +3954,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3811,13 +3975,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -3831,13 +3995,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -3857,7 +4021,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -3873,6 +4037,7 @@
         "operationId": "getTaskInspection",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3882,6 +4047,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -3891,6 +4057,7 @@
             }
           },
           {
+            "description": "Task identifier local to the selected PRD (without `<prd_id>:` prefix). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "task_id",
             "required": true,
@@ -3917,9 +4084,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -3927,9 +4099,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -3959,7 +4136,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "summary": "Inspect task details, claims, evidence, attempt view, preflight, reviews, and diff."
@@ -3970,6 +4147,7 @@
         "operationId": "previewTaskAction",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -3979,6 +4157,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -3988,6 +4167,7 @@
             }
           },
           {
+            "description": "Task identifier local to the selected PRD (without `<prd_id>:` prefix). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "task_id",
             "required": true,
@@ -4024,9 +4204,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -4034,9 +4219,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -4050,13 +4240,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -4070,13 +4260,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -4096,7 +4286,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -4112,6 +4302,7 @@
         "operationId": "reviseTask",
         "parameters": [
           {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
             "in": "path",
             "name": "repository_id",
             "required": true,
@@ -4121,6 +4312,7 @@
             }
           },
           {
+            "description": "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "prd_id",
             "required": true,
@@ -4130,6 +4322,7 @@
             }
           },
           {
+            "description": "Task identifier local to the selected PRD (without `<prd_id>:` prefix). Colons (`:`), `..`, and slashes are rejected before and after percent-decoding.",
             "in": "path",
             "name": "task_id",
             "required": true,
@@ -4166,9 +4359,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Invalid request or identifier."
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
           },
           "403": {
             "content": {
@@ -4176,9 +4374,14 @@
                 "schema": {
                   "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
                 }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
               }
             },
-            "description": "Origin, CSRF, or read-only repository guard refused request."
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
           },
           "404": {
             "content": {
@@ -4192,13 +4395,13 @@
           },
           "405": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Writes disabled on read-only server."
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
           },
           "409": {
             "content": {
@@ -4212,13 +4415,13 @@
           },
           "413": {
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                  "type": "string"
                 }
               }
             },
-            "description": "Request body exceeds configured limit."
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
           },
           "502": {
             "content": {
@@ -4238,7 +4441,7 @@
                 }
               }
             },
-            "description": "Concurrency limit or stream capacity exceeded."
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
           }
         },
         "security": [
@@ -4253,7 +4456,7 @@
   "servers": [
     {
       "description": "Local Anvil loopback workbench daemon",
-      "url": "http://127.0.0.1:4193"
+      "url": "http://127.0.0.1:8780"
     }
   ]
 }

@@ -5,10 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
@@ -20,6 +21,7 @@ from anvil.web import (
     ExecutionPreviewRequest,
     ExecutionStatus,
     MetadataPreviewRequest,
+    WebConfig,
 )
 
 from .models import (
@@ -60,6 +62,7 @@ __all__ = [
     "ApiV2ErrorEnvelope",
     "BundleClaimOutcomeV2",
     "ExecutionPreviewResponseV2",
+    "ExecutionStatusResponseV2",
     "PreviewResolutionV2",
     "PreviewResponseV2",
     "TaskLockOutcomeV2",
@@ -104,12 +107,19 @@ class PreviewResponseV2(BaseModel):
 class ExecutionPreviewResponseV2(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    title: str
-    details: list[str]
+    operation: Literal["run", "continue", "metadata"]
+    title: str = Field(max_length=128)
+    details: list[Annotated[str, Field(max_length=1024)]] = Field(max_length=16)
     requires_confirmation: Literal[True] = True
+    options: ExecutionOptions = Field(default_factory=ExecutionOptions)
     preview_id: str = Field(min_length=32, max_length=128)
-    inspection_id: str = Field(min_length=32, max_length=128)
-    capabilities: dict[str, Any] | None = None
+    inspection_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+
+
+class ExecutionStatusResponseV2(ExecutionStatus):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    inspection_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
 class ActionOutcomeV2(BaseModel):
@@ -131,7 +141,6 @@ class BundleClaimOutcomeV2(BaseModel):
 
     ok: Literal[True] = True
     bundle_id: str = Field(min_length=1, max_length=128)
-    claim_id: str = Field(min_length=1, max_length=128)
 
 
 def _json_content(schema_name: str) -> dict[str, Any]:
@@ -150,6 +159,7 @@ def _repo_id_param() -> dict[str, Any]:
         "name": "repository_id",
         "in": "path",
         "required": True,
+        "description": "24-character lowercase hexadecimal catalog repository identifier.",
         "schema": {"type": "string", "pattern": "^[0-9a-f]{24}$"},
     }
 
@@ -159,6 +169,10 @@ def _prd_id_param() -> dict[str, Any]:
         "name": "prd_id",
         "in": "path",
         "required": True,
+        "description": (
+            "PRD identifier (`default` or project PRD slug). Colons (`:`), `..`, and slashes "
+            "are rejected before and after percent-decoding."
+        ),
         "schema": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
     }
 
@@ -168,6 +182,10 @@ def _task_id_param() -> dict[str, Any]:
         "name": "task_id",
         "in": "path",
         "required": True,
+        "description": (
+            "Task identifier local to the selected PRD (without `<prd_id>:` prefix). Colons "
+            "(`:`), `..`, and slashes are rejected before and after percent-decoding."
+        ),
         "schema": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"},
     }
 
@@ -177,42 +195,84 @@ def _bundle_id_param() -> dict[str, Any]:
         "name": "bundle_id",
         "in": "path",
         "required": True,
+        "description": (
+            "Execution bundle identifier. Colons (`:`) are permitted and percent-encoded path "
+            "segments (such as `%3A`) are decoded server-side; `..` and slashes are rejected."
+        ),
         "schema": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"},
     }
 
 
-def _common_error_responses(*, include_write: bool = False) -> dict[str, Any]:
+def _common_error_responses(
+    *, include_write: bool = False, include_not_found: bool = True
+) -> dict[str, Any]:
+    html_content = {"text/html": {"schema": {"type": "string"}}}
     responses: dict[str, Any] = {
-        "400": _error_response("Invalid request or identifier."),
-        "403": _error_response("Origin, CSRF, or read-only repository guard refused request."),
-        "404": _error_response("Repository, PRD, task, decision, or bundle not found."),
+        "400": {
+            "description": (
+                "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API "
+                "handlers; pre-dispatch malformed HTTP headers or truncated bodies return "
+                "text/html)."
+            ),
+            "content": {**_json_content("ApiV2ErrorEnvelope"), **html_content},
+        },
+        "403": {
+            "description": (
+                "Origin, CSRF, or read-only repository guard refused request (JSON "
+                "ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals "
+                "return text/html)."
+            ),
+            "content": {**_json_content("ApiV2ErrorEnvelope"), **html_content},
+        },
         "502": _error_response("Repository snapshot or projection failed."),
-        "503": _error_response("Concurrency limit or stream capacity exceeded."),
+        "503": {
+            "description": (
+                "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from "
+                "SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+            ),
+            "content": _json_content("ApiV2ErrorEnvelope"),
+        },
     }
+    if include_not_found:
+        responses["404"] = _error_response("Repository, PRD, task, decision, or bundle not found.")
     if include_write:
-        responses["405"] = _error_response("Writes disabled on read-only server.")
+        responses["405"] = {
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page).",
+            "content": html_content,
+        }
         responses["409"] = _error_response("CAS conflict, preview expired, or outcome unknown.")
-        responses["413"] = _error_response("Request body exceeds configured limit.")
+        responses["413"] = {
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page).",
+            "content": html_content,
+        }
     return responses
 
 
 def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
-    models: list[type[BaseModel]] = [
+    request_models: list[type[BaseModel]] = [
         ActionConfirmation,
-        ActionOutcomeV2,
-        ApiV2ErrorDetail,
-        ApiV2ErrorEnvelope,
         BundleClaimConfirmRequestV2,
-        BundleClaimOutcomeV2,
         BundleClaimPreviewRequestV2,
-        BundlesResponseV2,
-        CatalogResponseV2,
-        CatalogWorkflowV2,
         ExecutionConfirmation,
         ExecutionOptions,
         ExecutionPreviewRequest,
+        MetadataPreviewRequest,
+        PrdActionConfirmRequestV2,
+        PrdActionPreviewRequestV2,
+        PrdReviseRequestV2,
+        TaskActionPreviewRequestV2,
+        TaskReviseRequestV2,
+    ]
+    response_models: list[type[BaseModel]] = [
+        ActionOutcomeV2,
+        ApiV2ErrorDetail,
+        ApiV2ErrorEnvelope,
+        BundleClaimOutcomeV2,
+        BundlesResponseV2,
+        CatalogResponseV2,
+        CatalogWorkflowV2,
         ExecutionPreviewResponseV2,
-        ExecutionStatus,
+        ExecutionStatusResponseV2,
         FrontierEventV2,
         FrontierRepoStateV2,
         GitDiffFileStatV2,
@@ -223,34 +283,34 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         InboxSummaryV2,
         InboxTaskItemV2,
         MachineIdentityV2,
-        MetadataPreviewRequest,
-        PrdActionConfirmRequestV2,
-        PrdActionPreviewRequestV2,
         PrdDecisionItemV2,
         PrdDocumentResponseV2,
-        PrdReviseRequestV2,
         PreviewResolutionV2,
         PreviewResponseV2,
         RepositorySnapshotResponseV2,
         RepositorySummaryV2,
-        TaskActionPreviewRequestV2,
         TaskEditabilityV2,
         TaskInspectionResponseV2,
         TaskLockOutcomeV2,
-        TaskReviseRequestV2,
     ]
-    return [(model, "validation") for model in models]
+    return [
+        *[(model, "validation") for model in request_models],
+        *[(model, "serialization") for model in response_models],
+    ]
 
 
-def _normalize_schema_refs(node: Any) -> Any:
+def _assert_no_nested_defs(node: Any, *, path: str) -> Any:
     if isinstance(node, dict):
-        return {
-            key: _normalize_schema_refs(value)
-            for key, value in node.items()
-            if key != "$defs"
-        }
-    if isinstance(node, list):
-        return [_normalize_schema_refs(item) for item in node]
+        if "$defs" in node:
+            raise RuntimeError(f"Unexpected nested '$defs' in component schema at {path}")
+        ref = node.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/$defs/"):
+            raise RuntimeError(f"Un-hoisted '$defs' $ref {ref!r} at {path}")
+        for key, value in node.items():
+            _assert_no_nested_defs(value, path=f"{path}.{key}")
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            _assert_no_nested_defs(item, path=f"{path}[{index}]")
     return node
 
 
@@ -262,7 +322,7 @@ def build_openapi_v2() -> dict[str, Any]:
     )
     raw_defs = top_level.get("$defs", {})
     schemas = {
-        name: _normalize_schema_refs(schema)
+        name: _assert_no_nested_defs(schema, path=name)
         for name, schema in sorted(raw_defs.items())
     }
 
@@ -308,7 +368,7 @@ def build_openapi_v2() -> dict[str, Any]:
                         "description": "Repository catalog and workflow status.",
                         "content": _json_content("CatalogResponseV2"),
                     },
-                    **_common_error_responses(),
+                    **_common_error_responses(include_not_found=False),
                 },
             }
         },
@@ -323,7 +383,7 @@ def build_openapi_v2() -> dict[str, Any]:
                         "description": "Cross-repository review inbox.",
                         "content": _json_content("InboxResponseV2"),
                     },
-                    **_common_error_responses(),
+                    **_common_error_responses(include_not_found=False),
                 },
             }
         },
@@ -415,13 +475,21 @@ def build_openapi_v2() -> dict[str, Any]:
                         "name": "prd_id",
                         "in": "query",
                         "required": False,
-                        "schema": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"},
+                        "schema": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                            "maxLength": 128,
+                        },
                     },
                     {
                         "name": "after_bundle_id",
                         "in": "query",
                         "required": False,
-                        "schema": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+                        "schema": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+                            "maxLength": 128,
+                        },
                     },
                 ],
                 "responses": {
@@ -571,7 +639,7 @@ def build_openapi_v2() -> dict[str, Any]:
                 parameters=[_repo_id_param()],
                 request_schema="ExecutionConfirmation",
                 ok_status="202",
-                ok_schema="ExecutionStatus",
+                ok_schema="ExecutionStatusResponseV2",
                 ok_description="Dispatched execution handle and status.",
             )
         },
@@ -593,7 +661,7 @@ def build_openapi_v2() -> dict[str, Any]:
                 parameters=[_repo_id_param()],
                 request_schema="ExecutionConfirmation",
                 ok_status="202",
-                ok_schema="ExecutionStatus",
+                ok_schema="ExecutionStatusResponseV2",
                 ok_description="Dispatched metadata probe handle and status.",
             )
         },
@@ -611,7 +679,7 @@ def build_openapi_v2() -> dict[str, Any]:
         },
         "servers": [
             {
-                "url": "http://127.0.0.1:4193",
+                "url": f"http://127.0.0.1:{WebConfig().port}",
                 "description": "Local Anvil loopback workbench daemon",
             }
         ],
@@ -639,6 +707,8 @@ def render_openapi_v2_json() -> str:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
+    if path.is_symlink() or path.is_dir():
+        raise OSError(f"Refusing to overwrite non-regular target: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
@@ -667,10 +737,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.check is not None:
         target = args.check
         if not target.is_file():
+            print(f"OpenAPI check failed: file not found at {target}", file=sys.stderr)
             return 1
-        return 0 if target.read_text(encoding="utf-8") == rendered else 1
+        try:
+            current_bytes = target.read_bytes()
+        except OSError as exc:
+            print(f"OpenAPI check failed reading {target}: {exc}", file=sys.stderr)
+            return 1
+        if current_bytes != rendered.encode("utf-8"):
+            print(f"OpenAPI check failed: {target} differs from generated spec.", file=sys.stderr)
+            return 1
+        return 0
     if args.output is not None:
-        _atomic_write_text(args.output, rendered)
+        try:
+            _atomic_write_text(args.output, rendered)
+        except OSError as exc:
+            print(f"OpenAPI export failed writing {args.output}: {exc}", file=sys.stderr)
+            return 1
         return 0
     print(rendered, end="")
     return 0

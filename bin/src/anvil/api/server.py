@@ -8,7 +8,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 from anvil.web import (
     MAX_CONFIG_BYTES,
@@ -211,16 +211,18 @@ def dispatch_api_v2_get(
             repository = _lookup_repository(config_path, match[1])
             payload_bytes = build_task_inspection(
                 repository,
-                match[2],
-                match[3],
+                unquote(match[2]),
+                unquote(match[3]),
                 allow_writes=allow_writes,
                 actor=actor,
             ).model_dump_json().encode("utf-8")
         elif (match := _PRD_DOC_RE.fullmatch(request_path)) is not None:
             _reject_unexpected_query(query)
             repository = _lookup_repository(config_path, match[1])
-            payload_bytes = build_prd_document(repository, match[2]).model_dump_json().encode(
-                "utf-8"
+            payload_bytes = (
+                build_prd_document(repository, unquote(match[2]))
+                .model_dump_json()
+                .encode("utf-8")
             )
         elif (match := _BUNDLES_RE.fullmatch(request_path)) is not None:
             params = _parse_query_params(

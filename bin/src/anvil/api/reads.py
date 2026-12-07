@@ -80,7 +80,7 @@ from .models import (
 MAX_GIT_DIFF_PATCH_BYTES = 65_536
 MAX_GIT_DIFF_FILES = 50
 MAX_PRD_FALLBACK_BYTES = 2_097_152
-_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_SAFE_IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _SAFE_GIT_REF_RE = re.compile(r"^[0-9A-Za-z._/@^{}~-]{1,256}$")
 _PATH_PREFIX_RE = re.compile(r"(?:[A-Za-z]:\\|/)[^\s\"'`<>|]+")
 _GIT_SUBPROCESS_TIMEOUT_SECONDS = 5.0

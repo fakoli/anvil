@@ -18,7 +18,7 @@
     "2xl": 24
   },
   "typography_px": {
-    "xs": 11,
+    "xs": 12,
     "sm": 12,
     "base": 13,
     "md": 14,
@@ -142,6 +142,12 @@
           "alpha": 0.13,
           "css": "rgba(52, 211, 153, 0.13)",
           "rgba_u32": "0x34d39921"
+        },
+        "status_pass_fg": {
+          "hex": "#0b0d11",
+          "alpha": 1.0,
+          "css": "#0b0d11",
+          "rgba_u32": "0x0b0d11ff"
         },
         "status_warn": {
           "hex": "#fbbf24",
@@ -333,6 +339,12 @@
           "alpha": 0.12,
           "css": "rgba(27, 107, 80, 0.12)",
           "rgba_u32": "0x1b6b501f"
+        },
+        "status_pass_fg": {
+          "hex": "#f7f5ee",
+          "alpha": 1.0,
+          "css": "#f7f5ee",
+          "rgba_u32": "0xf7f5eeff"
         },
         "status_warn": {
           "hex": "#9a5b08",

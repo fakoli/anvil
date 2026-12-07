@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .schema_export import build_openapi_v2, render_openapi_v2_json
+
 from .models import (
     API_V2_VERSION,
     ApiV2Error,
@@ -27,7 +32,6 @@ from .reads import (
     build_repository_snapshot,
     build_task_inspection,
 )
-from .schema_export import build_openapi_v2, render_openapi_v2_json
 from .server import dispatch_api_v2_get
 from .sse import FrontierTracker, format_sse_event, stream_sse_events
 from .writes import dispatch_api_v2_post
@@ -62,3 +66,11 @@ __all__ = [
     "render_openapi_v2_json",
     "stream_sse_events",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    if name in {"build_openapi_v2", "render_openapi_v2_json"}:
+        from . import schema_export
+
+        return getattr(schema_export, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
