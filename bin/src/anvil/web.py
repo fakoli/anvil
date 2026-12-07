@@ -636,7 +636,9 @@ _DISPATCH_OPERATIONS = {
     "task_revise",
     "prd_revise",
     "task_lock_execute",
+    "claim_renew_execute",
     "prd_action_execute",
+    "prd_create_execute",
 }
 
 
@@ -1141,7 +1143,11 @@ def make_server(
                 length = 0
             max_body_bytes = (
                 MAX_REVISION_BYTES
-                if is_v2 and request_path.endswith("/revise")
+                if is_v2
+                and (
+                    request_path.endswith("/revise")
+                    or request_path.endswith("/prds/create/preview")
+                )
                 else MAX_ACTION_BYTES
             )
             if not 0 < length <= max_body_bytes:

@@ -10,10 +10,15 @@ API_V2_VERSION = "2.0"
 
 __all__ = [
     "API_V2_VERSION",
+    "ActiveClaimSummaryV2",
     "ApiV2Error",
     "BundlesResponseV2",
     "CatalogResponseV2",
     "CatalogWorkflowV2",
+    "ClaimRenewOutcomeV2",
+    "ClaimTelemetryV2",
+    "ConflictGroupItemV2",
+    "ConflictsResponseV2",
     "FrontierEventV2",
     "FrontierRepoStateV2",
     "GitDiffFileStatV2",
@@ -27,6 +32,14 @@ __all__ = [
     "InboxSummaryV2",
     "InboxTaskItemV2",
     "MachineIdentityV2",
+    "MergeCheckResponseV2",
+    "MergeCheckSharedSurfaceHitV2",
+    "MergeCheckSiblingConflictV2",
+    "MergeCheckSiblingHolderV2",
+    "MergeCheckSiblingSkippedV2",
+    "MergeCheckSiblingSurfaceV2",
+    "MergeCheckSiblingsV2",
+    "MergeCheckSurfaceSkippedV2",
     "PrdDecisionItemV2",
     "PrdDocumentResponseV2",
     "RepositorySnapshotResponseV2",
@@ -146,6 +159,20 @@ class InboxResponseV2(BaseModel):
     summary: InboxSummaryV2
 
 
+class ClaimTelemetryV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    claim_id: str = Field(min_length=1, max_length=128)
+    claimed_by: str = Field(min_length=1, max_length=256)
+    session_id: str | None = None
+    created_at: str
+    lease_expires_at: str
+    last_heartbeat_at: str
+    renewal_count: int = Field(ge=0)
+    last_renewed_at: str | None = None
+    latest_progress_phase: str | None = None
+
+
 class TaskEditabilityV2(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -163,6 +190,7 @@ class RepositorySnapshotResponseV2(BaseModel):
     snapshot: dict[str, Any]
     task_revisions: dict[str, int]
     task_editability: dict[str, TaskEditabilityV2]
+    claim_telemetry: dict[str, ClaimTelemetryV2] = Field(default_factory=dict)
     workflow: dict[str, Any]
 
 
@@ -207,6 +235,7 @@ class TaskInspectionResponseV2(BaseModel):
     evidence_preflight: dict[str, Any]
     reviews: list[dict[str, Any]]
     git_diff: GitDiffSummaryV2
+    claim_telemetry: ClaimTelemetryV2 | None = None
 
 
 class PrdDecisionItemV2(BaseModel):
@@ -357,3 +386,135 @@ class HarnessesResponseV2(BaseModel):
     active_provider: str
     llm_allow_api: bool
     harnesses: list[HarnessCapabilityV2]
+
+
+class ConflictGroupItemV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(min_length=1, max_length=256)
+    name: str
+    task_ids: list[str]
+    reason: str
+    active_task_ids: list[str] = Field(default_factory=list)
+
+
+class ActiveClaimSummaryV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    claim_id: str = Field(min_length=1, max_length=128)
+    task_id: str = Field(min_length=1, max_length=256)
+    prd_id: str = Field(min_length=1, max_length=128)
+    local_task_id: str = Field(min_length=1, max_length=128)
+    claimed_by: str = Field(min_length=1, max_length=256)
+    session_id: str | None = None
+    branch: str | None = None
+    created_at: str
+    lease_expires_at: str
+    last_heartbeat_at: str
+    renewal_count: int = Field(ge=0)
+    last_renewed_at: str | None = None
+    latest_progress_phase: str | None = None
+
+
+class ConflictsResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    repository_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    project_id: str = Field(min_length=1, max_length=256)
+    prd_id: str | None = None
+    conflict_groups: list[ConflictGroupItemV2]
+    count: int = Field(ge=0)
+    active_claims: list[ActiveClaimSummaryV2] = Field(default_factory=list)
+
+
+class MergeCheckSiblingHolderV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    task_id: str
+    claim_id: str
+    claimed_by: str
+
+
+class MergeCheckSiblingConflictV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    branch: str
+    tasks: list[MergeCheckSiblingHolderV2]
+    files: list[str]
+
+
+class MergeCheckSharedSurfaceHitV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    surface: str
+    files: list[str]
+    sibling_files: list[str]
+
+
+class MergeCheckSiblingSurfaceV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    branch: str
+    tasks: list[MergeCheckSiblingHolderV2]
+    surfaces: list[MergeCheckSharedSurfaceHitV2]
+
+
+class MergeCheckSiblingSkippedV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    branch: str | None = None
+    tasks: list[MergeCheckSiblingHolderV2]
+    reason: str
+
+
+class MergeCheckSurfaceSkippedV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    branch: str
+    reason: str
+
+
+class MergeCheckSiblingsV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    probed: int = Field(default=0, ge=0)
+    truncated: bool = False
+    conflicts: list[MergeCheckSiblingConflictV2] = Field(default_factory=list)
+    skipped: list[MergeCheckSiblingSkippedV2] = Field(default_factory=list)
+    shared_surfaces: list[MergeCheckSiblingSurfaceV2] = Field(default_factory=list)
+    surface_skipped: list[MergeCheckSurfaceSkippedV2] = Field(default_factory=list)
+
+
+class MergeCheckResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    repository_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    prd_id: str = Field(min_length=1, max_length=128)
+    task_id: str = Field(min_length=1, max_length=128)
+    stored_task_id: str = Field(min_length=1, max_length=256)
+    available: bool
+    ok: bool
+    branch: str | None = None
+    base_ref: str | None = None
+    remote_checked: bool = False
+    base_reason: str | None = None
+    behind_count: int | None = Field(default=None, ge=0)
+    has_conflicts: bool | None = None
+    conflict_probe: str | None = None
+    reason: str | None = None
+    siblings: MergeCheckSiblingsV2 = Field(default_factory=MergeCheckSiblingsV2)
+
+
+class ClaimRenewOutcomeV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ok: Literal[True] = True
+    claim_id: str = Field(min_length=1, max_length=128)
+    renewed: bool
+    progress_source: str
+    lease_expires_at: str
+    last_heartbeat_at: str
+    renewal_count: int = Field(ge=0)
+    last_renewed_at: str | None = None

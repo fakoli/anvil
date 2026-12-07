@@ -15,6 +15,22 @@ export interface ActionOutcomeV2 {
   ok?: true;
 }
 
+export interface ActiveClaimSummaryV2 {
+  branch?: string | null;
+  claim_id: string;
+  claimed_by: string;
+  created_at: string;
+  last_heartbeat_at: string;
+  last_renewed_at?: string | null;
+  latest_progress_phase?: string | null;
+  lease_expires_at: string;
+  local_task_id: string;
+  prd_id: string;
+  renewal_count: number;
+  session_id?: string | null;
+  task_id: string;
+}
+
 export interface ApiV2ErrorDetail {
   code: string;
   message: string;
@@ -61,6 +77,57 @@ export interface CatalogWorkflowV2 {
   actor?: string | null;
   enabled: boolean;
   reason?: string | null;
+}
+
+export interface ClaimRenewConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface ClaimRenewOutcomeV2 {
+  claim_id: string;
+  last_heartbeat_at: string;
+  last_renewed_at?: string | null;
+  lease_expires_at: string;
+  ok?: true;
+  progress_source: string;
+  renewal_count: number;
+  renewed: boolean;
+}
+
+export interface ClaimRenewPreviewRequestV2 {
+  claim_id?: string | null;
+  lease_minutes?: number | null;
+}
+
+export interface ClaimTelemetryV2 {
+  claim_id: string;
+  claimed_by: string;
+  created_at: string;
+  last_heartbeat_at: string;
+  last_renewed_at?: string | null;
+  latest_progress_phase?: string | null;
+  lease_expires_at: string;
+  renewal_count: number;
+  session_id?: string | null;
+}
+
+export interface ConflictGroupItemV2 {
+  active_task_ids?: string[];
+  id: string;
+  name: string;
+  reason: string;
+  task_ids: string[];
+}
+
+export interface ConflictsResponseV2 {
+  active_claims?: ActiveClaimSummaryV2[];
+  api_version?: "2.0";
+  conflict_groups: ConflictGroupItemV2[];
+  count: number;
+  prd_id?: string | null;
+  project_id: string;
+  repository_id: string;
 }
 
 export interface ExecutionConfirmation {
@@ -241,6 +308,69 @@ export interface MachineIdentityV2 {
   label: string;
 }
 
+export interface MergeCheckResponseV2 {
+  api_version?: "2.0";
+  available: boolean;
+  base_reason?: string | null;
+  base_ref?: string | null;
+  behind_count?: number | null;
+  branch?: string | null;
+  conflict_probe?: string | null;
+  has_conflicts?: boolean | null;
+  ok: boolean;
+  prd_id: string;
+  reason?: string | null;
+  remote_checked?: boolean;
+  repository_id: string;
+  siblings?: MergeCheckSiblingsV2;
+  stored_task_id: string;
+  task_id: string;
+}
+
+export interface MergeCheckSharedSurfaceHitV2 {
+  files: string[];
+  sibling_files: string[];
+  surface: string;
+}
+
+export interface MergeCheckSiblingConflictV2 {
+  branch: string;
+  files: string[];
+  tasks: MergeCheckSiblingHolderV2[];
+}
+
+export interface MergeCheckSiblingHolderV2 {
+  claim_id: string;
+  claimed_by: string;
+  task_id: string;
+}
+
+export interface MergeCheckSiblingSkippedV2 {
+  branch?: string | null;
+  reason: string;
+  tasks: MergeCheckSiblingHolderV2[];
+}
+
+export interface MergeCheckSiblingSurfaceV2 {
+  branch: string;
+  surfaces: MergeCheckSharedSurfaceHitV2[];
+  tasks: MergeCheckSiblingHolderV2[];
+}
+
+export interface MergeCheckSiblingsV2 {
+  conflicts?: MergeCheckSiblingConflictV2[];
+  probed?: number;
+  shared_surfaces?: MergeCheckSiblingSurfaceV2[];
+  skipped?: MergeCheckSiblingSkippedV2[];
+  surface_skipped?: MergeCheckSurfaceSkippedV2[];
+  truncated?: boolean;
+}
+
+export interface MergeCheckSurfaceSkippedV2 {
+  branch: string;
+  reason: string;
+}
+
 export interface MetadataPreviewRequest {
   model?: string | null;
   provider?: string | null;
@@ -260,6 +390,18 @@ export interface PrdActionPreviewRequestV2 {
   expected_status?: "draft" | "reviewed" | "approved" | null;
   notes?: string | null;
   resolution?: string | null;
+}
+
+export interface PrdCreateConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface PrdCreatePreviewRequestV2 {
+  markdown?: string | null;
+  prd_id: string;
+  summary?: string | null;
+  title?: string | null;
 }
 
 export interface PrdDecisionItemV2 {
@@ -312,6 +454,7 @@ export interface PreviewResponseV2 {
 
 export interface RepositorySnapshotResponseV2 {
   api_version?: "2.0";
+  claim_telemetry?: Record<string, ClaimTelemetryV2>;
   machine: MachineIdentityV2;
   observed_at: string;
   repository: RepositorySummaryV2;
@@ -385,6 +528,7 @@ export interface TaskInspectionResponseV2 {
   actions: Record<string, unknown>[];
   api_version?: "2.0";
   attempt_view: Record<string, unknown>;
+  claim_telemetry?: ClaimTelemetryV2 | null;
   editability_reason?: string | null;
   editable: boolean;
   evidence?: Record<string, unknown> | null;

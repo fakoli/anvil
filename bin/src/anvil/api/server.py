@@ -22,9 +22,11 @@ from .models import ApiV2Error
 from .reads import (
     build_bundles,
     build_catalog,
+    build_conflicts,
     build_global_settings,
     build_harnesses_response,
     build_inbox,
+    build_merge_check,
     build_prd_document,
     build_repository_snapshot,
     build_task_inspection,
@@ -38,6 +40,10 @@ _REPO_SNAPSHOT_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/snapshot$"
 _TASK_INSPECTION_RE = re.compile(
     r"^/api/v2/repositories/([0-9a-f]{24})/tasks/([^/]+)/([^/]+)/inspection$"
 )
+_MERGE_CHECK_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/tasks/([^/]+)/([^/]+)/merge-check$"
+)
+_CONFLICTS_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/conflicts$")
 _PRD_DOC_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/prds/([^/]+)$")
 _BUNDLES_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/bundles$")
 _HEX_REPO_ID_RE = re.compile(r"^[0-9a-f]{24}$")
@@ -235,6 +241,25 @@ def dispatch_api_v2_get(
                 unquote(match[3]),
                 allow_writes=allow_writes,
                 actor=actor,
+            ).model_dump_json().encode("utf-8")
+        elif (match := _MERGE_CHECK_RE.fullmatch(request_path)) is not None:
+            _reject_unexpected_query(query)
+            repository = _lookup_repository(config_path, match[1])
+            payload_bytes = build_merge_check(
+                repository,
+                unquote(match[2]),
+                unquote(match[3]),
+            ).model_dump_json().encode("utf-8")
+        elif (match := _CONFLICTS_RE.fullmatch(request_path)) is not None:
+            params = _parse_query_params(
+                query,
+                allowed_keys=frozenset({"prd_id"}),
+                max_length=256,
+            )
+            repository = _lookup_repository(config_path, match[1])
+            payload_bytes = build_conflicts(
+                repository,
+                prd_id=params.get("prd_id"),
             ).model_dump_json().encode("utf-8")
         elif (match := _PRD_DOC_RE.fullmatch(request_path)) is not None:
             _reject_unexpected_query(query)

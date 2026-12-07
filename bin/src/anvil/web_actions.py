@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import sys
 from collections.abc import Iterator
@@ -22,8 +23,10 @@ from anvil.cli._helpers import (
     _resolve_state_dir,
     ingest_prd_source_for_id,
     replace_prd_source_for_id,
+    selected_prd_source_path,
 )
 from anvil.clock import SystemClock
+from anvil.execution import sync_directory
 from anvil.project_snapshot import (
     _local_entity_id,
     captured_snapshot_transaction,
@@ -1141,6 +1144,432 @@ def execute_task_lock_action(
         backend.close()
 
 
+def preview_claim_renew(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.claims.manager import ClaimError, ClaimManager
+
+    prd_id = str(request["prd_id"])
+    task_id = str(request["task_id"])
+    requested_claim_id = request.get("claim_id")
+    lease_minutes = request.get("lease_minutes")
+    stored_id = task_id if prd_id == "default" else f"{prd_id}:{task_id}"
+    state_dir = _resolve_state_dir(Path(repository.root))
+    cfg = _load_config_optional(state_dir)
+
+    with _read_backend(repository) as (backend, _, __):
+        task = backend.get_task(stored_id)
+        if task is None or task.prd_id != prd_id:
+            raise WebError("task_not_found", "Task does not belong to the selected campaign.")
+        claims, bundle_owned = backend.task_action_context(task.id)
+        if bundle_owned:
+            raise WebError(
+                "claim_conflict",
+                "Task belongs to an active execution bundle; coordinate locks at the bundle level.",
+            )
+        active = next((claim for claim in claims if claim.status == ClaimStatus.active), None)
+        if active is None:
+            raise WebError("claim_conflict", "Task does not have an active claim to renew.")
+        if requested_claim_id is not None and active.id != str(requested_claim_id):
+            raise WebError("stale_preview", "Active claim changed. Refresh and preview again.")
+        if active.root_set is not None:
+            raise WebError(
+                "root_set_unsupported",
+                "Coordinated root-set claims must be renewed via `anvil renew`.",
+            )
+        if active.claimed_by != actor:
+            raise WebError(
+                "claim_not_owned",
+                "Only the current lock owner can renew this claim.",
+            )
+        manager = ClaimManager(
+            backend,
+            SystemClock(),
+            actor=actor,
+            project_root=Path(repository.root),
+            **_lease_manager_kwargs(cfg, lease_override=lease_minutes),
+        )
+        try:
+            eligible = manager.renewal_is_eligible(active.id)
+        except ClaimError as exc:
+            raise WebError(
+                "claim_conflict",
+                _sanitize_message(
+                    str(exc), repository, state_dir, fallback="Claim cannot be renewed.",
+                ),
+            ) from None
+
+        lease_desc = (
+            f"Requested extension: {float(lease_minutes):g} minute(s)"
+            if lease_minutes is not None
+            else "Requested extension: configured default lease"
+        )
+        progress_note = (
+            "Progress verified: lease will extend on confirmation."
+            if eligible
+            else (
+                "No recorded progress since last heartbeat; confirmation will return "
+                "renewed=false without extending."
+            )
+        )
+        return {
+            "title": "Renew claim lease",
+            "details": [
+                item[:8192]
+                for item in (
+                    f"{task.prd_id} / {task_id}: {task.title}",
+                    f"Active claim: {active.id} (owner: {active.claimed_by})",
+                    f"Current lease expires: {active.lease_expires_at.isoformat()}",
+                    lease_desc,
+                    progress_note,
+                )
+            ],
+            "requires_reason": False,
+            "resolutions": [],
+            "requires_confirmation": True,
+            "binding": {
+                "kind": "claim_renew",
+                "task_id": task.id,
+                "prd_id": task.prd_id,
+                "claim_id": active.id,
+                "expected_last_heartbeat_at": active.last_heartbeat_at.isoformat(),
+                "lease_minutes": lease_minutes,
+            },
+        }
+
+
+def execute_claim_renew(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.claims.manager import ClaimError, ClaimManager
+
+    binding = request["binding"]
+    lease_minutes = binding.get("lease_minutes")
+    state_dir = _resolve_state_dir(Path(repository.root))
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            task_row = backend.get_task(str(binding["task_id"]))
+            if task_row is None or task_row.prd_id != binding["prd_id"]:
+                raise WebError("task_not_found", "Task no longer exists.")
+            claims, bundle_owned = backend.task_action_context(task_row.id)
+            if bundle_owned:
+                raise WebError(
+                    "claim_conflict",
+                    "Task belongs to an active execution bundle; "
+                    "coordinate locks at the bundle level.",
+                )
+            active = next((c for c in claims if c.status == ClaimStatus.active), None)
+            if (
+                active is None
+                or active.id != binding.get("claim_id")
+                or active.last_heartbeat_at.isoformat()
+                != binding.get("expected_last_heartbeat_at")
+            ):
+                raise WebError("stale_preview", "Active claim changed. Preview renewal again.")
+            if active.root_set is not None:
+                raise WebError(
+                    "root_set_unsupported",
+                    "Coordinated root-set claims must be renewed via `anvil renew`.",
+                )
+            if active.claimed_by != actor:
+                raise WebError(
+                    "claim_not_owned",
+                    "Only the current lock owner can renew this claim.",
+                )
+            cfg = _load_config_optional(state_dir)
+            manager = ClaimManager(
+                backend,
+                SystemClock(),
+                actor=actor,
+                project_root=Path(repository.root),
+                **_lease_manager_kwargs(cfg, lease_override=lease_minutes),
+            )
+            try:
+                renewal = manager.renew_with_result(active.id)
+            except (ClaimError, EventRejected) as error:
+                raise WebError(
+                    "claim_conflict",
+                    _sanitize_message(
+                        str(error), repository, state_dir, fallback="Claim renewal refused.",
+                    ),
+                ) from None
+
+            conn = backend._require_conn()  # noqa: SLF001
+            rows = conn.execute(
+                "SELECT timestamp, payload_json FROM events "
+                "WHERE target_kind = 'claim' AND action = 'claim.renewed' "
+                "AND target_id = ? ORDER BY rowid ASC",
+                (active.id,),
+            ).fetchall()
+            last_renewed_at: str | None = None
+            for ts_str, raw_payload in rows:
+                candidate = ts_str if isinstance(ts_str, str) else None
+                try:
+                    payload = (
+                        json.loads(raw_payload)
+                        if isinstance(raw_payload, str)
+                        else raw_payload
+                    )
+                except (TypeError, ValueError):
+                    payload = None
+                if isinstance(payload, dict) and isinstance(payload.get("last_heartbeat_at"), str):
+                    candidate = payload["last_heartbeat_at"]
+                if candidate:
+                    last_renewed_at = candidate
+
+            return {
+                "ok": True,
+                "claim_id": renewal.claim.id,
+                "renewed": renewal.renewed,
+                "progress_source": renewal.progress_source,
+                "lease_expires_at": renewal.claim.lease_expires_at.isoformat(),
+                "last_heartbeat_at": renewal.claim.last_heartbeat_at.isoformat(),
+                "renewal_count": len(rows),
+                "last_renewed_at": last_renewed_at,
+            }
+    finally:
+        backend.close()
+
+
+def _check_prd_create_target(state_dir: Path, parse_prd_id: str) -> tuple[Path, Path]:
+    try:
+        source_path = selected_prd_source_path(state_dir, parse_prd_id)
+    except PrdSourceIngestError as exc:
+        code = "prd_exists" if exc.code in {"source_case_alias", "source_ambiguous"} else exc.code
+        raise WebError(code, exc.message) from None
+    required_parent = state_dir if parse_prd_id in _DEFAULT_PRD_IDS else state_dir / "prds"
+    if os.path.lexists(source_path):
+        raise WebError("prd_exists", "A PRD source with this identifier already exists.")
+    return source_path, required_parent
+
+
+def _starter_prd_markdown(title: str, summary: str | None) -> str:
+    safe_title = title.strip()
+    safe_summary = (
+        summary.strip()
+        if summary and summary.strip()
+        else f"Campaign specification for {safe_title}."
+    )
+    return (
+        f"# Project: {safe_title}\n\n"
+        f"## Summary\n\n{safe_summary}\n\n"
+        "## Goals\n\n"
+        f"- Deliver {safe_title} milestones cleanly.\n\n"
+        "## Requirements\n\n"
+        f"- R001: Define initial requirements for {safe_title}.\n"
+    )
+
+
+def preview_prd_create(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.planning.template import parse_prd
+
+    prd_id = str(request["prd_id"])
+    parse_prd_id = "prd" if prd_id == "default" else prd_id
+    markdown = request.get("markdown")
+    if markdown is None:
+        title = str(request.get("title") or "").strip()
+        if not title:
+            raise WebError("invalid_request", "PRD title or markdown is required.")
+        markdown = _starter_prd_markdown(title, request.get("summary"))
+    else:
+        markdown = str(markdown)
+
+    state_dir = _resolve_state_dir(Path(repository.root))
+    parsed_result = parse_prd(markdown, prd_id=parse_prd_id)
+    if parsed_result.errors:
+        first_err = _sanitize_message(
+            parsed_result.errors[0].message,
+            repository,
+            state_dir,
+            fallback="Invalid PRD markdown.",
+        )
+        raise WebError(
+            "parse_error",
+            f"PRD parse failed with {len(parsed_result.errors)} error(s): {first_err}",
+        )
+
+    with _read_backend(repository) as (backend, _, __):
+        if backend.get_prd(prd_id) is not None:
+            raise WebError("prd_exists", f"PRD '{prd_id}' already exists.")
+
+    _check_prd_create_target(state_dir, parse_prd_id)
+    markdown_sha256 = hashlib.sha256(markdown.encode("utf-8")).hexdigest()
+    return {
+        "title": "Create PRD",
+        "details": [
+            item[:8192]
+            for item in (
+                f"Campaign ID: {prd_id}",
+                f"Title: {parsed_result.prd.title}",
+                f"Requirements: {len(parsed_result.requirements)} · "
+                f"Features: {len(parsed_result.features)} · Tasks: {len(parsed_result.tasks)}",
+                f"Created by: {actor}",
+            )
+        ],
+        "requires_reason": False,
+        "resolutions": [],
+        "requires_confirmation": True,
+        "binding": {
+            "kind": "prd_create",
+            "prd_id": prd_id,
+            "parse_prd_id": parse_prd_id,
+            "markdown": markdown,
+            "markdown_sha256": markdown_sha256,
+        },
+    }
+
+
+def execute_prd_create(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    _ = actor
+    from anvil.planning.prd_persistence import (
+        PrdRevisionError,
+        build_prd_persistence_plan,
+    )
+    from anvil.planning.template import parse_prd
+
+    binding = request["binding"]
+    prd_id = str(binding["prd_id"])
+    parse_prd_id = str(binding["parse_prd_id"])
+    markdown = str(binding["markdown"])
+    expected_sha256 = str(binding["markdown_sha256"])
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    parsed_result = parse_prd(markdown, prd_id=parse_prd_id)
+    if parsed_result.errors:
+        first_err = _sanitize_message(
+            parsed_result.errors[0].message,
+            repository,
+            state_dir,
+            fallback="Invalid PRD markdown.",
+        )
+        raise WebError(
+            "parse_error",
+            f"PRD parse failed with {len(parsed_result.errors)} error(s): {first_err}",
+        )
+
+    encoded = markdown.encode("utf-8", errors="strict")
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            if backend.get_prd(prd_id) is not None:
+                raise WebError("prd_exists", f"PRD '{prd_id}' already exists.")
+            source_path, required_parent = _check_prd_create_target(state_dir, parse_prd_id)
+            if required_parent != state_dir and not os.path.lexists(required_parent):
+                required_parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+            fd: int | None = None
+            try:
+                fd = os.open(
+                    source_path,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                    0o644,
+                )
+                view = memoryview(encoded)
+                written = 0
+                while written < len(encoded):
+                    chunk = os.write(fd, view[written:])
+                    if chunk <= 0:
+                        raise OSError("Short write creating PRD source")
+                    written += chunk
+                os.fsync(fd)
+                os.close(fd)
+                fd = None
+                sync_directory(required_parent)
+            except FileExistsError:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                raise WebError(
+                    "prd_exists", "A PRD source with this identifier already exists."
+                ) from None
+            except OSError as exc:
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                source_path.unlink(missing_ok=True)
+                raise WebError(
+                    "source_unavailable",
+                    _sanitize_message(
+                        str(exc), repository, state_dir, fallback="Could not create PRD source."
+                    ),
+                ) from None
+
+            try:
+                created_source = ingest_prd_source_for_id(state_dir, parse_prd_id)
+            except PrdSourceIngestError as exc:
+                source_path.unlink(missing_ok=True)
+                raise WebError(
+                    exc.code,
+                    _sanitize_message(exc.message, repository, state_dir),
+                ) from None
+            if created_source.source_sha256 != expected_sha256:
+                source_path.unlink(missing_ok=True)
+                raise WebError("stale_preview", "Created PRD source did not match preview digest.")
+
+            events_path = state_dir / "events.jsonl"
+            log_size_before = events_path.stat().st_size
+            persistence = None
+            try:
+                persistence = build_prd_persistence_plan(
+                    backend,
+                    parsed_result,
+                    created_source,
+                    project_id=project.id,
+                    is_default=(prd_id == "default"),
+                    actor="anvil-cli",
+                    clock=SystemClock(),
+                    project_root=Path(repository.root),
+                )
+                if persistence.draft is not None:
+                    backend.append(persistence.draft)
+            except BaseException as exc:
+                already_durable = (
+                    persistence is not None
+                    and persistence.draft is not None
+                    and _event_appended_after(
+                        events_path,
+                        previous_size=log_size_before,
+                        draft=persistence.draft,
+                    )
+                )
+                if not already_durable:
+                    source_path.unlink(missing_ok=True)
+                    sync_directory(required_parent)
+                else:
+                    raise WebError(
+                        "outcome_unknown",
+                        "PRD creation event landed in the log, "
+                        "but SQLite confirmation could not complete.",
+                    ) from None
+                if isinstance(exc, (PrdRevisionError, EventRejected)):
+                    raise WebError(
+                        "prd_exists" if "expected_absent" in str(exc) else "invalid_request",
+                        _sanitize_message(
+                            str(exc), repository, state_dir, fallback="PRD creation refused.",
+                        ),
+                    ) from None
+                if isinstance(exc, WebError):
+                    raise
+                raise
+    finally:
+        backend.close()
+    return {"ok": True, "prd_id": prd_id}
+
+
 def preview_prd_action(
     repository: Repository, actor: str, request: dict[str, Any],
 ) -> dict[str, Any]:
@@ -1639,10 +2068,18 @@ def main() -> None:
             result = preview_task_lock_action(repository, actor, request["request"])
         elif operation == "task_lock_execute":
             result = execute_task_lock_action(repository, actor, request["request"])
+        elif operation == "claim_renew_preview":
+            result = preview_claim_renew(repository, actor, request["request"])
+        elif operation == "claim_renew_execute":
+            result = execute_claim_renew(repository, actor, request["request"])
         elif operation == "prd_action_preview":
             result = preview_prd_action(repository, actor, request["request"])
         elif operation == "prd_action_execute":
             result = execute_prd_action(repository, actor, request["request"])
+        elif operation == "prd_create_preview":
+            result = preview_prd_create(repository, actor, request["request"])
+        elif operation == "prd_create_execute":
+            result = execute_prd_create(repository, actor, request["request"])
         elif operation.startswith("execution_") or operation in {
             "metadata_preview", "metadata_confirm",
         }:

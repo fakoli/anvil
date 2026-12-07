@@ -8,7 +8,7 @@ import subprocess
 import sys
 import threading
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,7 +21,7 @@ import anvil.web_actions as web_actions
 from anvil.cli import app
 from anvil.cli._helpers import _resolve_state_dir, prd_source_path
 from anvil.clock import FrozenClock
-from anvil.state.models import ClaimStatus
+from anvil.state.models import ClaimStatus, EventDraft
 from anvil.state.schema import get_schema_version
 from anvil.state.sqlite import SqliteBackend
 from tests.test_bundle_state import _bundle_payload
@@ -2068,3 +2068,285 @@ def test_v2_global_settings_preview_confirm_security_and_cas(
         server.shutdown()
         thread.join(timeout=3)
         server.server_close()
+
+
+def test_claim_renew_and_create_prd_preview_confirm_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    state_dir = env["state_dir"]
+    task_id = env["secondary_task_id"]  # T099 (ready)
+
+    # Read-only server refuses both new endpoints with 405
+    with _running_v2_server(env["config_path"], allow_writes=False) as ro_server:
+        st_ro1, _ = _http_json(
+            ro_server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/preview",
+            {},
+        )
+        assert st_ro1 == 405
+        st_ro2, _ = _http_json(
+            ro_server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            {"prd_id": "ro-prd", "title": "Read Only PRD"},
+        )
+        assert st_ro2 == 405
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # 1. Renew before any active claim -> 409 claim_conflict
+        st_noclaim, err_noclaim = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/preview",
+            {},
+            token=token,
+        )
+        assert st_noclaim == 409 and isinstance(err_noclaim, dict)
+        assert err_noclaim["error"]["code"] == "claim_conflict"
+
+        # Claim T099 first via /tasks/default/T099/{preview,confirm}
+        st_snap, snap = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/snapshot")
+        assert st_snap == 200 and isinstance(snap, dict)
+        t_version = snap["workflow"]["versions"][f"default:{task_id}"]
+        st_cp, prev_claim = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/preview",
+            {"action": "claim", "task_version": t_version},
+            token=token,
+        )
+        assert st_cp == 200 and isinstance(prev_claim, dict)
+        st_cc, out_claim = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/confirm",
+            {"preview_id": prev_claim["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cc == 200 and isinstance(out_claim, dict)
+        claim_id = out_claim["claim_id"]
+
+        # 2. T099 has likely_files=["bin/src/anvil/web.py"] so without progress renew returns renewed=false
+        st_rp1, prev_r1 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/preview",
+            {"claim_id": claim_id, "lease_minutes": 60},
+            token=token,
+        )
+        assert st_rp1 == 200 and isinstance(prev_r1, dict)
+        assert prev_r1["requires_confirmation"] is True
+        assert any("renewed=false" in d for d in prev_r1["details"])
+        st_rc1, out_r1 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/confirm",
+            {"preview_id": prev_r1["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_rc1 == 200 and isinstance(out_r1, dict)
+        assert out_r1["renewed"] is False
+        assert out_r1["progress_source"] == "none"
+        assert out_r1["renewal_count"] == 0
+
+        # Emit a file_changed event for T099's expected file so renewal extends the lease
+        backend = _new_backend(
+            state_dir, env["repo_root"], FrozenClock(datetime.now(UTC))
+        )
+        backend.append(
+            EventDraft(
+                timestamp=datetime.now(UTC) + timedelta(seconds=1),
+                actor="fakoli",
+                action="file_changed",
+                target_kind="file",
+                target_id="bin/src/anvil/web.py",
+                payload_json={"file": "bin/src/anvil/web.py", "actor": "fakoli"},
+            )
+        )
+        backend.close()
+
+        st_rp2, prev_r2 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/preview",
+            {"claim_id": claim_id, "lease_minutes": 180},
+            token=token,
+        )
+        assert st_rp2 == 200 and isinstance(prev_r2, dict)
+        assert any("Progress verified" in d for d in prev_r2["details"])
+
+        # Cross-task confirm mismatch is refused cleanly
+        st_mismatch, err_mismatch = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{env['primary_task_id']}/claim/renew/confirm",
+            {"preview_id": prev_r2["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_mismatch == 409 and isinstance(err_mismatch, dict)
+        assert err_mismatch["error"]["code"] == "preview_kind_mismatch"
+
+        # Valid preview -> confirm extends lease and updates claim_telemetry
+        st_rp3, prev_r3 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/preview",
+            {"claim_id": claim_id, "lease_minutes": 180},
+            token=token,
+        )
+        assert st_rp3 == 200 and isinstance(prev_r3, dict)
+        st_rc3, out_r3 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/confirm",
+            {"preview_id": prev_r3["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_rc3 == 200 and isinstance(out_r3, dict)
+        assert out_r3["ok"] is True
+        assert out_r3["claim_id"] == claim_id
+        assert out_r3["renewed"] is True
+        assert out_r3["progress_source"] == "file_changed"
+        assert out_r3["renewal_count"] == 1
+        assert out_r3["last_renewed_at"] == out_r3["last_heartbeat_at"]
+
+        st_insp, insp = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/inspection"
+        )
+        assert st_insp == 200 and isinstance(insp, dict)
+        assert insp["claim_telemetry"]["renewal_count"] == 1
+        assert insp["claim_telemetry"]["last_renewed_at"] == out_r3["last_renewed_at"]
+
+        # Replaying consumed renewal preview returns 409 preview_expired
+        st_replay, err_replay = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/confirm",
+            {"preview_id": prev_r3["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_replay == 409 and isinstance(err_replay, dict)
+        assert err_replay["error"]["code"] == "preview_expired"
+
+        # 3. Create PRD preview -> confirm (starter template + explicit >32KiB markdown)
+        for bad_prd in (
+            {"prd_id": "bad:id", "title": "Nope"},
+            {"prd_id": "create", "title": "Reserved"},
+            {"prd_id": "prd", "title": "Reserved alias"},
+            {"prd_id": "valid-id"},  # missing both title and markdown
+        ):
+            st_bad_prd, _ = _http_json(
+                server,
+                "POST",
+                f"/api/v2/repositories/{repo_id}/prds/create/preview",
+                bad_prd,
+                token=token,
+            )
+            assert st_bad_prd == 400, (bad_prd, st_bad_prd)
+
+        # Duplicate existing PRD -> 409 prd_exists
+        st_dup, err_dup = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            {"prd_id": "v2-spec", "title": "Duplicate"},
+            token=token,
+        )
+        assert st_dup == 409 and isinstance(err_dup, dict)
+        assert err_dup["error"]["code"] == "prd_exists"
+
+        # Case-alias collision on disk (CaseTest.md vs casetest) -> 409 prd_exists
+        (state_dir / "prds" / "CaseTest.md").write_text("# Alias\n", encoding="utf-8")
+        st_alias, err_alias = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            {"prd_id": "casetest", "title": "Case Alias"},
+            token=token,
+        )
+        assert st_alias == 409 and isinstance(err_alias, dict)
+        assert err_alias["error"]["code"] == "prd_exists"
+
+        # Starter template creation
+        st_cp1, prev_p1 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            {"prd_id": "overseer-ui", "title": "Overseer UI", "summary": "Starter PRD."},
+            token=token,
+        )
+        assert st_cp1 == 200 and isinstance(prev_p1, dict)
+        assert prev_p1["requires_confirmation"] is True
+        st_cc1, doc_p1 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/confirm",
+            {"preview_id": prev_p1["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cc1 == 200 and isinstance(doc_p1, dict)
+        assert doc_p1["prd_id"] == "overseer-ui"
+        assert doc_p1["title"] == "Overseer UI"
+        assert doc_p1["status"] == "draft"
+        assert doc_p1["content_available"] is True
+
+        # Explicit >32 KiB markdown body passes web.py MAX_REVISION_BYTES
+        big_summary = "x" * 35_000
+        big_md = _sample_prd_markdown(title="Large Overseer PRD", summary=big_summary)
+        st_cp2, prev_p2 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            {"prd_id": "large-prd", "markdown": big_md},
+            token=token,
+        )
+        assert st_cp2 == 200 and isinstance(prev_p2, dict)
+        st_cc2, doc_p2 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/confirm",
+            {"preview_id": prev_p2["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cc2 == 200 and isinstance(doc_p2, dict)
+        assert doc_p2["prd_id"] == "large-prd"
+        assert doc_p2["source_size_bytes"] == len(big_md.encode("utf-8"))
+
+        # Confirming with another preview after disk race fails closed with 409 prd_exists
+        st_cp3, prev_p3 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            {"prd_id": "race-prd", "title": "Race PRD"},
+            token=token,
+        )
+        assert st_cp3 == 200 and isinstance(prev_p3, dict)
+        prd_source_path(state_dir, "race-prd").write_text("# Race\n", encoding="utf-8")
+        st_cc3, err_cc3 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/confirm",
+            {"preview_id": prev_p3["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cc3 == 409 and isinstance(err_cc3, dict)
+        assert err_cc3["error"]["code"] == "prd_exists"
+
+    # Actor mismatch on claim/renew -> 409 claim_not_owned
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="other-actor") as other_srv:
+        other_token = _csrf_token(other_srv)
+        st_own, err_own = _http_json(
+            other_srv,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/claim/renew/preview",
+            {},
+            token=other_token,
+        )
+        assert st_own == 409 and isinstance(err_own, dict)
+        assert err_own["error"]["code"] == "claim_not_owned"

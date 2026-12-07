@@ -1054,7 +1054,7 @@ def test_v2_refusal_sanitization_legacy_prd_custom_reader_and_sse_cache(
     assert resolve_calls == first_calls
 
     # 5. _truncate_utf8_bytes handles interior invalid UTF-8 without quadratic drop
-    mixed = b"header\xff" + (b"y" * 200) + "🚀".encode("utf-8")
+    mixed = b"header\xff" + (b"y" * 200) + "🚀".encode()
     clipped, was_clipped = api_reads._truncate_utf8_bytes(mixed, len(mixed) - 2)
     assert was_clipped is True
     assert clipped.startswith("header\ufffdyyyyy")
@@ -1178,3 +1178,288 @@ def test_v2_settings_and_harnesses_read_probes(
         dumped_scrub = json.dumps(scrubbed)
         assert "sk-ant-hand-edited-secret-1234" not in dumped_scrub
         assert "AKIAIOSFODNN7EXAMPLE" not in dumped_scrub
+
+
+def test_v2_claim_telemetry_conflicts_and_merge_check_reads(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ANVIL_STATE_LAYOUT", raising=False)
+    monkeypatch.delenv("ANVIL_ROOT", raising=False)
+    monkeypatch.delenv("ANVIL_PRD", raising=False)
+
+    clock = FrozenClock(datetime(2026, 12, 7, 10, 0, tzinfo=UTC))
+    repo_dir = tmp_path / "telemetry-repo"
+    _init_git_repo(repo_dir)
+    (repo_dir / "Cargo.toml").write_text("[package]\nname = \"demo\"\n", encoding="utf-8")
+    _git(repo_dir, "add", "Cargo.toml")
+    _git(repo_dir, "commit", "-m", "add cargo manifest")
+
+    state_dir = _resolve_state_dir(repo_dir)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    backend = _new_backend(state_dir, repo_dir, clock)
+    _seed_project(backend, "proj-tel", "Telemetry Repo")
+    backend.close()
+
+    _ingest_prd(
+        repo_dir,
+        state_dir,
+        prd_id="default",
+        title="Telemetry PRD",
+        markdown=(
+            "# Telemetry PRD\n\n## Summary\nTelemetry & conflicts.\n\n## Goals\n- Track leases.\n\n"
+            "## Requirements\n- R001: Leases.\n\n## Open Questions\nNone.\n\n"
+            "## Features\n\n### F001: Core\n**Requirements:** R001\nCore.\n\n"
+            "## Tasks\n\n### T001: Primary work\n**Feature:** F001\nPrimary.\n\n"
+            "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `pytest -q`\n\n"
+            "### T002: Sibling work\n**Feature:** F001\nSibling.\n\n"
+            "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `pytest -q`\n\n"
+            "### T003: Unclaimed work\n**Feature:** F001\nUnclaimed.\n\n"
+            "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    _ingest_prd(
+        repo_dir,
+        state_dir,
+        prd_id="other",
+        title="Other PRD",
+        markdown=(
+            "# Other PRD\n\n## Summary\nOther.\n\n## Goals\n- Separate.\n\n"
+            "## Requirements\n- R001: Other.\n\n## Open Questions\nNone.\n\n"
+            "## Features\n\n### F001: Other\n**Requirements:** R001\nOther.\n\n"
+            "## Tasks\n\n### T001: Other task\n**Feature:** F001\nOther.\n\n"
+            "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+
+    backend = _new_backend(state_dir, repo_dir, clock)
+    for tid in ("T001", "T002", "T003", "other:T001"):
+        _promote_task_ready(backend, tid)
+
+    # Persist a conflict group involving T001 and T002
+    backend.append(
+        _event(
+            "conflict_group.upserted",
+            {
+                "id": "CG-T001-T002",
+                "name": "Shared Cargo surface",
+                "task_ids": ["T001", "T002"],
+                "reason": f"Overlapping files in {repo_dir}/Cargo.toml",
+            },
+            kind="conflict_group",
+            target="CG-T001-T002",
+        )
+    )
+
+    # Create git branches for T001 and T002 with a shared surface + textual conflict
+    _git(repo_dir, "checkout", "-b", "agent/t001")
+    (repo_dir / "README.md").write_text("# Test Repo\nLine from T001\n", encoding="utf-8")
+    (repo_dir / "Cargo.toml").write_text("[package]\nname = \"demo\"\nversion = \"0.1.1\"\n", encoding="utf-8")
+    _git(repo_dir, "add", "README.md", "Cargo.toml")
+    _git(repo_dir, "commit", "-m", "t001 changes")
+    _git(repo_dir, "checkout", "main")
+
+    _git(repo_dir, "checkout", "-b", "agent/t002")
+    (repo_dir / "README.md").write_text("# Test Repo\nConflicting line from T002\n", encoding="utf-8")
+    _git(repo_dir, "add", "README.md")
+    _git(repo_dir, "commit", "-m", "t002 changes")
+    _git(repo_dir, "checkout", "main")
+
+    # Claim T001 once, record stale progress, release it, then re-claim under fakoli
+    monkeypatch.setenv("ANVIL_SESSION_ID", "old-sess")
+    mgr_old = ClaimManager(backend, clock, actor="old-agent", project_root=repo_dir)
+    old_claim = mgr_old.claim("T001").claim
+    clock.advance(seconds=15)
+    backend.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="old-agent",
+            action="progress.noted",
+            target_kind="task",
+            target_id="T001",
+            payload_json={
+                "task_id": "T001",
+                "actor": "old-agent",
+                "notes": "stale phase",
+                "noted_at": clock.now().isoformat(),
+                "phase": "stale-phase-should-not-leak",
+            },
+        )
+    )
+    clock.advance(seconds=15)
+    mgr_old.release(old_claim.id, reason="hand off")
+
+    clock.advance(seconds=30)
+    monkeypatch.setenv("ANVIL_SESSION_ID", "sess-t001")
+    mgr_t1 = ClaimManager(backend, clock, actor="fakoli", project_root=repo_dir)
+    claim_t1 = mgr_t1.claim("T001", branch="agent/t001", expected_files=["README.md"]).claim
+
+    # Renew T001 twice and emit two progress.noted phases
+    clock.advance(seconds=60)
+    backend.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="fakoli",
+            action="progress.noted",
+            target_kind="task",
+            target_id="T001",
+            payload_json={
+                "task_id": "T001",
+                "actor": "fakoli",
+                "notes": "starting impl",
+                "noted_at": clock.now().isoformat(),
+                "phase": "implementing",
+            },
+        )
+    )
+    backend.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="fakoli",
+            action="file_changed",
+            target_kind="file",
+            target_id="README.md",
+            payload_json={"file": "README.md", "actor": "fakoli"},
+        )
+    )
+    clock.advance(seconds=60)
+    assert mgr_t1.renew_with_result(claim_t1.id).renewed is True
+    clock.advance(seconds=60)
+    backend.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="fakoli",
+            action="progress.noted",
+            target_kind="task",
+            target_id="T001",
+            payload_json={
+                "task_id": "T001",
+                "actor": "fakoli",
+                "notes": "running tests",
+                "noted_at": clock.now().isoformat(),
+                "phase": "testing",
+            },
+        )
+    )
+    backend.append(
+        EventDraft(
+            timestamp=clock.now(),
+            actor="fakoli",
+            action="file_changed",
+            target_kind="file",
+            target_id="README.md",
+            payload_json={"file": "README.md", "actor": "fakoli"},
+        )
+    )
+    clock.advance(seconds=60)
+    assert mgr_t1.renew_with_result(claim_t1.id).renewed is True
+    latest_claim_t1 = backend.get_claim(claim_t1.id)
+    assert latest_claim_t1 is not None
+
+    # Claim T002 on sibling branch with 0 renewals
+    monkeypatch.setenv("ANVIL_SESSION_ID", "sess-t002")
+    mgr_t2 = ClaimManager(backend, clock, actor="codex", project_root=repo_dir)
+    mgr_t2.claim("T002", branch="agent/t002")
+    monkeypatch.delenv("ANVIL_SESSION_ID", raising=False)
+    backend.close()
+
+    config_path = tmp_path / "web-tel.json"
+    repo_entry = web.enroll_repository(config_path, repo_dir).model_copy(
+        update={
+            "reader_argv": [sys.executable, "-I", "-m", "anvil.cli", "project", "snapshot", "--json"],
+        }
+    )
+    web.save_config(config_path, web.WebConfig(repositories=[repo_entry]))
+
+    with _running_v2_server(config_path, allow_writes=True, actor="fakoli") as server:
+        # 1. Snapshot claim_telemetry
+        st_snap, snap = _http_get(server, f"/api/v2/repositories/{repo_entry.id}/snapshot")
+        assert st_snap == 200, snap
+        telemetry = snap["claim_telemetry"]
+        assert set(telemetry.keys()) == {"default:T001", "default:T002"}
+        t1_tel = telemetry["default:T001"]
+        assert t1_tel["claim_id"] == claim_t1.id
+        assert t1_tel["claimed_by"] == "fakoli"
+        assert t1_tel["session_id"] == "sess-t001"
+        assert t1_tel["created_at"] == latest_claim_t1.created_at.isoformat()
+        assert t1_tel["lease_expires_at"] == latest_claim_t1.lease_expires_at.isoformat()
+        assert t1_tel["last_heartbeat_at"] == latest_claim_t1.last_heartbeat_at.isoformat()
+        assert t1_tel["renewal_count"] == 2
+        assert t1_tel["last_renewed_at"] == latest_claim_t1.last_heartbeat_at.isoformat()
+        assert t1_tel["latest_progress_phase"] == "testing"
+
+        t2_tel = telemetry["default:T002"]
+        assert t2_tel["claimed_by"] == "codex"
+        assert t2_tel["renewal_count"] == 0
+        assert t2_tel["last_renewed_at"] is None
+        assert t2_tel["latest_progress_phase"] is None
+
+        # 2. Task inspection claim_telemetry (active vs unclaimed)
+        st_insp, insp = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/tasks/default/T001/inspection"
+        )
+        assert st_insp == 200
+        assert insp["claim_telemetry"] == t1_tel
+
+        st_unclaimed, insp_unclaimed = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/tasks/default/T003/inspection"
+        )
+        assert st_unclaimed == 200
+        assert insp_unclaimed["claim_telemetry"] is None
+
+        # 3. Conflicts read endpoint (all + filtered by prd_id + validation errors)
+        st_conf, conf = _http_get(server, f"/api/v2/repositories/{repo_entry.id}/conflicts")
+        assert st_conf == 200, conf
+        assert conf["count"] == 1
+        assert conf["conflict_groups"][0]["id"] == "CG-T001-T002"
+        assert sorted(conf["conflict_groups"][0]["active_task_ids"]) == ["T001", "T002"]
+        assert str(repo_dir) not in json.dumps(conf)
+        assert len(conf["active_claims"]) == 2
+        assert all("worktree_path" not in item for item in conf["active_claims"])
+
+        st_conf_other, conf_other = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/conflicts?prd_id=other"
+        )
+        assert st_conf_other == 200
+        assert conf_other["count"] == 0
+        assert conf_other["active_claims"] == []
+
+        st_conf_missing, _ = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/conflicts?prd_id=does-not-exist"
+        )
+        assert st_conf_missing == 404
+
+        st_conf_bad, _ = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/conflicts?prd_id=bad:id"
+        )
+        assert st_conf_bad == 400
+
+        # 4. Merge-check read endpoint (clean against main, detects sibling conflict + unclaimed 200)
+        st_mc, mc = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/tasks/default/T001/merge-check"
+        )
+        assert st_mc == 200, mc
+        assert mc["available"] is True
+        assert mc["ok"] is True
+        assert mc["branch"] == "agent/t001"
+        assert mc["base_ref"] == "main"
+        assert mc["behind_count"] == 0
+        assert mc["has_conflicts"] is False
+        assert mc["siblings"]["probed"] == 1
+        assert mc["siblings"]["conflicts"][0]["branch"] == "agent/t002"
+        assert mc["siblings"]["conflicts"][0]["files"] == ["README.md"]
+
+        st_mc_unclaimed, mc_unclaimed = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/tasks/default/T003/merge-check"
+        )
+        assert st_mc_unclaimed == 200
+        assert mc_unclaimed["available"] is False
+        assert mc_unclaimed["ok"] is False
+
+        st_mc_missing, _ = _http_get(
+            server, f"/api/v2/repositories/{repo_entry.id}/tasks/default/T999/merge-check"
+        )
+        assert st_mc_missing == 404
