@@ -119,8 +119,11 @@ describe("ReviewInbox cross-repo navigation", () => {
             writable: true,
           },
           snapshot: {
-            prds: [{ ref: { prd_id: "default" }, title: "Alpha", status: "approved" }],
-            tasks: [],
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Alpha", status: "approved" }],
+              features: [],
+              tasks: [],
+            },
           },
           task_revisions: {},
           task_editability: {},
@@ -141,22 +144,25 @@ describe("ReviewInbox cross-repo navigation", () => {
             writable: true,
           },
           snapshot: {
-            prds: [
-              { ref: { prd_id: "default" }, title: "Default", status: "approved" },
-              { ref: { prd_id: "mobile" }, title: "Mobile App", status: "reviewed" },
-            ],
-            tasks: [
-              {
-                ref: { prd_id: "mobile", task_id: "T010" },
-                local_id: "T010",
-                prd_ref: { prd_id: "mobile" },
-                title: "Verify menu bar notification",
-                status: "needs_review",
-                priority: "high",
-                dependency_refs: [],
-                acceptance_criteria: [],
-              },
-            ],
+            payload: {
+              prds: [
+                { ref: { prd_id: "default" }, title: "Default", status: "approved" },
+                { ref: { prd_id: "mobile" }, title: "Mobile App", status: "reviewed" },
+              ],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "mobile", task_id: "T010" },
+                  local_id: "T010",
+                  prd_ref: { prd_id: "mobile" },
+                  title: "Verify menu bar notification",
+                  status: "needs_review",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+              ],
+            },
           },
           task_revisions: { "mobile:T010": 3 },
           task_editability: {},
@@ -188,13 +194,61 @@ describe("ReviewInbox cross-repo navigation", () => {
           git_diff: { available: true, files_changed_count: 2 },
         });
       }
+      if (url.includes(`/repositories/${REPO_A}/bundles`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_A,
+          project_id: "proj-a",
+          plans: [
+            {
+              bundle_id: "STALE-A-BUNDLE",
+              status: "planned",
+              counts: { total: 1, runnable: 1, pending_review: 0, completed: 0 },
+              coordinator: {},
+            },
+          ],
+          truncated: false,
+          pagination: {},
+        });
+      }
+      if (url.includes(`/repositories/${REPO_B}/bundles`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_B,
+          project_id: "proj-b",
+          plans: [],
+          truncated: false,
+          pagination: {},
+        });
+      }
+      if (url.includes(`/repositories/${REPO_B}/prds/mobile`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_B,
+          prd_id: "mobile",
+          title: "Mobile App",
+          status: "reviewed",
+          revision: 2,
+          is_default: false,
+          content_available: true,
+          decisions: [],
+          counts_by_kind: {},
+          markdown: "# Mobile PRD\n[NEEDS DECISION]",
+        });
+      }
       return jsonResponse({});
     });
 
     const client = new AnvilApiClient({ fetchImpl: fetchMock });
     render(<App client={client} createEventSource={passiveSource} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Review Inbox/i }));
+    // Open Bundles lens on REPO_A so STALE-A-BUNDLE is cached
+    fireEvent.click(await screen.findByRole("button", { name: "Bundles" }));
+    await waitFor(() => {
+      expect(screen.getByText("STALE-A-BUNDLE")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Review Inbox/i }));
     await waitFor(() => {
       expect(screen.getByText(/offline-repo/)).toBeTruthy();
       expect(screen.getByText("Verify menu bar notification")).toBeTruthy();
@@ -206,6 +260,19 @@ describe("ReviewInbox cross-repo navigation", () => {
     await waitFor(() => {
       expect(screen.getByText("Delivered menu bar hook.")).toBeTruthy();
       expect((screen.getByLabelText("Active PRD") as HTMLSelectElement).value).toBe("mobile");
+    });
+
+    // Switching to Bundles lens must NOT show REPO_A's STALE-A-BUNDLE
+    fireEvent.click(screen.getByRole("button", { name: "Bundles" }));
+    await waitFor(() => {
+      expect(screen.queryByText("STALE-A-BUNDLE")).toBeNull();
+    });
+
+    // Jump via decision item -> opens PRD editor view directly
+    fireEvent.click(screen.getByRole("button", { name: /Review Inbox/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Pick packaging signed team/ }));
+    await waitFor(() => {
+      expect(screen.getByText(/# Mobile PRD/)).toBeTruthy();
     });
   });
 });

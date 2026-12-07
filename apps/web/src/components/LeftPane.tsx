@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ParsedSnapshot, TaskEntry, WorkflowActionEntry } from "../api/snapshotTypes";
 import { ColumnsView } from "./ColumnsView";
 import { DependencyGraph } from "./DependencyGraph";
@@ -7,6 +7,7 @@ import { StagesView } from "./StagesView";
 export type LeftViewMode = "stages" | "columns" | "graph";
 
 export interface LeftPaneProps {
+  repositoryId: string | null;
   repositoryLabel: string;
   parsedSnapshot: ParsedSnapshot | null;
   taskRevisions: Record<string, number>;
@@ -25,6 +26,7 @@ export interface LeftPaneProps {
 }
 
 export function LeftPane({
+  repositoryId,
   repositoryLabel,
   parsedSnapshot,
   taskRevisions,
@@ -39,6 +41,10 @@ export function LeftPane({
 }: LeftPaneProps) {
   const [viewMode, setViewMode] = useState<LeftViewMode>("stages");
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    setQuery("");
+  }, [repositoryId, selectedPrdId]);
 
   const prds = parsedSnapshot?.prds ?? [];
   const activePrd = prds.find((item) => item.prd_id === selectedPrdId) ?? prds[0] ?? null;

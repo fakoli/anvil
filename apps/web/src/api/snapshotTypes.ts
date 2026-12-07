@@ -117,7 +117,8 @@ export function parseSnapshotData(
   snapshotObj: Record<string, unknown>,
   workflowObj: Record<string, unknown>,
 ): ParsedSnapshot {
-  const rawPrds = Array.isArray(snapshotObj.prds) ? snapshotObj.prds : [];
+  const payloadObj = asRecord(snapshotObj.payload) ?? snapshotObj;
+  const rawPrds = Array.isArray(payloadObj.prds) ? payloadObj.prds : [];
   const prds: PrdEntry[] = [];
   for (const item of rawPrds) {
     const rec = asRecord(item);
@@ -131,12 +132,12 @@ export function parseSnapshotData(
     }
     prds.push({
       prd_id: prdId,
-      title: asString(rec.title, prdId),
+      title: asString(rec.title) || prdId,
       status: asString(rec.status, "draft"),
     });
   }
 
-  const rawFeatures = Array.isArray(snapshotObj.features) ? snapshotObj.features : [];
+  const rawFeatures = Array.isArray(payloadObj.features) ? payloadObj.features : [];
   const features: FeatureEntry[] = [];
   for (const item of rawFeatures) {
     const rec = asRecord(item);
@@ -153,12 +154,12 @@ export function parseSnapshotData(
     features.push({
       feature_id: featureId,
       prd_id: prdId,
-      title: asString(rec.title, featureId),
+      title: asString(rec.title) || featureId,
       status: asString(rec.status, "proposed"),
     });
   }
 
-  const rawTasks = Array.isArray(snapshotObj.tasks) ? snapshotObj.tasks : [];
+  const rawTasks = Array.isArray(payloadObj.tasks) ? payloadObj.tasks : [];
   const tasks: TaskEntry[] = [];
   for (const item of rawTasks) {
     const rec = asRecord(item);
@@ -197,7 +198,7 @@ export function parseSnapshotData(
       prd_id: prdId,
       task_id: taskId,
       feature_id: asString(featureRef?.feature_id) || null,
-      title: asString(rec.title, taskId),
+      title: asString(rec.title) || taskId,
       status: asString(rec.status, "proposed"),
       priority: asString(rec.priority, "medium"),
       dependencies: deps,

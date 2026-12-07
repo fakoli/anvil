@@ -127,8 +127,11 @@ export function ColumnsView({
             className={`kanban-column ${isOver ? "is-drop-target" : ""}`}
             aria-label={`${column.label} column`}
             onDragOver={(e) => handleDragOver(e, column.id)}
-            onDragLeave={() => {
-              if (dragOverCol === column.id) {
+            onDragLeave={(e) => {
+              if (
+                dragOverCol === column.id &&
+                !e.currentTarget.contains(e.relatedTarget as Node | null)
+              ) {
                 setDragOverCol(null);
               }
             }}

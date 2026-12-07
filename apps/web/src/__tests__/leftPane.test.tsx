@@ -76,42 +76,45 @@ describe("LeftPane, PRD selector, StagesView, and BundlesLens", () => {
             writable: true,
           },
           snapshot: {
-            prds: [
-              { ref: { prd_id: "default" }, title: "Main Spec", status: "approved" },
-              { ref: { prd_id: "ui" }, title: "UI Spec", status: "reviewed" },
-            ],
-            tasks: [
-              {
-                ref: { prd_id: "default", task_id: "T001" },
-                local_id: "T001",
-                prd_ref: { prd_id: "default" },
-                title: "API v2 read projections",
-                status: "needs_review",
-                priority: "high",
-                dependency_refs: [],
-                acceptance_criteria: [],
-              },
-              {
-                ref: { prd_id: "default", task_id: "T002" },
-                local_id: "T002",
-                prd_ref: { prd_id: "default" },
-                title: "Archive cleanup",
-                status: "done",
-                priority: "low",
-                dependency_refs: [],
-                acceptance_criteria: [],
-              },
-              {
-                ref: { prd_id: "ui", task_id: "U001" },
-                local_id: "U001",
-                prd_ref: { prd_id: "ui" },
-                title: "UI left rail",
-                status: "ready",
-                priority: "high",
-                dependency_refs: [],
-                acceptance_criteria: [],
-              },
-            ],
+            payload: {
+              prds: [
+                { ref: { prd_id: "default" }, title: "Main Spec", status: "approved" },
+                { ref: { prd_id: "ui" }, title: "UI Spec", status: "reviewed" },
+              ],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "T001" },
+                  local_id: "T001",
+                  prd_ref: { prd_id: "default" },
+                  title: "API v2 read projections",
+                  status: "needs_review",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+                {
+                  ref: { prd_id: "default", task_id: "T002" },
+                  local_id: "T002",
+                  prd_ref: { prd_id: "default" },
+                  title: "Archive cleanup",
+                  status: "done",
+                  priority: "low",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+                {
+                  ref: { prd_id: "ui", task_id: "U001" },
+                  local_id: "U001",
+                  prd_ref: { prd_id: "ui" },
+                  title: "UI left rail",
+                  status: "ready",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+              ],
+            },
           },
           task_revisions: { "default:T001": 2, "default:T002": 1, "ui:U001": 1 },
           task_editability: {},
@@ -197,21 +200,23 @@ describe("LeftPane, PRD selector, StagesView, and BundlesLens", () => {
     fireEvent.click(screen.getByRole("button", { name: /Done & Closed/i }));
     expect(screen.getByText("Archive cleanup")).toBeTruthy();
 
-    // Filter tasks by text
-    const filter = screen.getByPlaceholderText("Filter tasks...");
+    // Filter tasks by text, then switch PRD -> filter resets cleanly
+    const filter = screen.getByPlaceholderText("Filter tasks...") as HTMLInputElement;
     fireEvent.change(filter, { target: { value: "cleanup" } });
     expect(screen.queryByText("API v2 read projections")).toBeNull();
     expect(screen.getByText("Archive cleanup")).toBeTruthy();
-    fireEvent.change(filter, { target: { value: "" } });
 
-    // Select T001 -> loads right pane
+    // Select T001 first by clearing filter
+    fireEvent.change(filter, { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: /T001/ }));
     await waitFor(() => {
       expect(screen.getByText("Backend read endpoints")).toBeTruthy();
     });
 
-    // Switch PRD -> clears stale T001 inspection immediately and loads UI PRD tasks
+    // Apply filter again before switching PRD -> query resets and stale inspection clears
+    fireEvent.change(filter, { target: { value: "nomatch" } });
     fireEvent.change(screen.getByLabelText("Active PRD"), { target: { value: "ui" } });
+    expect(filter.value).toBe("");
     expect(screen.queryByText("Backend read endpoints")).toBeNull();
     expect(screen.getByText("UI left rail")).toBeTruthy();
 

@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { ActionConfirmation, PreviewResponseV2 } from "../api/schema.generated";
 
 export interface ActionConfirmModalProps {
   preview: PreviewResponseV2 | null;
   busy?: boolean;
+  confirmDisabled?: boolean;
   error?: string | null;
   onCancel: () => void;
   onConfirm: (payload: {
@@ -12,24 +13,44 @@ export interface ActionConfirmModalProps {
     confirmed: true;
     reason?: string;
     resolution?: ActionConfirmation["resolution"];
+    duplicate_of?: string;
   }) => void;
 }
 
 export function ActionConfirmModal({
   preview,
   busy = false,
+  confirmDisabled = false,
   error = null,
   onCancel,
   onConfirm,
 }: ActionConfirmModalProps) {
   const [reason, setReason] = useState("");
   const [resolution, setResolution] = useState<string>("");
+  const [duplicateOf, setDuplicateOf] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
+  const reasonRef = useRef<HTMLTextAreaElement | null>(null);
+  const resolutionRef = useRef<HTMLSelectElement | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     setReason("");
     setResolution(preview?.resolutions?.[0]?.id ?? "");
+    setDuplicateOf("");
     setValidationError(null);
+  }, [preview]);
+
+  useEffect(() => {
+    if (!preview) {
+      return;
+    }
+    if (preview.resolutions && preview.resolutions.length > 0 && resolutionRef.current) {
+      resolutionRef.current.focus();
+    } else if (preview.requires_reason && reasonRef.current) {
+      reasonRef.current.focus();
+    } else {
+      confirmButtonRef.current?.focus();
+    }
   }, [preview]);
 
   useEffect(() => {
@@ -52,15 +73,22 @@ export function ActionConfirmModal({
 
   const requiresReason = preview.requires_reason === true;
   const resolutions = preview.resolutions ?? [];
+  const isDuplicateResolution = resolutions.length > 0 && resolution === "duplicate";
+  const isFormDisabled = busy || confirmDisabled;
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (busy) {
+    if (busy || confirmDisabled) {
       return;
     }
     const trimmedReason = reason.trim();
     if (requiresReason && !trimmedReason) {
       setValidationError("Please enter a concise reason before confirming.");
+      return;
+    }
+    const trimmedDuplicate = duplicateOf.trim();
+    if (isDuplicateResolution && !trimmedDuplicate) {
+      setValidationError("Please enter the task ID that this task duplicates.");
       return;
     }
     setValidationError(null);
@@ -71,6 +99,7 @@ export function ActionConfirmModal({
       ...(resolutions.length > 0 && resolution
         ? { resolution: resolution as ActionConfirmation["resolution"] }
         : {}),
+      ...(isDuplicateResolution && trimmedDuplicate ? { duplicate_of: trimmedDuplicate } : {}),
     });
   };
 
@@ -110,11 +139,20 @@ export function ActionConfirmModal({
                 Resolution
               </label>
               <select
+                ref={resolutionRef}
                 id="modal-resolution-select"
                 className="modal-input"
                 value={resolution}
-                disabled={busy}
-                onChange={(e) => setResolution(e.target.value)}
+                disabled={isFormDisabled}
+                onChange={(e) => {
+                  setResolution(e.target.value);
+                  if (e.target.value !== "duplicate") {
+                    setDuplicateOf("");
+                  }
+                  if (validationError) {
+                    setValidationError(null);
+                  }
+                }}
               >
                 {resolutions.map((item) => (
                   <option key={item.id} value={item.id}>
@@ -125,17 +163,40 @@ export function ActionConfirmModal({
             </div>
           )}
 
+          {isDuplicateResolution && (
+            <div className="modal-field">
+              <label htmlFor="modal-duplicate-input" className="modal-label">
+                Duplicate of task ID (required)
+              </label>
+              <input
+                id="modal-duplicate-input"
+                type="text"
+                className="modal-input"
+                value={duplicateOf}
+                disabled={isFormDisabled}
+                placeholder="e.g. T001"
+                onChange={(e) => {
+                  setDuplicateOf(e.target.value);
+                  if (validationError) {
+                    setValidationError(null);
+                  }
+                }}
+              />
+            </div>
+          )}
+
           {requiresReason && (
             <div className="modal-field">
               <label htmlFor="modal-reason-input" className="modal-label">
                 Reason (required)
               </label>
               <textarea
+                ref={reasonRef}
                 id="modal-reason-input"
                 className="modal-input"
                 rows={3}
                 value={reason}
-                disabled={busy}
+                disabled={isFormDisabled}
                 placeholder="Explain why this change should be applied..."
                 onChange={(e) => {
                   setReason(e.target.value);
@@ -143,7 +204,6 @@ export function ActionConfirmModal({
                     setValidationError(null);
                   }
                 }}
-                autoFocus
               />
             </div>
           )}
@@ -158,7 +218,12 @@ export function ActionConfirmModal({
             <button type="button" className="btn-secondary" disabled={busy} onClick={onCancel}>
               Cancel
             </button>
-            <button type="submit" className="btn-primary" disabled={busy}>
+            <button
+              ref={confirmButtonRef}
+              type="submit"
+              className="btn-primary"
+              disabled={isFormDisabled}
+            >
               {busy ? "Applying..." : "Confirm"}
             </button>
           </div>

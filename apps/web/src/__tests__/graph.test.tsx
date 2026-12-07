@@ -28,6 +28,13 @@ describe("DependencyGraph", () => {
       // Cycle pair must render cleanly without infinite loops
       makeTask("TCYCLE1", ["TCYCLE2"]),
       makeTask("TCYCLE2", ["TCYCLE1"]),
+      {
+        ...makeTask("T004", ["T001"], "drafted"),
+        dependencies: [
+          { prd_id: "default", task_id: "T001", key: "default:T001" },
+          { prd_id: "other", task_id: "T099", key: "other:T099" },
+        ],
+      },
     ];
 
     const { container } = render(
@@ -40,9 +47,10 @@ describe("DependencyGraph", () => {
 
     expect(screen.getByRole("region", { name: "Task dependency graph" })).toBeTruthy();
     const edges = container.querySelectorAll("path.dag-edge");
-    expect(edges.length).toBe(4);
+    expect(edges.length).toBe(5);
     const highlighted = container.querySelectorAll("path.dag-edge.is-highlighted");
     expect(highlighted.length).toBe(2);
+    expect(screen.getByText("ext: other:T099")).toBeTruthy();
 
     const t1 = screen.getByRole("button", { name: /T001/ });
     const t3 = screen.getByRole("button", { name: /T003/ });

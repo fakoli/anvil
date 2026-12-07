@@ -97,19 +97,22 @@ describe("App shell", () => {
             writable: true,
           },
           snapshot: {
-            prds: [{ ref: { prd_id: "default" }, title: "Core PRD", status: "approved" }],
-            tasks: [
-              {
-                ref: { prd_id: "default", task_id: "T001" },
-                local_id: "T001",
-                prd_ref: { prd_id: "default" },
-                title: `Task at ${observedAt}`,
-                status: "ready",
-                priority: "high",
-                dependency_refs: [],
-                acceptance_criteria: ["Clean shell"],
-              },
-            ],
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Core PRD", status: "approved" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "T001" },
+                  local_id: "T001",
+                  prd_ref: { prd_id: "default" },
+                  title: `Task at ${observedAt}`,
+                  status: "ready",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: ["Clean shell"],
+                },
+              ],
+            },
           },
           task_revisions: { "default:T001": 1 },
           task_editability: {},
@@ -260,19 +263,22 @@ describe("App shell", () => {
             writable: true,
           },
           snapshot: {
-            prds: [{ ref: { prd_id: "default" }, title: "Beta PRD", status: "approved" }],
-            tasks: [
-              {
-                ref: { prd_id: "default", task_id: "TB1" },
-                local_id: "TB1",
-                prd_ref: { prd_id: "default" },
-                title: "Beta task marker",
-                status: "ready",
-                priority: "medium",
-                dependency_refs: [],
-                acceptance_criteria: [],
-              },
-            ],
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Beta PRD", status: "approved" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "TB1" },
+                  local_id: "TB1",
+                  prd_ref: { prd_id: "default" },
+                  title: "Beta task marker",
+                  status: "ready",
+                  priority: "medium",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+              ],
+            },
           },
           task_revisions: { "default:TB1": 1 },
           task_editability: {},
@@ -314,19 +320,22 @@ describe("App shell", () => {
             writable: true,
           },
           snapshot: {
-            prds: [{ ref: { prd_id: "default" }, title: "Alpha PRD", status: "draft" }],
-            tasks: [
-              {
-                ref: { prd_id: "default", task_id: "TA1" },
-                local_id: "TA1",
-                prd_ref: { prd_id: "default" },
-                title: "Stale alpha marker",
-                status: "ready",
-                priority: "medium",
-                dependency_refs: [],
-                acceptance_criteria: [],
-              },
-            ],
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Alpha PRD", status: "draft" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "TA1" },
+                  local_id: "TA1",
+                  prd_ref: { prd_id: "default" },
+                  title: "Stale alpha marker",
+                  status: "ready",
+                  priority: "medium",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+              ],
+            },
           },
           task_revisions: {},
           task_editability: {},
@@ -336,5 +345,175 @@ describe("App shell", () => {
     });
     expect(screen.getByText("Beta task marker")).toBeTruthy();
     expect(screen.queryByText("Stale alpha marker")).toBeNull();
+  });
+
+  it("discards stale task inspections on rapid switches and clears failed target instead of leaving previous data", async () => {
+    let resolveSlowT1: ((res: Response) => void) | null = null;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/catalog")) {
+        return jsonResponse({
+          api_version: "2.0",
+          machine: { id: "local", kind: "local", label: "dev" },
+          repositories: [
+            {
+              id: REPO_ID,
+              label: "anvil",
+              project_id: "anvil-ui-v2",
+              expected_schema_version: 28,
+              native_writer: true,
+              writable: true,
+            },
+          ],
+          workflow: { enabled: true, actor: "operator", reason: null },
+          csrf_token: "tok",
+        });
+      }
+      if (url.endsWith("/api/v2/inbox")) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          summary: {
+            repositories_total: 1,
+            repositories_ok: 1,
+            repositories_failed: 0,
+            needs_review_count: 0,
+            decision_count: 0,
+          },
+          tasks: [],
+          decisions: [],
+          repository_errors: [],
+        });
+      }
+      if (url.includes(`/repositories/${REPO_ID}/snapshot`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          machine: { id: "local", kind: "local", label: "dev" },
+          repository: {
+            id: REPO_ID,
+            label: "anvil",
+            project_id: "anvil-ui-v2",
+            expected_schema_version: 28,
+            native_writer: true,
+            writable: true,
+          },
+          snapshot: {
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Main", status: "approved" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "T001" },
+                  local_id: "T001",
+                  prd_ref: { prd_id: "default" },
+                  title: "First task",
+                  status: "ready",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+                {
+                  ref: { prd_id: "default", task_id: "T002" },
+                  local_id: "T002",
+                  prd_ref: { prd_id: "default" },
+                  title: "Second task",
+                  status: "ready",
+                  priority: "medium",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+                {
+                  ref: { prd_id: "default", task_id: "T003" },
+                  local_id: "T003",
+                  prd_ref: { prd_id: "default" },
+                  title: "Failing task",
+                  status: "ready",
+                  priority: "medium",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+              ],
+            },
+          },
+          task_revisions: { "default:T001": 1, "default:T002": 1, "default:T003": 1 },
+          task_editability: {},
+          workflow: { enabled: true, versions: {}, actions: {} },
+        });
+      }
+      if (url.includes(`/tasks/default/T001/inspection`)) {
+        return new Promise<Response>((resolve) => {
+          resolveSlowT1 = resolve;
+        });
+      }
+      if (url.includes(`/tasks/default/T002/inspection`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_ID,
+          prd_id: "default",
+          task_id: "T002",
+          stored_task_id: "T002",
+          revision: 1,
+          editable: true,
+          task: { id: "T002", title: "Second task", status: "ready", description: "Detail T002" },
+          actions: [],
+          execution: {},
+          evidence: null,
+          attempt_view: {},
+          evidence_preflight: {},
+          reviews: [],
+          git_diff: { available: false, files_changed_count: 0 },
+        });
+      }
+      if (url.includes(`/tasks/default/T003/inspection`)) {
+        return jsonResponse(
+          { ok: false, error: { code: "not_found", message: "T003 missing" } },
+          404,
+        );
+      }
+      return jsonResponse({});
+    });
+
+    const client = new AnvilApiClient({ fetchImpl: fetchMock });
+    render(<App client={client} createEventSource={() => new ControlledEventSource()} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /T001/ }));
+    fireEvent.click(screen.getByRole("button", { name: /T002/ }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Detail T002")).toBeTruthy();
+    });
+
+    // Late response for T001 must not overwrite T002
+    await act(async () => {
+      resolveSlowT1?.(
+        jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_ID,
+          prd_id: "default",
+          task_id: "T001",
+          stored_task_id: "T001",
+          revision: 1,
+          editable: true,
+          task: { id: "T001", title: "First task", status: "ready", description: "Stale T001" },
+          actions: [],
+          execution: {},
+          evidence: null,
+          attempt_view: {},
+          evidence_preflight: {},
+          reviews: [],
+          git_diff: { available: false, files_changed_count: 0 },
+        }),
+      );
+    });
+    expect(screen.getByText("Detail T002")).toBeTruthy();
+    expect(screen.queryByText("Stale T001")).toBeNull();
+
+    // Selecting failing T003 clears T002 immediately and displays the error
+    fireEvent.click(screen.getByRole("button", { name: /T003/ }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("T003 missing");
+    });
+    expect(screen.queryByText("Detail T002")).toBeNull();
   });
 });

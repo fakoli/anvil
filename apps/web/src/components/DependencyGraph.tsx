@@ -10,7 +10,7 @@ export interface DependencyGraphProps {
 
 const COL_WIDTH = 200;
 const COL_GAP = 56;
-const NODE_HEIGHT = 64;
+const NODE_HEIGHT = 74;
 const ROW_GAP = 16;
 const PAD = 20;
 
@@ -34,6 +34,7 @@ interface GraphEdge {
 function buildLayout(tasks: TaskEntry[]): {
   nodes: PositionedNode[];
   edges: GraphEdge[];
+  externalDepsByKey: Map<string, string[]>;
   width: number;
   height: number;
 } {
@@ -115,14 +116,20 @@ function buildLayout(tasks: TaskEntry[]): {
   }
 
   const edges: GraphEdge[] = [];
+  const externalDepsByKey = new Map<string, string[]>();
   for (const task of tasks) {
     const toNode = posByKey.get(task.key);
     if (!toNode) {
       continue;
     }
+    const extLabels: string[] = [];
     for (const dep of task.dependencies) {
       const fromNode = posByKey.get(dep.key);
-      if (!fromNode || fromNode.task.key === toNode.task.key) {
+      if (!fromNode) {
+        extLabels.push(dep.prd_id === task.prd_id ? dep.task_id : `${dep.prd_id}:${dep.task_id}`);
+        continue;
+      }
+      if (fromNode.task.key === toNode.task.key) {
         continue;
       }
       edges.push({
@@ -135,11 +142,15 @@ function buildLayout(tasks: TaskEntry[]): {
         y2: toNode.y + NODE_HEIGHT / 2,
       });
     }
+    if (extLabels.length > 0) {
+      externalDepsByKey.set(task.key, extLabels);
+    }
   }
 
   return {
     nodes,
     edges,
+    externalDepsByKey,
     width: Math.max(360, PAD * 2 + (maxLayer + 1) * COL_WIDTH + maxLayer * COL_GAP),
     height: Math.max(200, PAD * 2 + maxRows * NODE_HEIGHT + Math.max(0, maxRows - 1) * ROW_GAP),
   };
@@ -183,6 +194,17 @@ export function DependencyGraph({
             >
               <path d="M 0 1 L 7 4 L 0 7 z" fill="currentColor" />
             </marker>
+            <marker
+              id="anvil-dag-arrow-active"
+              markerWidth="8"
+              markerHeight="8"
+              refX="7"
+              refY="4"
+              orient="auto"
+              className="dag-arrow-active"
+            >
+              <path d="M 0 1 L 7 4 L 0 7 z" fill="currentColor" />
+            </marker>
           </defs>
           {layout.edges.map((edge) => {
             const highlighted =
@@ -194,7 +216,9 @@ export function DependencyGraph({
                 key={edge.id}
                 d={d}
                 className={`dag-edge ${highlighted ? "is-highlighted" : ""}`}
-                markerEnd="url(#anvil-dag-arrow)"
+                markerEnd={
+                  highlighted ? "url(#anvil-dag-arrow-active)" : "url(#anvil-dag-arrow)"
+                }
               />
             );
           })}
@@ -203,6 +227,7 @@ export function DependencyGraph({
         {layout.nodes.map((node) => {
           const isSelected = node.task.key === selectedTaskKey;
           const colClass = statusToColumn(node.task.status);
+          const externalDeps = layout.externalDepsByKey.get(node.task.key) ?? [];
           return (
             <button
               key={node.task.key}
@@ -222,6 +247,11 @@ export function DependencyGraph({
                 <span className="dag-node-status">{node.task.status}</span>
               </span>
               <span className="dag-node-title">{node.task.title}</span>
+              {externalDeps.length > 0 && (
+                <span className="dag-node-ext" title={`External dependencies: ${externalDeps.join(", ")}`}>
+                  ext: {externalDeps.join(", ")}
+                </span>
+              )}
             </button>
           );
         })}

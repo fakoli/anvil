@@ -738,6 +738,10 @@ textarea {
   stroke-width: 2.2;
 }
 
+.dag-arrow-active {
+  color: var(--accent);
+}
+
 .dag-node {
   position: absolute;
   display: flex;
@@ -771,6 +775,14 @@ textarea {
 .dag-node-title {
   font-size: var(--text-xs);
   color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dag-node-ext {
+  font-size: var(--text-xs);
+  color: var(--status-warn);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

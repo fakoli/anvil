@@ -70,12 +70,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [frontierLog, setFrontierLog] = useState<FrontierEventV2[]>([]);
 
   const [loading, setLoading] = useState<boolean>(true);
+  const [snapshotLoading, setSnapshotLoading] = useState<boolean>(false);
   const [bundlesLoading, setBundlesLoading] = useState<boolean>(false);
   const [rightLoading, setRightLoading] = useState<boolean>(false);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
 
   const [pendingModal, setPendingModal] = useState<PendingModal | null>(null);
   const [modalBusy, setModalBusy] = useState<boolean>(false);
+  const [modalRetryBlocked, setModalRetryBlocked] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
   const [errors, setErrors] = useState<{
@@ -91,6 +93,10 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const selectionSeqRef = useRef(0);
   const rightSeqRef = useRef(0);
   const bundlesSeqRef = useRef(0);
+  const previewSeqRef = useRef(0);
+  const modalBusyRef = useRef(false);
+  const loadedSnapshotRepoIdRef = useRef<string | null>(null);
+  const loadedRightKeyRef = useRef<string | null>(null);
   const pendingJumpRef = useRef<PendingJump | null>(null);
 
   const errorMessage =
@@ -170,12 +176,19 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   useEffect(() => {
     if (!selectedRepoId) {
+      loadedSnapshotRepoIdRef.current = null;
       setSnapshot(null);
+      setSnapshotLoading(false);
       return;
     }
     const seq = ++selectionSeqRef.current;
     const controller = new AbortController();
-    setSnapshot((prev) => (prev?.repository.id === selectedRepoId ? prev : null));
+    const isInitialRepoLoad = loadedSnapshotRepoIdRef.current !== selectedRepoId;
+    if (isInitialRepoLoad) {
+      loadedSnapshotRepoIdRef.current = null;
+      setSnapshot(null);
+      setSnapshotLoading(true);
+    }
 
     void client
       .getRepositorySnapshot(selectedRepoId, { signal: controller.signal })
@@ -183,7 +196,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         if (controller.signal.aborted || seq !== selectionSeqRef.current) {
           return;
         }
+        loadedSnapshotRepoIdRef.current = selectedRepoId;
         setSnapshot(nextSnapshot);
+        setSnapshotLoading(false);
         setErrors((prev) => (prev.snapshot === undefined ? prev : { ...prev, snapshot: undefined }));
 
         const parsed = parseSnapshotData(nextSnapshot.snapshot, nextSnapshot.workflow);
@@ -214,6 +229,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         if (controller.signal.aborted || seq !== selectionSeqRef.current) {
           return;
         }
+        if (pendingJumpRef.current?.repoId === selectedRepoId) {
+          pendingJumpRef.current = null;
+        }
+        if (isInitialRepoLoad) {
+          loadedSnapshotRepoIdRef.current = null;
+          setSnapshot(null);
+        }
+        setSnapshotLoading(false);
         const message = formatError(err, "Failed to load repository snapshot.");
         setErrors((prev) => ({ ...prev, snapshot: message }));
       });
@@ -224,17 +247,28 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   // Right-pane inspection / PRD fetch
   useEffect(() => {
     if (!selectedRepoId || !rightMode) {
+      loadedRightKeyRef.current = null;
       setTaskInspection(null);
       setPrdDocument(null);
       setRightLoading(false);
       return;
     }
+    const targetKey =
+      rightMode.kind === "task"
+        ? `${selectedRepoId}:task:${rightMode.prdId}:${rightMode.taskId}`
+        : `${selectedRepoId}:prd:${rightMode.prdId}`;
+    const isSameTargetRefresh = loadedRightKeyRef.current === targetKey;
+
     const seq = ++rightSeqRef.current;
     const controller = new AbortController();
-    setRightLoading(true);
+    if (!isSameTargetRefresh) {
+      loadedRightKeyRef.current = null;
+      setTaskInspection(null);
+      setPrdDocument(null);
+      setRightLoading(true);
+    }
 
     if (rightMode.kind === "task") {
-      setPrdDocument(null);
       void client
         .getTaskInspection(selectedRepoId, rightMode.prdId, rightMode.taskId, {
           signal: controller.signal,
@@ -243,6 +277,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           if (controller.signal.aborted || seq !== rightSeqRef.current) {
             return;
           }
+          loadedRightKeyRef.current = targetKey;
+          setPrdDocument(null);
           setTaskInspection(nextInspection);
           setRightLoading(false);
           setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
@@ -251,17 +287,23 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           if (controller.signal.aborted || seq !== rightSeqRef.current) {
             return;
           }
+          if (!isSameTargetRefresh) {
+            loadedRightKeyRef.current = null;
+            setTaskInspection(null);
+            setPrdDocument(null);
+          }
           setRightLoading(false);
           setErrors((prev) => ({ ...prev, right: formatError(err, "Failed to load task.") }));
         });
     } else {
-      setTaskInspection(null);
       void client
         .getPrdDocument(selectedRepoId, rightMode.prdId, { signal: controller.signal })
         .then((nextPrd) => {
           if (controller.signal.aborted || seq !== rightSeqRef.current) {
             return;
           }
+          loadedRightKeyRef.current = targetKey;
+          setTaskInspection(null);
           setPrdDocument(nextPrd);
           setRightLoading(false);
           setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
@@ -269,6 +311,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         .catch((err) => {
           if (controller.signal.aborted || seq !== rightSeqRef.current) {
             return;
+          }
+          if (!isSameTargetRefresh) {
+            loadedRightKeyRef.current = null;
+            setTaskInspection(null);
+            setPrdDocument(null);
           }
           setRightLoading(false);
           setErrors((prev) => ({ ...prev, right: formatError(err, "Failed to load PRD.") }));
@@ -330,36 +377,56 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const pendingCount =
     (inbox?.summary.needs_review_count ?? 0) + (inbox?.summary.decision_count ?? 0);
 
+  const resetRepoContext = useCallback(
+    (nextRepoId: string, jump: PendingJump | null) => {
+      pendingJumpRef.current = jump;
+      rightSeqRef.current += 1;
+      bundlesSeqRef.current += 1;
+      previewSeqRef.current += 1;
+      loadedSnapshotRepoIdRef.current = null;
+      loadedRightKeyRef.current = null;
+      modalBusyRef.current = false;
+      setSnapshot(null);
+      setSnapshotLoading(true);
+      setSelectedPrdId(null);
+      setRightMode(null);
+      setTaskInspection(null);
+      setPrdDocument(null);
+      setRightLoading(false);
+      setBundles(null);
+      setBundlesLoading(false);
+      setBundlesAfterCursor(undefined);
+      setPendingModal(null);
+      setModalBusy(false);
+      setModalRetryBlocked(false);
+      setModalError(null);
+      setErrors((prev) => ({
+        ...prev,
+        snapshot: undefined,
+        right: undefined,
+        bundles: undefined,
+      }));
+      setSelectedRepoId(nextRepoId);
+    },
+    [],
+  );
+
   const handleSelectRepository = useCallback(
     (repositoryId: string) => {
       pendingJumpRef.current = null;
       setNoticeBanner(null);
       if (repositoryId !== selectedRepoId) {
-        rightSeqRef.current += 1;
-        bundlesSeqRef.current += 1;
-        setSnapshot(null);
-        setSelectedPrdId(null);
-        setRightMode(null);
-        setTaskInspection(null);
-        setPrdDocument(null);
-        setBundles(null);
-        setBundlesAfterCursor(undefined);
-        setErrors((prev) => ({
-          ...prev,
-          snapshot: undefined,
-          right: undefined,
-          bundles: undefined,
-        }));
-        setSelectedRepoId(repositoryId);
+        resetRepoContext(repositoryId, null);
       }
       setActiveLens((lens) => (lens === "inbox" ? "workbench" : lens));
     },
-    [selectedRepoId],
+    [selectedRepoId, resetRepoContext],
   );
 
   const handleSelectPrd = useCallback((prdId: string) => {
     pendingJumpRef.current = null;
     rightSeqRef.current += 1;
+    loadedRightKeyRef.current = null;
     setNoticeBanner(null);
     setSelectedPrdId(prdId);
     setRightMode(null);
@@ -369,6 +436,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   }, []);
 
   const handleOpenPrdEditor = useCallback((prdId: string) => {
+    setNoticeBanner(null);
     setRightMode({ kind: "prd", prdId });
   }, []);
 
@@ -381,68 +449,65 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     (repoId: string, prdId: string, taskId: string) => {
       setNoticeBanner(null);
       if (repoId === selectedRepoId) {
+        pendingJumpRef.current = null;
         setSelectedPrdId(prdId);
         setRightMode({ kind: "task", prdId, taskId });
         setActiveLens("workbench");
         return;
       }
-      pendingJumpRef.current = { repoId, prdId, taskId };
-      rightSeqRef.current += 1;
-      setSnapshot(null);
-      setSelectedPrdId(null);
-      setRightMode(null);
-      setTaskInspection(null);
-      setPrdDocument(null);
-      setSelectedRepoId(repoId);
+      resetRepoContext(repoId, { repoId, prdId, taskId });
       setActiveLens("workbench");
     },
-    [selectedRepoId],
+    [selectedRepoId, resetRepoContext],
   );
 
   const handleInboxOpenDecision = useCallback(
     (repoId: string, prdId: string) => {
       setNoticeBanner(null);
       if (repoId === selectedRepoId) {
+        pendingJumpRef.current = null;
         setSelectedPrdId(prdId);
         setRightMode({ kind: "prd", prdId });
         setActiveLens("workbench");
         return;
       }
-      pendingJumpRef.current = { repoId, prdId };
-      rightSeqRef.current += 1;
-      setSnapshot(null);
-      setSelectedPrdId(null);
-      setRightMode(null);
-      setTaskInspection(null);
-      setPrdDocument(null);
-      setSelectedRepoId(repoId);
+      resetRepoContext(repoId, { repoId, prdId });
       setActiveLens("workbench");
     },
-    [selectedRepoId],
+    [selectedRepoId, resetRepoContext],
   );
 
   const handleRequestTransition = useCallback(
     async (task: TaskEntry, action: WorkflowActionEntry, taskVersion: string) => {
-      if (!selectedRepoId) {
+      const repoId = selectedRepoId;
+      if (!repoId) {
         return;
       }
+      const previewSeq = ++previewSeqRef.current;
       setNoticeBanner(null);
       setModalError(null);
+      setModalRetryBlocked(false);
       try {
         const preview = await client.previewTaskAction(
-          selectedRepoId,
+          repoId,
           task.prd_id,
           task.task_id,
           { action: action.id, task_version: taskVersion },
         );
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
         setPendingModal({
           kind: "task",
-          repoId: selectedRepoId,
+          repoId,
           prdId: task.prd_id,
           taskId: task.task_id,
           preview,
         });
       } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
         setNoticeBanner(formatError(err, "Could not create transition preview."));
       }
     },
@@ -451,22 +516,31 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   const handleRequestBundleClaim = useCallback(
     async (bundleId: string) => {
-      if (!selectedRepoId) {
+      const repoId = selectedRepoId;
+      if (!repoId) {
         return;
       }
+      const previewSeq = ++previewSeqRef.current;
       setNoticeBanner(null);
       setModalError(null);
+      setModalRetryBlocked(false);
       try {
-        const preview = await client.previewBundleClaim(selectedRepoId, bundleId, {
+        const preview = await client.previewBundleClaim(repoId, bundleId, {
           bundle_id: bundleId,
         });
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
         setPendingModal({
           kind: "bundle",
-          repoId: selectedRepoId,
+          repoId,
           bundleId,
           preview,
         });
       } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
         setNoticeBanner(formatError(err, "Could not preview bundle claim."));
       }
     },
@@ -479,10 +553,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       confirmed: true;
       reason?: string;
       resolution?: ActionConfirmation["resolution"];
+      duplicate_of?: string;
     }) => {
-      if (!pendingModal) {
+      if (!pendingModal || modalBusyRef.current || modalRetryBlocked) {
         return;
       }
+      modalBusyRef.current = true;
       setModalBusy(true);
       setModalError(null);
       try {
@@ -499,14 +575,24 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             confirmed: true,
           });
         }
+        modalBusyRef.current = false;
         setPendingModal(null);
         setModalBusy(false);
+        setModalRetryBlocked(false);
         setRefreshTick((t) => t + 1);
       } catch (err) {
+        modalBusyRef.current = false;
         setModalBusy(false);
         if (err instanceof ApiV2ClientError && err.isOutcomeUnknown) {
+          setModalRetryBlocked(true);
           setModalError(
             "409 outcome_unknown: Refreshing canonical state before allowing another retry.",
+          );
+          setRefreshTick((t) => t + 1);
+        } else if (err instanceof ApiV2ClientError && err.status === 409) {
+          setModalRetryBlocked(true);
+          setModalError(
+            `${err.code}: ${err.message} Cancel and request a fresh preview before retrying.`,
           );
           setRefreshTick((t) => t + 1);
         } else {
@@ -514,7 +600,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         }
       }
     },
-    [client, pendingModal],
+    [client, pendingModal, modalRetryBlocked],
   );
 
   const selectedTaskKey =
@@ -536,7 +622,10 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         bundles={bundles}
         loading={bundlesLoading}
         workflowEnabled={parsedSnapshot?.workflowEnabled ?? false}
-        onRefresh={() => setRefreshTick((t) => t + 1)}
+        onRefresh={() => {
+          setBundlesAfterCursor(undefined);
+          setRefreshTick((t) => t + 1);
+        }}
         onLoadNextPage={(cursor) => setBundlesAfterCursor(cursor)}
         onClaimBundle={(bundleId) => {
           void handleRequestBundleClaim(bundleId);
@@ -550,10 +639,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       />
     ) : (
       <LeftPane
+        repositoryId={selectedRepoId}
         repositoryLabel={selectedRepo?.label ?? "Repository"}
         parsedSnapshot={parsedSnapshot}
         taskRevisions={snapshot?.task_revisions ?? {}}
-        loading={loading || (selectedRepoId !== null && snapshot === null)}
+        loading={loading || snapshotLoading}
         selectedPrdId={selectedPrdId}
         selectedTaskKey={selectedTaskKey}
         onSelectPrd={handleSelectPrd}
@@ -679,11 +769,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       <ActionConfirmModal
         preview={pendingModal?.preview ?? null}
         busy={modalBusy}
+        confirmDisabled={modalRetryBlocked}
         error={modalError}
         onCancel={() => {
           if (!modalBusy) {
+            modalBusyRef.current = false;
             setPendingModal(null);
             setModalError(null);
+            setModalRetryBlocked(false);
           }
         }}
         onConfirm={(payload) => {
