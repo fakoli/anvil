@@ -29,6 +29,7 @@ from .reads import (
 )
 from .server import dispatch_api_v2_get
 from .sse import FrontierTracker, format_sse_event, stream_sse_events
+from .writes import dispatch_api_v2_post
 
 __all__ = [
     "API_V2_VERSION",
@@ -54,6 +55,7 @@ __all__ = [
     "build_repository_snapshot",
     "build_task_inspection",
     "dispatch_api_v2_get",
+    "dispatch_api_v2_post",
     "format_sse_event",
     "stream_sse_events",
 ]

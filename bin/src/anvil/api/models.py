@@ -76,6 +76,7 @@ class CatalogResponseV2(BaseModel):
     machine: MachineIdentityV2
     repositories: list[RepositorySummaryV2]
     workflow: CatalogWorkflowV2
+    csrf_token: str | None = None
 
 
 class InboxTaskItemV2(BaseModel):

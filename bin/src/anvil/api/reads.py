@@ -658,6 +658,7 @@ def build_catalog(
     *,
     allow_writes: bool = False,
     actor: str | None = None,
+    csrf_token: str | None = None,
 ) -> CatalogResponseV2:
     machine = MachineIdentityV2.model_validate(machine_identity())
     return CatalogResponseV2(
@@ -670,6 +671,7 @@ def build_catalog(
             actor=actor if allow_writes else None,
             reason=None if allow_writes else "Read-only session.",
         ),
+        csrf_token=csrf_token if allow_writes else None,
     )
 
 

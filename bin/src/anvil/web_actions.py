@@ -8,21 +8,28 @@ import json
 import sqlite3
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
 
-from anvil.cli._helpers import _open_backend, _resolve_state_dir
+from anvil.cli._helpers import (
+    PrdSourceIngestError,
+    _open_backend,
+    _resolve_state_dir,
+    ingest_prd_source_for_id,
+    replace_prd_source_for_id,
+)
 from anvil.clock import SystemClock
 from anvil.project_snapshot import (
     _local_entity_id,
     captured_snapshot_transaction,
     snapshot_from_transaction,
 )
+from anvil.redaction import redact_secrets
 from anvil.state.backend import EventRejected
-from anvil.state.models import Task, TaskStatus
+from anvil.state.models import ClaimStatus, PRDStatus, Task, TaskStatus
 from anvil.state.sqlite import SqliteBackend, query_only_transaction
-from anvil.task_actions import available_task_actions, transition_task
+from anvil.task_actions import available_task_actions, revise_task, transition_task
 from anvil.web import (
     _DISPATCH_OPERATIONS,
     BundleListRequest,
@@ -671,6 +678,530 @@ def execution_action(
         )) from None
 
 
+def _sanitize_message(
+    message: str,
+    repository: Repository,
+    state_dir: Path | None = None,
+    *,
+    fallback: str = "Operation failed.",
+) -> str:
+    cleaned = redact_secrets(message or "")
+    state_str = str(state_dir) if state_dir is not None else ""
+    for path_value in (repository.root, state_str, str(Path.home())):
+        if path_value:
+            cleaned = cleaned.replace(path_value, "[path]")
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return fallback
+    return cleaned[:4096]
+
+
+def _invoke_cli(
+    arguments: list[str],
+    *,
+    expect_json: bool = True,
+) -> tuple[int, str, str, dict[str, Any] | None]:
+    import click
+
+    from anvil.cli import app
+
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    exit_code = 0
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        try:
+            app(args=arguments, standalone_mode=False)
+        except click.exceptions.Exit as exc:
+            exit_code = int(exc.exit_code)
+        except SystemExit as exc:
+            code = exc.code
+            exit_code = 0 if code in (None, 0) else (int(code) if isinstance(code, int) else 1)
+    out_text = stdout.getvalue()
+    err_text = stderr.getvalue()
+    parsed: dict[str, Any] | None = None
+    if expect_json and out_text.strip():
+        try:
+            loaded = json.loads(out_text)
+            if isinstance(loaded, dict):
+                parsed = loaded
+        except ValueError:
+            parsed = None
+    return exit_code, out_text, err_text, parsed
+
+
+def revise_task_action(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    prd_id = str(request["prd_id"])
+    task_id = str(request["task_id"])
+    stored_id = task_id if prd_id == "default" else f"{prd_id}:{task_id}"
+    with _read_backend(repository) as (backend, _, __):
+        task = backend.get_task(stored_id)
+        if task is None or task.prd_id != prd_id:
+            raise WebError("task_not_found", "Task does not belong to the selected campaign.")
+    state_dir = _resolve_state_dir(Path(repository.root))
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        try:
+            revised = revise_task(
+                backend,
+                stored_id,
+                actor,
+                expected_revision=int(request["expected_revision"]),
+                expected_status=str(request["expected_status"]),
+                expected_updated_at=str(request["expected_updated_at"]),
+                title=request.get("title"),
+                description=request.get("description"),
+                priority=request.get("priority"),
+                acceptance_criteria=request.get("acceptance_criteria"),
+                verification_commands=request.get("verification_commands"),
+                likely_files=request.get("likely_files"),
+                note=request.get("note"),
+            )
+        except EventRejected as error:
+            detail = str(error)
+            if detail.startswith("task revision target not found"):
+                raise WebError("task_not_found", "Task no longer exists.") from None
+            if detail.startswith("stale_task:"):
+                raise WebError(
+                    "revision_conflict",
+                    "Task changed since your last read. Refresh and retry.",
+                ) from None
+            if detail.startswith("task_revision_refused:"):
+                raise WebError(
+                    "task_not_editable",
+                    _sanitize_message(
+                        detail.split(":", 1)[1].strip(),
+                        repository,
+                        state_dir,
+                        fallback="Task cannot be edited in its current state.",
+                    ),
+                ) from None
+            raise WebError(
+                "invalid_request",
+                _sanitize_message(detail, repository, state_dir, fallback="Invalid task revision."),
+            ) from None
+    finally:
+        backend.close()
+    return {
+        "ok": True,
+        "prd_id": revised.prd_id,
+        "task_id": _local_entity_id(revised.id, revised.prd_id),
+        "stored_task_id": revised.id,
+        "revision": revised.revision,
+    }
+
+
+def revise_prd_action(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    _ = actor
+    from anvil.planning.template import parse_prd
+
+    prd_id = str(request["prd_id"])
+    markdown = str(request["markdown"])
+    expected_revision = int(request["expected_revision"])
+    expected_source_digest = request.get("expected_source_digest")
+    parse_prd_id = "prd" if prd_id == "default" else prd_id
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    with _read_backend(repository) as (backend, _, __):
+        prd = backend.get_prd(prd_id)
+        if prd is None:
+            raise WebError("prd_not_found", "Campaign does not exist.")
+        if prd.revision != expected_revision:
+            raise WebError(
+                "revision_conflict",
+                "PRD revision changed since your last read. Refresh and retry.",
+            )
+        if expected_source_digest is not None and prd.source_sha256 != expected_source_digest:
+            raise WebError(
+                "revision_conflict",
+                "PRD source digest changed since your last read. Refresh and retry.",
+            )
+        try:
+            current = ingest_prd_source_for_id(state_dir, parse_prd_id)
+        except PrdSourceIngestError as exc:
+            raise WebError(
+                "prd_source_stale",
+                _sanitize_message(exc.message, repository, state_dir),
+            ) from None
+        if not prd.content_available or prd.source_sha256 != current.source_sha256:
+            raise WebError(
+                "revision_conflict",
+                "PRD source on disk does not match the parsed revision. Refresh before saving.",
+            )
+
+    parsed_result = parse_prd(markdown, prd_id=parse_prd_id)
+    if parsed_result.errors:
+        first_err = _sanitize_message(
+            parsed_result.errors[0].message,
+            repository,
+            state_dir,
+            fallback="Invalid PRD markdown.",
+        )
+        raise WebError(
+            "parse_error",
+            f"PRD parse failed with {len(parsed_result.errors)} error(s): {first_err}",
+        )
+
+    try:
+        updated_source = replace_prd_source_for_id(
+            state_dir,
+            parse_prd_id,
+            expected_sha256=current.source_sha256,
+            markdown=markdown,
+        )
+    except PrdSourceIngestError as exc:
+        code = "revision_conflict" if exc.code == "source_changed" else (
+            "invalid_request" if exc.code == "source_limit_exceeded" else exc.code
+        )
+        raise WebError(code, _sanitize_message(exc.message, repository, state_dir)) from None
+
+    exit_code, _out, err_text, parsed_json = _invoke_cli(
+        ["prd", "parse", "--prd", parse_prd_id, "--json", "--cwd", repository.root],
+        expect_json=True,
+    )
+    if exit_code != 0 or not parsed_json or parsed_json.get("ok") is not True:
+        try:
+            replace_prd_source_for_id(
+                state_dir,
+                parse_prd_id,
+                expected_sha256=updated_source.source_sha256,
+                markdown=current.markdown,
+            )
+        except PrdSourceIngestError:
+            raise WebError(
+                "outcome_unknown",
+                "PRD parse failed and restoring previous source could not be confirmed.",
+            ) from None
+        if parsed_json and isinstance(parsed_json.get("error"), dict):
+            err_info = parsed_json["error"]
+            err_code = str(err_info.get("code") or "parse_error")
+            if err_code == "invalid_revision":
+                err_code = "revision_conflict"
+            err_msg = _sanitize_message(
+                str(err_info.get("message") or "PRD parse failed."),
+                repository,
+                state_dir,
+            )
+            raise WebError(err_code, err_msg)
+        raise WebError(
+            "parse_error",
+            _sanitize_message(err_text, repository, state_dir, fallback="PRD parse failed."),
+        )
+    return {"ok": True, "prd_id": prd_id}
+
+
+def preview_task_lock_action(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    prd_id = str(request["prd_id"])
+    task_id = str(request["task_id"])
+    action = str(request["action"])
+    stored_id = task_id if prd_id == "default" else f"{prd_id}:{task_id}"
+    with _read_backend(repository) as (backend, _, __):
+        task = backend.get_task(stored_id)
+        if task is None or task.prd_id != prd_id:
+            raise WebError("task_not_found", "Task does not belong to the selected campaign.")
+        if _version(backend, task) != request["task_version"]:
+            raise WebError("stale_preview", "This task changed. Refresh the board and try again.")
+        claims, bundle_owned = backend.task_action_context(task.id)
+        if bundle_owned:
+            raise WebError(
+                "claim_conflict",
+                "Task belongs to an active execution bundle; coordinate locks at the bundle level.",
+            )
+        active = next((claim for claim in claims if claim.status == ClaimStatus.active), None)
+        claim_id: str | None = None
+        if action == "claim":
+            if active is not None or task.status != TaskStatus.ready:
+                raise WebError("claim_conflict", "Task is not ready and unlocked for claiming.")
+            title = "Claim task lock"
+            details = [
+                f"{task.prd_id} / {task_id}: {task.title}",
+                f"Current status: {task.status.value}",
+                f"Lock owner on confirm: {actor}",
+            ]
+        elif action == "release":
+            if active is None:
+                raise WebError("claim_conflict", "Task does not have an active claim to release.")
+            if active.claimed_by != actor:
+                raise WebError(
+                    "claim_not_owned",
+                    "Only the current lock owner can release this claim.",
+                )
+            claim_id = active.id
+            title = "Release task lock"
+            details = [
+                f"{task.prd_id} / {task_id}: {task.title}",
+                f"Active claim: {claim_id}",
+                f"Owner: {active.claimed_by}",
+                "Releasing returns the task to ready.",
+            ]
+        else:
+            raise WebError("invalid_action", "Unknown lock action.")
+        return {
+            "title": title,
+            "details": [item[:8192] for item in details],
+            "requires_reason": False,
+            "resolutions": [],
+            "requires_confirmation": True,
+            "binding": {
+                "kind": "task_lock",
+                "task_id": task.id,
+                "prd_id": task.prd_id,
+                "action": action,
+                "task_version": request["task_version"],
+                "claim_id": claim_id,
+            },
+        }
+
+
+def execute_task_lock_action(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.claims.manager import ClaimError, ClaimManager
+
+    binding = request["binding"]
+    action = str(binding["action"])
+    with _read_backend(repository) as (backend, _, __):
+        task = backend.get_task(binding["task_id"])
+        if (
+            task is None
+            or task.prd_id != binding["prd_id"]
+            or _version(backend, task) != binding["task_version"]
+        ):
+            raise WebError("stale_preview", "This task changed. Preview the lock change again.")
+        claims, bundle_owned = backend.task_action_context(task.id)
+        if bundle_owned:
+            raise WebError("claim_conflict", "Task belongs to an active execution bundle.")
+        active = next((claim for claim in claims if claim.status == ClaimStatus.active), None)
+        if action == "claim":
+            if active is not None or task.status != TaskStatus.ready:
+                raise WebError("claim_conflict", "Task is no longer ready for claiming.")
+        elif action == "release":
+            if active is None or active.id != binding.get("claim_id"):
+                raise WebError("stale_preview", "Active claim changed. Preview again.")
+            if active.claimed_by != actor:
+                raise WebError(
+                    "claim_not_owned",
+                    "Only the current lock owner can release this claim.",
+                )
+        else:
+            raise WebError("invalid_action", "Unknown lock action.")
+
+    state_dir = _resolve_state_dir(Path(repository.root))
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        manager = ClaimManager(
+            backend, SystemClock(), actor=actor, project_root=Path(repository.root),
+        )
+        try:
+            if action == "claim":
+                result = manager.claim(binding["task_id"])
+                return {"ok": True, "action": "claim", "claim_id": result.claim.id}
+            manager.release(str(binding["claim_id"]), reason=request.get("reason"))
+            return {"ok": True, "action": "release", "claim_id": binding["claim_id"]}
+        except (ClaimError, EventRejected) as error:
+            raise WebError(
+                "claim_conflict",
+                _sanitize_message(str(error), repository, state_dir, fallback="Task lock refused."),
+            ) from None
+    finally:
+        backend.close()
+
+
+def preview_prd_action(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.planning.decisions import find_unresolved_decisions
+    from anvil.planning.template import parse_prd
+
+    prd_id = str(request["prd_id"])
+    action = str(request["action"])
+    expected_revision = int(request["expected_revision"])
+    expected_status = request.get("expected_status")
+    decision_id = request.get("decision_id")
+    resolution = request.get("resolution")
+    notes = request.get("notes")
+    parse_prd_id = "prd" if prd_id == "default" else prd_id
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    with _read_backend(repository) as (backend, _, __):
+        prd = backend.get_prd(prd_id)
+        if prd is None:
+            raise WebError("prd_not_found", "Campaign does not exist.")
+        if prd.revision != expected_revision or (
+            expected_status is not None and prd.status.value != expected_status
+        ):
+            raise WebError("stale_preview", "PRD changed since last read. Refresh and try again.")
+        try:
+            canonical = ingest_prd_source_for_id(state_dir, parse_prd_id)
+        except PrdSourceIngestError as exc:
+            raise WebError(
+                "prd_source_stale",
+                _sanitize_message(exc.message, repository, state_dir),
+            ) from None
+        if not prd.content_available or prd.source_sha256 != canonical.source_sha256:
+            raise WebError(
+                "prd_source_stale",
+                "Canonical PRD source does not match the parsed revision. Re-parse first.",
+            )
+        if action == "review":
+            if prd.status != PRDStatus.draft:
+                raise WebError(
+                    "transition_refused",
+                    "PRD must be in draft status to mark reviewed.",
+                )
+            title = "Mark PRD reviewed"
+            details = [
+                f"Campaign: {prd.prd_id if hasattr(prd, 'prd_id') else prd.id} ({prd.title})",
+                f"Status transition: {prd.status.value} -> reviewed",
+                f"Reviewer: {actor}",
+            ]
+        elif action == "approve":
+            if prd.status != PRDStatus.reviewed:
+                raise WebError(
+                    "transition_refused", "PRD must be in reviewed status before approval."
+                )
+            title = "Approve PRD"
+            details = [
+                f"Campaign: {prd.id} ({prd.title})",
+                f"Status transition: {prd.status.value} -> approved",
+                f"Approver: {actor}",
+            ]
+        elif action == "resolve_decision":
+            if not decision_id:
+                raise WebError("invalid_request", "Decision ID is required.")
+            parsed = parse_prd(canonical.markdown, prd_id=parse_prd_id)
+            tasks = backend.list_tasks(prd_id=prd.id)
+            decisions = find_unresolved_decisions(
+                canonical.markdown, prd=parsed.prd, tasks=tasks or None,
+            )
+            target = next((item for item in decisions if item.id == decision_id), None)
+            if target is None:
+                raise WebError("decision_not_found", "Unresolved decision not found in PRD.")
+            title = f"Resolve decision {decision_id}"
+            details = [
+                f"Campaign: {prd.id} ({prd.title})",
+                f"Decision: {target.id} ({target.kind.value})",
+                f"Resolved by: {actor}",
+            ]
+        else:
+            raise WebError("invalid_action", "Unknown PRD action.")
+        return {
+            "title": title,
+            "details": [item[:8192] for item in details],
+            "requires_reason": False,
+            "resolutions": [],
+            "requires_confirmation": True,
+            "binding": {
+                "kind": "prd_action",
+                "prd_id": prd.id,
+                "action": action,
+                "expected_revision": prd.revision,
+                "expected_status": prd.status.value,
+                "expected_source_sha256": prd.source_sha256,
+                "decision_id": decision_id,
+                "resolution": resolution,
+                "notes": notes,
+            },
+        }
+
+
+def execute_prd_action(
+    repository: Repository, actor: str, request: dict[str, Any],
+) -> dict[str, Any]:
+    binding = request["binding"]
+    prd_id = str(binding["prd_id"])
+    action = str(binding["action"])
+    parse_prd_id = "prd" if prd_id == "default" else prd_id
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    with _read_backend(repository) as (backend, _, __):
+        prd = backend.get_prd(prd_id)
+        if (
+            prd is None
+            or prd.revision != binding["expected_revision"]
+            or prd.status.value != binding["expected_status"]
+            or prd.source_sha256 != binding["expected_source_sha256"]
+        ):
+            raise WebError("stale_preview", "PRD changed since preview. Refresh and preview again.")
+
+    if action in {"review", "approve"}:
+        notes = request.get("notes") if request.get("notes") is not None else binding.get("notes")
+        args = ["prd", "review"]
+        if action == "approve":
+            args.append("--approve")
+        args += ["--reviewer", actor, "--prd", parse_prd_id, "--cwd", repository.root]
+        if notes:
+            args += ["--notes", str(notes)]
+        exit_code, _out, err_text, _parsed = _invoke_cli(args, expect_json=False)
+        if exit_code != 0:
+            raise WebError(
+                "prd_review_refused",
+                _sanitize_message(err_text, repository, state_dir, fallback="PRD review refused."),
+            )
+        return {"ok": True, "prd_id": prd_id, "action": action}
+
+    if action == "resolve_decision":
+        resolution = request.get("resolution")
+        if resolution is None:
+            resolution = binding.get("resolution")
+        if not isinstance(resolution, str) or not resolution.strip():
+            raise WebError("invalid_request", "A non-empty resolution is required.")
+        args = [
+            "prd",
+            "resolve-decision",
+            str(binding["decision_id"]),
+            "-r",
+            resolution,
+            "--by",
+            actor,
+            "--prd",
+            parse_prd_id,
+            "--json",
+            "--cwd",
+            repository.root,
+        ]
+        exit_code, _out, err_text, parsed_json = _invoke_cli(args, expect_json=True)
+        if exit_code != 0 or not parsed_json or parsed_json.get("ok") is not True:
+            if parsed_json and isinstance(parsed_json.get("error"), dict):
+                err_info = parsed_json["error"]
+                raise WebError(
+                    str(err_info.get("code") or "resolution_failed"),
+                    _sanitize_message(
+                        str(err_info.get("message") or "Decision resolution refused."),
+                        repository,
+                        state_dir,
+                    ),
+                )
+            raise WebError(
+                "resolution_failed",
+                _sanitize_message(
+                    err_text, repository, state_dir, fallback="Decision resolution refused.",
+                ),
+            )
+        parse_exit, _p_out, _p_err, parse_json = _invoke_cli(
+            ["prd", "parse", "--prd", parse_prd_id, "--json", "--cwd", repository.root],
+            expect_json=True,
+        )
+        if parse_exit != 0 or not parse_json or parse_json.get("ok") is not True:
+            raise WebError(
+                "outcome_unknown",
+                "Decision recorded on disk, but refreshing state could not be confirmed.",
+            )
+        return {
+            "ok": True,
+            "prd_id": prd_id,
+            "action": action,
+            "decision_id": binding["decision_id"],
+        }
+
+    raise WebError("invalid_action", "Unknown PRD action.")
+
+
 def main() -> None:
     operation = ""
     try:
@@ -690,6 +1221,18 @@ def main() -> None:
             result = preview_bundle_claim(repository, actor, request["request"])
         elif operation == "execute":
             result = execute_action(repository, actor, request["request"])
+        elif operation == "task_revise":
+            result = revise_task_action(repository, actor, request["request"])
+        elif operation == "prd_revise":
+            result = revise_prd_action(repository, actor, request["request"])
+        elif operation == "task_lock_preview":
+            result = preview_task_lock_action(repository, actor, request["request"])
+        elif operation == "task_lock_execute":
+            result = execute_task_lock_action(repository, actor, request["request"])
+        elif operation == "prd_action_preview":
+            result = preview_prd_action(repository, actor, request["request"])
+        elif operation == "prd_action_execute":
+            result = execute_prd_action(repository, actor, request["request"])
         elif operation.startswith("execution_") or operation in {
             "metadata_preview", "metadata_confirm",
         }:

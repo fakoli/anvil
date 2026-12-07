@@ -143,6 +143,7 @@ def dispatch_api_v2_get(
     allow_writes: bool,
     actor: str | None,
     shared_read: Callable[[Repository, str, dict[str, Any] | None], dict[str, Any]],
+    csrf_token: str | None = None,
 ) -> None:
     """Handle one GET request targeting /api/v2/... after origin verification."""
     try:
@@ -152,6 +153,7 @@ def dispatch_api_v2_get(
                 load_config(config_path),
                 allow_writes=allow_writes,
                 actor=actor,
+                csrf_token=csrf_token,
             ).model_dump_json().encode("utf-8")
         elif request_path == "/api/v2/inbox":
             _reject_unexpected_query(query)

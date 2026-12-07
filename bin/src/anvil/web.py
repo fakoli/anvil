@@ -42,6 +42,7 @@ MAX_OUTPUT_BYTES = 17 * 1024 * 1024
 READER_TIMEOUT_SECONDS = 20
 MAX_SCRATCH_FILE_BYTES = 64 * 1024 * 1024
 MAX_ACTION_BYTES = 32_768
+MAX_REVISION_BYTES = 524_288
 PREVIEW_LIFETIME_SECONDS = 300
 _READER_SLOTS = threading.BoundedSemaphore(4)
 _WRITER_SLOTS = threading.BoundedSemaphore(2)
@@ -588,7 +589,15 @@ class ExecutionCapabilities(BaseModel):
 
 
 _EXECUTION_MUTATIONS = {"execution_preview", "execution_confirm", "metadata_confirm"}
-_DISPATCH_OPERATIONS = {"execute", "execution_confirm", "metadata_confirm"}
+_DISPATCH_OPERATIONS = {
+    "execute",
+    "execution_confirm",
+    "metadata_confirm",
+    "task_revise",
+    "prd_revise",
+    "task_lock_execute",
+    "prd_action_execute",
+}
 
 
 def _native_writer(repository: Repository) -> bool:
@@ -622,7 +631,7 @@ def _action_worker(
     worker = repository.model_copy(update={"reader_argv": arguments})
     try:
         response = json.loads(_reader_output(
-            worker, mutation=operation == "execute" or operation in _EXECUTION_MUTATIONS,
+            worker, mutation=operation in (_DISPATCH_OPERATIONS | _EXECUTION_MUTATIONS),
         ))
         if not isinstance(response, dict):
             raise ValueError("Invalid worker envelope")
@@ -712,6 +721,7 @@ def make_server(
     sse_poll_interval: float = 0.25,
 ) -> WebHTTPServer:
     from anvil.api.server import dispatch_api_v2_get
+    from anvil.api.writes import dispatch_api_v2_post
     config = load_config(config_path)
     if allow_writes and (not actor or not actor.strip() or len(actor) > 256):
         raise WebError(
@@ -881,6 +891,7 @@ def make_server(
                         allow_writes=allow_writes,
                         actor=actor,
                         shared_read=shared_read,
+                        csrf_token=csrf_token,
                     )
                     return
                 if self.path == "/":
@@ -1028,8 +1039,18 @@ def make_server(
             ):
                 self.send_error(403)
                 return
+            request_path, _, query = self.path.partition("?")
+            is_v2 = request_path.startswith("/api/v2/")
+            content_type = self.headers.get("Content-Type") or ""
+            valid_content_type = (
+                content_type.lower().replace(" ", "")
+                in {"application/json", "application/json;charset=utf-8"}
+                if is_v2
+                else content_type == "application/json"
+            )
             if (
-                self.headers.get("Content-Type") != "application/json"
+                not valid_content_type
+                or len(self.headers.get_all("Content-Type", [])) != 1
                 or self.headers.get("Transfer-Encoding") is not None
                 or len(self.headers.get_all("Content-Length", [])) != 1
             ):
@@ -1039,8 +1060,33 @@ def make_server(
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 length = 0
-            if not 0 < length <= MAX_ACTION_BYTES:
+            max_body_bytes = (
+                MAX_REVISION_BYTES
+                if is_v2 and request_path.endswith("/revise")
+                else MAX_ACTION_BYTES
+            )
+            if not 0 < length <= max_body_bytes:
                 self.send_error(413)
+                return
+            if is_v2:
+                raw_v2 = self.rfile.read(length)
+                if len(raw_v2) != length:
+                    self.send_error(400)
+                    return
+                assert actor is not None
+                dispatch_api_v2_post(
+                    handler=self,
+                    request_path=request_path,
+                    query=query,
+                    raw_body=raw_v2,
+                    config_path=config_path,
+                    actor=actor,
+                    action_worker=_action_worker,
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    retain_inspection=retain_inspection,
+                    inspection_binding=inspection_binding,
+                )
                 return
             match = re.fullmatch(
                 r"/api/repositories/([0-9a-f]{24})/(preview|transition|bundle-preview|bundle-claim|"
