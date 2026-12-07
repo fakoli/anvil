@@ -69,6 +69,7 @@ pub enum RuntimeCommand {
     ConfirmSettingsUpdate {
         preview_id: String,
     },
+    SwitchHost(AnvilClientConfig),
     Shutdown,
 }
 
@@ -143,6 +144,13 @@ pub enum RuntimeEvent {
         message: String,
     },
     Frontier(FrontierUpdate),
+    HostSwitched {
+        base_url: String,
+    },
+    HostSwitchFailed {
+        base_url: String,
+        message: String,
+    },
     Error(String),
 }
 
@@ -152,7 +160,7 @@ pub struct AnvilRuntimeBridge {
     shutdown_tx: watch::Sender<bool>,
     pub events_rx: async_channel::Receiver<RuntimeEvent>,
     worker_handle: Option<std::thread::JoinHandle<()>>,
-    client_base_url: String,
+    client_base_url: Arc<Mutex<String>>,
 }
 
 impl AnvilRuntimeBridge {
@@ -164,8 +172,9 @@ impl AnvilRuntimeBridge {
         config: AnvilClientConfig,
         draft_store: DraftStore,
     ) -> Result<Self, AnvilClientError> {
-        let client = AnvilClient::new(config)?;
-        let client_base_url = client.base_url().to_string();
+        let mut client = AnvilClient::new(config)?;
+        let client_base_url = Arc::new(Mutex::new(client.base_url().to_string()));
+        let worker_base_url = Arc::clone(&client_base_url);
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<RuntimeCommand>();
         let (events_tx, events_rx) = async_channel::bounded::<RuntimeEvent>(256);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -252,7 +261,24 @@ impl AnvilRuntimeBridge {
                             match wakeup {
                                 WorkerWakeup::Cmd(None) => return true,
                                 WorkerWakeup::Cmd(Some(cmd)) => {
-                                    if handle_command(
+                                    if let RuntimeCommand::SwitchHost(new_config) = *cmd {
+                                        if handle_switch_host(
+                                            new_config,
+                                            &mut client,
+                                            &mut sse_sub,
+                                            &events_tx,
+                                            &active_repo,
+                                            &active_prd,
+                                            &active_task,
+                                            &draft_store,
+                                            &worker_base_url,
+                                            &mut step_shutdown,
+                                        )
+                                        .await
+                                        {
+                                            return true;
+                                        }
+                                    } else if handle_command(
                                         *cmd,
                                         &client,
                                         &events_tx,
@@ -371,8 +397,11 @@ impl AnvilRuntimeBridge {
         })
     }
 
-    pub fn base_url(&self) -> &str {
-        &self.client_base_url
+    pub fn base_url(&self) -> String {
+        self.client_base_url
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
     }
 
     pub fn send(&self, cmd: RuntimeCommand) {
@@ -409,6 +438,88 @@ async fn recv_next_frontier(sub: &mut Option<FrontierSubscription>) -> Option<Fr
 }
 
 #[allow(clippy::too_many_arguments)]
+async fn handle_switch_host(
+    new_config: AnvilClientConfig,
+    client: &mut AnvilClient,
+    sse_sub: &mut Option<FrontierSubscription>,
+    events_tx: &async_channel::Sender<RuntimeEvent>,
+    active_repo: &Arc<Mutex<Option<String>>>,
+    active_prd: &Arc<Mutex<String>>,
+    active_task: &Arc<Mutex<Option<String>>>,
+    draft_store: &DraftStore,
+    worker_base_url: &Arc<Mutex<String>>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    let attempted_url = new_config.base_url.clone();
+    let new_client = match AnvilClient::new(new_config) {
+        Ok(c) => c,
+        Err(err) => {
+            let _ = send_event(
+                events_tx,
+                RuntimeEvent::HostSwitchFailed {
+                    base_url: attempted_url,
+                    message: err.to_string(),
+                },
+                shutdown,
+            )
+            .await;
+            return false;
+        }
+    };
+
+    if let Some(sub) = sse_sub.take() {
+        sub.shutdown().await;
+    }
+
+    *client = new_client;
+    let new_base_url = client.base_url().to_string();
+    if let Ok(mut g) = worker_base_url.lock() {
+        *g = new_base_url.clone();
+    }
+    if let Ok(mut g) = active_repo.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = active_prd.lock() {
+        *g = "default".to_string();
+    }
+    if let Ok(mut g) = active_task.lock() {
+        *g = None;
+    }
+
+    if !send_event(
+        events_tx,
+        RuntimeEvent::HostSwitched {
+            base_url: new_base_url,
+        },
+        shutdown,
+    )
+    .await
+    {
+        return true;
+    }
+
+    *sse_sub = match spawn_frontier_subscriber(client.clone(), None, SseBackoffConfig::default()) {
+        Ok(sub) => Some(sub),
+        Err(err) => {
+            let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
+            None
+        }
+    };
+
+    bootstrap_initial(
+        client,
+        events_tx,
+        active_repo,
+        active_prd,
+        active_task,
+        draft_store,
+        shutdown,
+    )
+    .await;
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn handle_command(
     cmd: RuntimeCommand,
     client: &AnvilClient,
@@ -420,6 +531,7 @@ async fn handle_command(
     shutdown: &mut watch::Receiver<bool>,
 ) -> bool {
     match cmd {
+        RuntimeCommand::SwitchHost(_) => {}
         RuntimeCommand::Shutdown => return true,
         RuntimeCommand::RefreshInbox => match client.get_inbox().await {
             Ok(inbox) => {

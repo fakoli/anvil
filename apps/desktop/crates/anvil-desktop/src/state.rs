@@ -3,6 +3,7 @@
 use crate::agentic_strip::DraftProposal;
 use crate::cas_modal::CasModalState;
 use crate::editor::{EditorFocusField, PrdDraft, RightPaneTab, TaskDraft};
+use crate::hosts::HostSwitcherState;
 use crate::settings::SettingsModalState;
 use crate::theme::{DesignSystem, ThemeId, ThemePalette};
 use anvil_client::{
@@ -137,6 +138,8 @@ pub enum PaletteAction {
     SelectTask(String),
     OpenPrdEditor,
     OpenSettings,
+    OpenHostManager,
+    SwitchHost(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +192,9 @@ pub struct AppState {
     pub decision_inputs: BTreeMap<(String, String, String), String>,
     pub active_decision_id: Option<String>,
     pub settings: SettingsModalState,
+    pub host_switcher: HostSwitcherState,
+    pub host_dropdown_open: bool,
+    pub pending_host_switch: bool,
 }
 
 impl AppState {
@@ -237,6 +243,9 @@ impl AppState {
             decision_inputs: BTreeMap::new(),
             active_decision_id: None,
             settings: SettingsModalState::default(),
+            host_switcher: HostSwitcherState::default(),
+            host_dropdown_open: false,
+            pending_host_switch: false,
         }
     }
 
@@ -344,6 +353,54 @@ impl AppState {
 
     pub fn toggle_repo_dropdown(&mut self) {
         self.repo_dropdown_open = !self.repo_dropdown_open;
+        if self.repo_dropdown_open {
+            self.host_dropdown_open = false;
+        }
+    }
+
+    pub fn toggle_host_dropdown(&mut self) {
+        self.host_dropdown_open = !self.host_dropdown_open;
+        if self.host_dropdown_open {
+            self.repo_dropdown_open = false;
+        }
+    }
+
+    /// Clear all host-scoped state when switching to a different Workbench controller.
+    pub fn reset_for_host_switch(&mut self) {
+        self.connection_status = ConnectionStatus::Connecting;
+        self.catalog = None;
+        self.inbox = None;
+        self.active_lens = ActiveLens::Workspace;
+        self.selected_repo_id = None;
+        self.selected_prd_id = "default".to_string();
+        self.selected_task_id = None;
+        self.snapshot = None;
+        self.active_prd = None;
+        self.bundles = None;
+        self.latest_frontier = None;
+        self.board_expanded = false;
+        self.repo_dropdown_open = false;
+        self.host_dropdown_open = false;
+        self.palette_open = false;
+        self.palette_query.clear();
+        self.palette_selected_idx = 0;
+        self.editing_prd = false;
+        self.last_error = None;
+        self.status_notice = None;
+        self.right_tab = RightPaneTab::Document;
+        self.active_inspection = None;
+        self.task_draft = None;
+        self.prd_draft = None;
+        self.editor_focus = None;
+        self.editor_conflict = None;
+        self.save_in_flight = false;
+        self.cas_modal = None;
+        self.draft_proposal = None;
+        self.active_execution_status = None;
+        self.active_capabilities_status = None;
+        self.decision_inputs.clear();
+        self.active_decision_id = None;
+        self.settings = SettingsModalState::default();
     }
 
     pub fn toggle_palette(&mut self) {
@@ -805,7 +862,20 @@ impl AppState {
                 subtitle: "Configure subscription CLI harnesses, guardrails, and ~/.config/anvil/config.yaml".into(),
                 action: PaletteAction::OpenSettings,
             },
+            PaletteItem {
+                label: "Host: Manage Host Profiles".into(),
+                subtitle: "Add, remove, or switch saved Workbench host controllers".into(),
+                action: PaletteAction::OpenHostManager,
+            },
         ];
+
+        for host in &self.host_switcher.hosts {
+            items.push(PaletteItem {
+                label: format!("Host: Switch to {}", host.label),
+                subtitle: host.base_url.clone(),
+                action: PaletteAction::SwitchHost(host.id.clone()),
+            });
+        }
 
         if let Some(catalog) = &self.catalog {
             for repo in &catalog.repositories {
