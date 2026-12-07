@@ -192,6 +192,19 @@ export function SettingsModal({ open, client, onClose, onSaved }: SettingsModalP
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const loadSeqRef = useRef(0);
 
+  useEffect(() => {
+    loadSeqRef.current += 1;
+    setSettings(null);
+    setHarnesses(null);
+    setDraft(null);
+    setPreview(null);
+    setError(null);
+    setConflictDetected(false);
+    setNotice(null);
+    setBusy(false);
+    setLoading(false);
+  }, [client]);
+
   const loadAll = useCallback(
     (signal?: AbortSignal) => {
       const seq = ++loadSeqRef.current;

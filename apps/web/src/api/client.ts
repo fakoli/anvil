@@ -1,3 +1,4 @@
+import { validateBearerToken, validateHostUrl } from "../state/hosts";
 import type {
   ActionConfirmation,
   ApiV2ErrorEnvelope,
@@ -118,19 +119,49 @@ function isAsciiToken(value: unknown): value is string {
 
 export interface AnvilApiClientOptions {
   baseUrl?: string;
+  bearerToken?: string | null;
   fetchImpl?: typeof fetch;
   csrfToken?: string | null;
 }
 
 export class AnvilApiClient {
   private readonly baseUrl: string;
+  private readonly bearerToken: string | null;
   private readonly fetchImpl: typeof fetch;
   private csrfToken: string | null;
 
   constructor(options: AnvilApiClientOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? "").replace(/\/+$/, "");
+    const rawBaseUrl = (options.baseUrl ?? "").trim();
+    if (rawBaseUrl === "") {
+      this.baseUrl = "";
+    } else {
+      const urlCheck = validateHostUrl(rawBaseUrl);
+      if (!urlCheck.ok) {
+        throw new ApiV2ClientError(400, "invalid_endpoint", urlCheck.error);
+      }
+      this.baseUrl = urlCheck.value;
+    }
+
+    if (options.bearerToken !== undefined && options.bearerToken !== null) {
+      const tokenCheck = validateBearerToken(options.bearerToken);
+      if (!tokenCheck.ok) {
+        throw new ApiV2ClientError(400, "invalid_token", tokenCheck.error);
+      }
+      this.bearerToken = tokenCheck.value;
+    } else {
+      this.bearerToken = null;
+    }
+
     this.fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
     this.csrfToken = options.csrfToken ?? null;
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
+  getFetchImpl(): typeof fetch {
+    return this.fetchImpl;
   }
 
   setCsrfToken(token: string | null): void {
@@ -458,6 +489,9 @@ export class AnvilApiClient {
     const headers: Record<string, string> = {
       Accept: "application/json",
     };
+    if (this.bearerToken) {
+      headers["Authorization"] = `Bearer ${this.bearerToken}`;
+    }
 
     let encodedBody: string | undefined;
     if (method === "POST") {
@@ -479,7 +513,20 @@ export class AnvilApiClient {
       body: encodedBody,
       signal: options?.signal,
       credentials: "same-origin",
+      redirect: "error",
     });
+
+    if (
+      response.redirected ||
+      response.type === "opaqueredirect" ||
+      (response.status >= 300 && response.status < 400)
+    ) {
+      throw new ApiV2ClientError(
+        response.status >= 300 && response.status < 400 ? response.status : 403,
+        "redirect_refused",
+        "HTTP redirects are refused by the Anvil API client.",
+      );
+    }
 
     const rawText = await response.text();
     const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
