@@ -924,7 +924,8 @@ def plan(
             inferred_task = preserve_unchanged_scores(current, inferred_task)
             now = clock.now()
             task_data = _with_prd_id(
-                inferred_task.model_dump(mode="json"), inferred_task.prd_id
+                inferred_task.model_dump(mode="json", exclude={"revision"}),
+                inferred_task.prd_id,
             )
             upsert_draft = EventDraft(
                 timestamp=now,
@@ -972,7 +973,8 @@ def plan(
                 continue
             now = clock.now()
             task_data = _with_prd_id(
-                inferred_task.model_dump(mode="json"), inferred_task.prd_id
+                inferred_task.model_dump(mode="json", exclude={"revision"}),
+                inferred_task.prd_id,
             )
             operations.append(
                 EventDraft(

@@ -485,7 +485,8 @@ def _compose(
             "tasks",
             "id, feature_id, prd_id, title, description, status, priority, task_type, "
             "dependencies, conflict_groups, scores, acceptance_criteria, implementation_notes, "
-            "verification, claims, likely_files, parent_task_id, created_at, updated_at, closure",
+            "verification, claims, likely_files, parent_task_id, revision, "
+            "created_at, updated_at, closure",
             "id = ? AND prd_id = ?",
             (stored, scope),
         )
@@ -875,7 +876,7 @@ def _compose(
         "task": _pick(
             task,
             "id feature_id title description status priority task_type acceptance_criteria "
-            "verification claims conflict_groups parent_task_id",
+            "verification claims conflict_groups parent_task_id revision",
         ),
         "requirements": requirements,
         "dependencies": dependencies,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from anvil.actors import canonicalize_new_actor
+from anvil.clock import Clock
 from anvil.state.backend import Backend, EventRejected, TransactionAborted
 from anvil.state.models import (
     TERMINAL_TASK_STATUSES,
@@ -127,7 +128,7 @@ def revise_task(
     actor: str,
     *,
     expected_revision: int,
-    expected_status: str,
+    expected_status: TaskStatus | str,
     expected_updated_at: str | datetime,
     title: str | None = None,
     description: str | None = None,
@@ -136,10 +137,12 @@ def revise_task(
     verification_commands: list[str] | None = None,
     likely_files: list[str] | None = None,
     note: str | None = None,
+    clock: Clock | None = None,
 ) -> Task:
     """Append one CAS-checked task.revised specification update."""
     actor = canonicalize_new_actor(actor)
-    now = datetime.now(UTC)
+    active_clock = clock or getattr(backend, "_clock", None)
+    now = active_clock.now() if active_clock is not None else datetime.now(UTC)
     payload = TaskRevisedPayload.model_validate(
         {
             "task_id": task_id,
