@@ -36,8 +36,8 @@ pub fn normalize_stage(status: &str) -> &'static str {
         "claimed" | "in_progress" => "in_progress",
         "ready" => "ready",
         "blocked" => "blocked",
-        "drafted" | "backlog" => "drafted",
-        "done" | "closed" | "rejected" | "cancelled" => "done",
+        "proposed" | "drafted" | "reviewed" | "backlog" | "rejected" => "drafted",
+        "accepted" | "done" | "closed" | "cancelled" => "done",
         _ => "drafted",
     }
 }
@@ -224,6 +224,35 @@ impl AppState {
         self.palette_selected_idx = 0;
     }
 
+    pub fn push_palette_char(&mut self, ch: char) {
+        self.palette_query.push(ch);
+        self.palette_selected_idx = 0;
+    }
+
+    pub fn pop_palette_char(&mut self) {
+        self.palette_query.pop();
+        self.palette_selected_idx = 0;
+    }
+
+    pub fn move_palette_selection(&mut self, delta: isize) {
+        let len = self.filtered_palette_items().len();
+        if len == 0 {
+            self.palette_selected_idx = 0;
+            return;
+        }
+        let next = (self.palette_selected_idx as isize + delta).rem_euclid(len as isize);
+        self.palette_selected_idx = next as usize;
+    }
+
+    pub fn selected_palette_action(&self) -> Option<PaletteAction> {
+        let items = self.filtered_palette_items();
+        if items.is_empty() {
+            return None;
+        }
+        let idx = self.palette_selected_idx.min(items.len() - 1);
+        Some(items[idx].action.clone())
+    }
+
     pub fn toggle_stage(&mut self, stage: &str) {
         if self.collapsed_stages.contains(stage) {
             self.collapsed_stages.remove(stage);
@@ -389,8 +418,14 @@ impl AppState {
             let stored_task_id = item
                 .get("id")
                 .and_then(Value::as_str)
-                .unwrap_or(&local_id)
-                .to_string();
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    if prd_id == "default" {
+                        local_id.clone()
+                    } else {
+                        format!("{prd_id}:{local_id}")
+                    }
+                });
             let scoped_key = format!("{prd_id}:{local_id}");
             let revision = snap
                 .task_revisions
@@ -425,7 +460,7 @@ impl AppState {
                 .and_then(Value::as_str)
                 .or_else(|| item.get("feature_id").and_then(Value::as_str))
                 .map(ToString::to_string);
-            let depends_on = extract_dependencies(item);
+            let depends_on = extract_dependencies(item, &prd_id);
 
             rows.push(TaskSummaryRow {
                 task_id: local_id,
@@ -666,14 +701,24 @@ fn extract_payload_array<'a>(
         .or_else(|| snapshot.get(key).and_then(Value::as_array))
 }
 
-fn extract_dependencies(item: &Value) -> Vec<String> {
+fn extract_dependencies(item: &Value, active_prd_id: &str) -> Vec<String> {
     if let Some(refs) = item.get("dependency_refs").and_then(Value::as_array) {
         return refs
             .iter()
             .filter_map(|dep| {
-                dep.as_str()
-                    .or_else(|| dep.get("task_id").and_then(Value::as_str))
-                    .map(ToString::to_string)
+                if let Some(s) = dep.as_str() {
+                    return Some(s.to_string());
+                }
+                let task_id = dep.get("task_id").and_then(Value::as_str)?;
+                let dep_prd = dep
+                    .get("prd_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(active_prd_id);
+                if dep_prd == active_prd_id {
+                    Some(task_id.to_string())
+                } else {
+                    Some(format!("{dep_prd}:{task_id}"))
+                }
             })
             .collect();
     }

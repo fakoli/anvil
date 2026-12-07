@@ -16,7 +16,7 @@ pub fn render_rail(
     let inbox_count = state
         .inbox
         .as_ref()
-        .map(|i| i.summary.needs_review_count + i.summary.decision_count)
+        .map(|i| i.summary.needs_review_count.saturating_add(i.summary.decision_count))
         .unwrap_or(0);
 
     let (conn_label, conn_color) = match &state.connection_status {
@@ -115,7 +115,7 @@ pub fn render_rail(
     );
 
     if let Some(catalog) = &state.catalog {
-        for repo in &catalog.repositories {
+        for (idx, repo) in catalog.repositories.iter().enumerate() {
             let repo_id = repo.id.clone();
             let selected = state.selected_repo_id.as_deref() == Some(repo_id.as_str())
                 && state.active_lens == ActiveLens::Workspace;
@@ -131,7 +131,7 @@ pub fn render_rail(
             };
             repo_section = repo_section.child(
                 div()
-                    .id(("rail-repo", catalog.repositories.iter().position(|r| r.id == repo_id).unwrap_or(0)))
+                    .id(("rail-repo", idx))
                     .flex()
                     .items_center()
                     .justify_between()

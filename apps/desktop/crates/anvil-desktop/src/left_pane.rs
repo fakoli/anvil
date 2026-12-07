@@ -38,7 +38,9 @@ pub fn render_left_pane(
         div()
             .id("left-pane-scroll-body")
             .flex_1()
-            .overflow_hidden()
+            .min_h_0()
+            .min_w_0()
+            .overflow_scroll()
             .p(px(state.design.spacing.md))
             .child(body),
     );
@@ -160,6 +162,7 @@ fn render_repo_prd_strip(
 
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .px(px(state.design.spacing.md))
@@ -343,7 +346,7 @@ fn render_columns_view(
         for (t_idx, task) in group.tasks.into_iter().enumerate() {
             col = col.child(render_task_row(
                 task,
-                5000 + g_idx * 100 + t_idx,
+                50_000_000 + g_idx * 100_000 + t_idx,
                 state,
                 palette,
                 cx,
@@ -544,7 +547,7 @@ fn render_inbox_lens(
             )),
     );
 
-    if inbox.tasks.is_empty() && inbox.decisions.is_empty() {
+    if inbox.tasks.is_empty() && inbox.decisions.is_empty() && inbox.repository_errors.is_empty() {
         return list
             .child(render_empty_box("Inbox clear across enrolled repositories.", palette))
             .into_any_element();
@@ -596,6 +599,76 @@ fn render_inbox_lens(
                         .text_size(px(state.design.typography.xs))
                         .text_color(palette.status_review)
                         .child("needs_review"),
+                ),
+        );
+    }
+
+    for (idx, dec) in inbox.decisions.iter().enumerate() {
+        let repo_id = dec.repository_id.clone();
+        let prd_id = dec.prd_id.clone();
+        list = list.child(
+            div()
+                .id(("inbox-decision", idx))
+                .flex()
+                .items_center()
+                .justify_between()
+                .p(px(state.design.spacing.sm))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_card)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |shell, _, _, cx| {
+                        shell.open_inbox_decision(repo_id.clone(), prd_id.clone(), cx);
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.base))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink_primary)
+                                .child(format!("{} · {}", dec.decision_id, dec.text)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_muted)
+                                .child(format!("{} / {} · {}", dec.repository_label, dec.prd_id, dec.location)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.status_warn)
+                        .child(dec.kind.clone()),
+                ),
+        );
+    }
+
+    for (idx, repo_err) in inbox.repository_errors.iter().enumerate() {
+        list = list.child(
+            div()
+                .id(("inbox-repo-err", idx))
+                .p(px(state.design.spacing.sm))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.status_danger)
+                .bg(palette.status_danger_bg)
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.status_danger)
+                        .child(format!(
+                            "{}: {} ({})",
+                            repo_err.repository_label, repo_err.message, repo_err.code
+                        )),
                 ),
         );
     }
@@ -699,10 +772,20 @@ pub fn render_command_palette(
     cx: &mut Context<WorkbenchShell>,
 ) -> AnyElement {
     let items = state.filtered_palette_items();
+    let total_matches = items.len();
+    let selected_idx = if total_matches == 0 {
+        0
+    } else {
+        state.palette_selected_idx.min(total_matches - 1)
+    };
+    let window_size = 12usize;
+    let start = selected_idx.saturating_sub(window_size / 2).min(total_matches.saturating_sub(window_size));
+    let end = (start + window_size).min(total_matches);
+
     let mut modal = div()
         .id("cmd-palette-modal")
         .w(px(540.0))
-        .max_h(px(420.0))
+        .max_h(px(440.0))
         .flex()
         .flex_col()
         .rounded(px(palette.radius_px))
@@ -711,6 +794,9 @@ pub fn render_command_palette(
         .bg(palette.bg_elevated)
         .p(px(state.design.spacing.md))
         .gap(px(state.design.spacing.sm))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .child(
             div()
                 .flex()
@@ -725,9 +811,9 @@ pub fn render_command_palette(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.ink_primary)
                         .child(if state.palette_query.is_empty() {
-                            "Command Palette (Cmd+K)".to_string()
+                            format!("Command Palette · {total_matches} items (type to filter)")
                         } else {
-                            format!("Filter: {}", state.palette_query)
+                            format!("Filter: {} ({total_matches} matches)", state.palette_query)
                         }),
                 )
                 .child(
@@ -738,54 +824,61 @@ pub fn render_command_palette(
                         .cursor_pointer()
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|shell, _, _, cx| shell.toggle_palette(cx)),
+                            cx.listener(|shell, _, _, cx| shell.close_palette(cx)),
                         )
                         .child("Esc"),
                 ),
         );
 
     let mut list = div().flex().flex_col().gap(px(4.0)).overflow_hidden();
-    for (idx, item) in items.into_iter().take(12).enumerate() {
-        let action: PaletteAction = item.action.clone();
-        let active = idx == state.palette_selected_idx;
-        list = list.child(
-            div()
-                .id(("palette-item", idx))
-                .px(px(state.design.spacing.sm))
-                .py(px(6.0))
-                .rounded(px(palette.radius_px))
-                .bg(if active {
-                    palette.accent_soft
-                } else {
-                    palette.bg_card
-                })
-                .border_1()
-                .border_color(if active {
-                    palette.accent
-                } else {
-                    palette.border_subtle
-                })
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |shell, _, _, cx| shell.execute_palette_action(action.clone(), cx)),
-                )
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(state.design.typography.sm))
-                        .text_color(palette.ink_primary)
-                        .child(item.label),
-                )
-                .child(
-                    div()
-                        .text_size(px(state.design.typography.xs))
-                        .text_color(palette.ink_muted)
-                        .child(item.subtitle),
-                ),
-        );
+    if items.is_empty() {
+        list = list.child(render_empty_box("No matching commands or tasks.", palette));
+    } else {
+        for (offset, item) in items[start..end].iter().enumerate() {
+            let idx = start + offset;
+            let action: PaletteAction = item.action.clone();
+            let active = idx == selected_idx;
+            list = list.child(
+                div()
+                    .id(("palette-item", idx))
+                    .px(px(state.design.spacing.sm))
+                    .py(px(6.0))
+                    .rounded(px(palette.radius_px))
+                    .bg(if active {
+                        palette.accent_soft
+                    } else {
+                        palette.bg_card
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        palette.accent
+                    } else {
+                        palette.border_subtle
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |shell, _, _, cx| {
+                            shell.execute_palette_action(action.clone(), cx)
+                        }),
+                    )
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.sm))
+                            .text_color(palette.ink_primary)
+                            .child(item.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_muted)
+                            .child(item.subtitle.clone()),
+                    ),
+            );
+        }
     }
 
     modal = modal.child(list);
@@ -798,6 +891,10 @@ pub fn render_command_palette(
         .items_start()
         .justify_center()
         .pt(px(72.0))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|shell, _, _, cx| shell.close_palette(cx)),
+        )
         .child(modal)
         .into_any_element()
 }
@@ -821,7 +918,7 @@ fn stage_accent_color(status: &str, palette: &ThemePalette) -> Rgba {
         "claimed" | "in_progress" => palette.status_active,
         "ready" => palette.accent,
         "blocked" | "rejected" => palette.status_danger,
-        "done" => palette.status_pass,
+        "accepted" | "done" | "closed" => palette.status_pass,
         _ => palette.ink_muted,
     }
 }

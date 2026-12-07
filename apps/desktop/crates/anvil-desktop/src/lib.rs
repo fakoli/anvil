@@ -11,13 +11,15 @@ use crate::state::{ActiveLens, AppState, LeftViewMode, PaletteAction};
 use crate::theme::DesignSystem;
 use anvil_client::AnvilClientConfig;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyBinding, MouseButton, ParentElement, Render, Styled, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
+    AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable,
+    FontWeight, IntoElement, KeyBinding, KeyDownEvent, MouseButton, ParentElement, Render, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div, point, prelude::*, px,
+    size,
 };
 use std::sync::Arc;
 
 pub const WORKBENCH_KEY_CONTEXT: &str = "AnvilWorkbench";
+pub const PALETTE_KEY_CONTEXT: &str = "AnvilPalette";
 
 actions!(
     anvil_desktop,
@@ -25,6 +27,10 @@ actions!(
         NextTask,
         PrevTask,
         TogglePalette,
+        ClosePalette,
+        PaletteUp,
+        PaletteDown,
+        PaletteConfirm,
         ToggleTheme,
         ToggleRail,
         ViewStages,
@@ -120,14 +126,22 @@ impl WorkbenchShell {
                     state.inbox = Some(inbox);
                 }
                 RuntimeEvent::SnapshotLoaded(snap) => {
-                    state.last_error = None;
-                    state.apply_snapshot(snap);
+                    if state.selected_repo_id.as_deref() == Some(snap.repository.id.as_str()) {
+                        state.last_error = None;
+                        state.apply_snapshot(snap);
+                    }
                 }
                 RuntimeEvent::PrdLoaded(doc) => {
-                    state.active_prd = Some(doc);
+                    if state.selected_repo_id.as_deref() == Some(doc.repository_id.as_str())
+                        && doc.prd_id == state.selected_prd_id
+                    {
+                        state.active_prd = Some(doc);
+                    }
                 }
                 RuntimeEvent::BundlesLoaded(bundles) => {
-                    state.bundles = Some(bundles);
+                    if state.selected_repo_id.as_deref() == Some(bundles.repository_id.as_str()) {
+                        state.bundles = Some(bundles);
+                    }
                 }
                 RuntimeEvent::Frontier(update) => {
                     state.apply_frontier_update(update);
@@ -177,6 +191,14 @@ impl WorkbenchShell {
 
     pub fn select_repo(&mut self, repository_id: String, cx: &mut Context<Self>) {
         let prd_id = self.state.update(cx, |s, cx| {
+            if s.selected_repo_id.as_deref() != Some(repository_id.as_str()) {
+                s.snapshot = None;
+                s.active_prd = None;
+                s.bundles = None;
+                s.selected_task_id = None;
+                s.editing_prd = false;
+                s.selected_prd_id = "default".to_string();
+            }
             s.selected_repo_id = Some(repository_id.clone());
             s.active_lens = ActiveLens::Workspace;
             s.palette_open = false;
@@ -228,11 +250,43 @@ impl WorkbenchShell {
         cx: &mut Context<Self>,
     ) {
         self.state.update(cx, |s, cx| {
+            if s.selected_repo_id.as_deref() != Some(repository_id.as_str()) {
+                s.snapshot = None;
+                s.active_prd = None;
+                s.bundles = None;
+            }
             s.selected_repo_id = Some(repository_id.clone());
             s.selected_prd_id = prd_id.clone();
             s.selected_task_id = Some(task_id);
             s.active_lens = ActiveLens::Workspace;
             s.editing_prd = false;
+            cx.notify();
+        });
+        if let Some(bridge) = &self.bridge {
+            bridge.send(RuntimeCommand::SelectRepository {
+                repository_id,
+                prd_id,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn open_inbox_decision(
+        &mut self,
+        repository_id: String,
+        prd_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            if s.selected_repo_id.as_deref() != Some(repository_id.as_str()) {
+                s.snapshot = None;
+                s.active_prd = None;
+                s.bundles = None;
+            }
+            s.selected_repo_id = Some(repository_id.clone());
+            s.selected_prd_id = prd_id.clone();
+            s.active_lens = ActiveLens::Workspace;
+            s.editing_prd = true;
             cx.notify();
         });
         if let Some(bridge) = &self.bridge {
@@ -285,6 +339,65 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    pub fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.palette_open = false;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn move_palette(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.move_palette_selection(delta);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn confirm_palette(&mut self, cx: &mut Context<Self>) {
+        let action = self.state.read_with(cx, |s, _| s.selected_palette_action());
+        if let Some(act) = action {
+            self.execute_palette_action(act, cx);
+        } else {
+            self.close_palette(cx);
+        }
+    }
+
+    pub fn handle_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let palette_open = self.state.read(cx).palette_open;
+        if !palette_open {
+            return;
+        }
+        let mods = &ev.keystroke.modifiers;
+        if mods.control || mods.platform || mods.alt || mods.function {
+            return;
+        }
+        if ev.keystroke.key == "backspace" {
+            self.state.update(cx, |s, cx| {
+                s.pop_palette_char();
+                cx.notify();
+            });
+            cx.notify();
+            return;
+        }
+        let raw_text = ev
+            .keystroke
+            .key_char
+            .as_deref()
+            .unwrap_or(ev.keystroke.key.as_str());
+        let mut chars = raw_text.chars();
+        if let (Some(ch), None) = (chars.next(), chars.next())
+            && !ch.is_control()
+        {
+            self.state.update(cx, |s, cx| {
+                s.push_palette_char(ch);
+                cx.notify();
+            });
+            cx.notify();
+        }
+    }
+
     pub fn refresh_state(&mut self, cx: &mut Context<Self>) {
         let (repository_id, prd_id) = self.state.read_with(cx, |s, _| {
             (s.selected_repo_id.clone(), s.selected_prd_id.clone())
@@ -329,8 +442,10 @@ impl Render for WorkbenchShell {
             state.design.layout.rail_width
         };
 
-        let left_width = ((viewport_width - rail_w).max(680.0) * (split_pct / 100.0))
-            .max(state.design.layout.left_pane_min_width);
+        let workspace_w = (viewport_width - rail_w - 5.0).max(0.0);
+        let min_left = state.design.layout.left_pane_min_width;
+        let max_left = (workspace_w - state.design.layout.right_pane_min_width).max(min_left);
+        let left_width = (workspace_w * (split_pct / 100.0)).clamp(min_left, max_left);
 
         let rail_elem = if !state.rail_collapsed {
             Some(rail::render_rail(&state, palette, cx))
@@ -418,6 +533,8 @@ impl Render for WorkbenchShell {
             split_container = split_container.child(rail);
         }
 
+        let shell_move = cx.entity().clone();
+        let shell_up = cx.entity().clone();
         let divider = div()
             .id("workbench-split-divider")
             .w(px(5.0))
@@ -430,34 +547,43 @@ impl Render for WorkbenchShell {
                     shell.state.update(cx, |s, _| s.is_dragging_split = true);
                 }),
             )
-            .on_mouse_move(cx.listener(move |shell, ev: &gpui::MouseMoveEvent, window, cx| {
-                let dragging = shell.state.read(cx).is_dragging_split;
-                if dragging {
-                    let vp_width: f32 = window.viewport_size().width.into();
-                    let px_x: f32 = ev.position.x.into();
+            .on_mouse_move_all(move |ev, phase, _hitbox, window, app| {
+                if phase != DispatchPhase::Bubble || !shell_move.read(app).state.read(app).is_dragging_split {
+                    return;
+                }
+                let vp_width: f32 = window.viewport_size().width.into();
+                let px_x: f32 = ev.position.x.into();
+                shell_move.update(app, |shell, cx| {
                     shell.state.update(cx, |s, cx| {
                         let rw = if s.rail_collapsed {
                             0.0
                         } else {
                             s.design.layout.rail_width
                         };
-                        s.set_split_from_pointer(px_x, rw, (vp_width - rw).max(1.0));
+                        s.set_split_from_pointer(px_x, rw, (vp_width - rw - 5.0).max(1.0));
                         cx.notify();
                     });
                     cx.notify();
+                });
+            })
+            .on_mouse_up_all(move |ev, phase, _hitbox, _window, app| {
+                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                    shell_up.update(app, |shell, cx| {
+                        shell.state.update(cx, |s, _| s.is_dragging_split = false);
+                    });
                 }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|shell, _, _, cx| {
-                    shell.state.update(cx, |s, _| s.is_dragging_split = false);
-                }),
-            );
+            });
 
         split_container = split_container
             .child(div().w(px(left_width)).flex_shrink_0().h_full().child(left_elem))
             .child(divider)
             .child(div().flex_1().h_full().overflow_hidden().child(right_elem));
+
+        let key_ctx = if state.palette_open {
+            PALETTE_KEY_CONTEXT
+        } else {
+            WORKBENCH_KEY_CONTEXT
+        };
 
         let mut shell_div = div()
             .id("workbench-root")
@@ -468,23 +594,42 @@ impl Render for WorkbenchShell {
             .bg(palette.bg_app)
             .text_color(palette.ink_primary)
             .track_focus(&self.focus_handle)
-            .key_context(WORKBENCH_KEY_CONTEXT)
+            .key_context(key_ctx)
+            .on_key_down(cx.listener(|shell, ev: &KeyDownEvent, _, cx| {
+                shell.handle_key_down(ev, cx);
+            }))
             .on_action(cx.listener(|shell, _: &NextTask, _, cx| {
                 shell.state.update(cx, |s, cx| {
-                    s.select_next_task();
-                    cx.notify();
+                    if !s.palette_open {
+                        s.select_next_task();
+                        cx.notify();
+                    }
                 });
                 cx.notify();
             }))
             .on_action(cx.listener(|shell, _: &PrevTask, _, cx| {
                 shell.state.update(cx, |s, cx| {
-                    s.select_prev_task();
-                    cx.notify();
+                    if !s.palette_open {
+                        s.select_prev_task();
+                        cx.notify();
+                    }
                 });
                 cx.notify();
             }))
             .on_action(cx.listener(|shell, _: &TogglePalette, _, cx| {
                 shell.toggle_palette(cx);
+            }))
+            .on_action(cx.listener(|shell, _: &ClosePalette, _, cx| {
+                shell.close_palette(cx);
+            }))
+            .on_action(cx.listener(|shell, _: &PaletteUp, _, cx| {
+                shell.move_palette(-1, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &PaletteDown, _, cx| {
+                shell.move_palette(1, cx);
+            }))
+            .on_action(cx.listener(|shell, _: &PaletteConfirm, _, cx| {
+                shell.confirm_palette(cx);
             }))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _, cx| {
                 shell.toggle_theme(cx);
@@ -493,13 +638,19 @@ impl Render for WorkbenchShell {
                 shell.toggle_rail(cx);
             }))
             .on_action(cx.listener(|shell, _: &ViewStages, _, cx| {
-                shell.switch_view(LeftViewMode::Stages, cx);
+                if !shell.state.read(cx).palette_open {
+                    shell.switch_view(LeftViewMode::Stages, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &ViewColumns, _, cx| {
-                shell.switch_view(LeftViewMode::Columns, cx);
+                if !shell.state.read(cx).palette_open {
+                    shell.switch_view(LeftViewMode::Columns, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &ViewGraph, _, cx| {
-                shell.switch_view(LeftViewMode::Graph, cx);
+                if !shell.state.read(cx).palette_open {
+                    shell.switch_view(LeftViewMode::Graph, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &RefreshState, _, cx| {
                 shell.refresh_state(cx);
@@ -583,8 +734,12 @@ pub fn register_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("j", NextTask, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("k", PrevTask, Some(WORKBENCH_KEY_CONTEXT)),
-        KeyBinding::new("cmd-k", TogglePalette, Some(WORKBENCH_KEY_CONTEXT)),
-        KeyBinding::new("ctrl-k", TogglePalette, Some(WORKBENCH_KEY_CONTEXT)),
+        KeyBinding::new("cmd-k", TogglePalette, None),
+        KeyBinding::new("ctrl-k", TogglePalette, None),
+        KeyBinding::new("escape", ClosePalette, Some(PALETTE_KEY_CONTEXT)),
+        KeyBinding::new("up", PaletteUp, Some(PALETTE_KEY_CONTEXT)),
+        KeyBinding::new("down", PaletteDown, Some(PALETTE_KEY_CONTEXT)),
+        KeyBinding::new("enter", PaletteConfirm, Some(PALETTE_KEY_CONTEXT)),
         KeyBinding::new("cmd-shift-t", ToggleTheme, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("ctrl-shift-t", ToggleTheme, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("cmd-\\", ToggleRail, Some(WORKBENCH_KEY_CONTEXT)),
@@ -593,6 +748,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("2", ViewColumns, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("3", ViewGraph, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("cmd-r", RefreshState, Some(WORKBENCH_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-r", RefreshState, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
 }

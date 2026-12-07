@@ -1,10 +1,11 @@
 use anvil_client::AnvilClientConfig;
 use anvil_desktop::runtime::AnvilRuntimeBridge;
-use anvil_desktop::state::{ActiveLens, AppState, ConnectionStatus, LeftViewMode};
+use anvil_desktop::state::{normalize_stage, ActiveLens, AppState, ConnectionStatus, LeftViewMode};
 use anvil_desktop::theme::{DesignSystem, DESIGN_TOKENS_JSON, ThemeId};
 use anvil_desktop::{
-    DesktopLaunchConfig, NextTask, PrevTask, TogglePalette, ToggleRail, ToggleTheme, ViewColumns,
-    ViewGraph, ViewStages, WorkbenchShell, register_keybindings,
+    ClosePalette, DesktopLaunchConfig, NextTask, PaletteConfirm, PaletteDown, PaletteUp, PrevTask,
+    TogglePalette, ToggleRail, ToggleTheme, ViewColumns, ViewGraph, ViewStages, WorkbenchShell,
+    register_keybindings,
 };
 use gpui::{Rgba, TestAppContext, VisualContext};
 use serde_json::{json, Value};
@@ -155,6 +156,60 @@ fn app_state_navigation_stages_columns_graph_and_palette() {
     assert_eq!(layers[1].tasks[0].task_id, "T002");
     assert_eq!(layers[2].tasks[0].task_id, "T003");
     assert!(!layers[3].tasks.is_empty());
+
+    // Status normalization matches Anvil State terminal & rework semantics
+    assert_eq!(normalize_stage("accepted"), "done");
+    assert_eq!(normalize_stage("rejected"), "drafted");
+    assert_eq!(normalize_stage("needs_review"), "needs_review");
+
+    // Cross-PRD dependencies do not collide with intra-PRD task IDs
+    let scoped_snap = json!({
+        "api_version": "2.0",
+        "observed_at": "2026-12-07T16:00:00Z",
+        "machine": { "id": "local", "label": "dev", "kind": "local" },
+        "repository": {
+            "id": REPO_ID,
+            "label": "anvil",
+            "project_id": "anvil-ui-v2",
+            "expected_schema_version": 28,
+            "writable": true,
+            "native_writer": true
+        },
+        "snapshot": {
+            "payload": {
+                "prds": [{ "ref": { "prd_id": "ui-v2" }, "title": "UI v2", "status": "approved" }],
+                "tasks": [
+                    {
+                        "ref": { "prd_id": "ui-v2", "task_id": "T001" },
+                        "local_id": "T001",
+                        "title": "Approved item",
+                        "status": "accepted",
+                        "priority": "high",
+                        "dependency_refs": [{ "prd_id": "other-prd", "task_id": "T001" }]
+                    },
+                    {
+                        "ref": { "prd_id": "ui-v2", "task_id": "T002" },
+                        "local_id": "T002",
+                        "title": "Next ready",
+                        "status": "ready",
+                        "priority": "high",
+                        "dependency_refs": [{ "prd_id": "ui-v2", "task_id": "T001" }]
+                    }
+                ]
+            }
+        },
+        "task_revisions": {},
+        "task_editability": {},
+        "workflow": {}
+    });
+    let mut scoped_state = AppState::new(DesignSystem::from_embedded().unwrap());
+    scoped_state.apply_snapshot(serde_json::from_value(scoped_snap).unwrap());
+    assert_eq!(scoped_state.selected_prd_id, "ui-v2");
+    assert_eq!(scoped_state.ordered_visible_task_ids(), vec!["T002"]);
+    let scoped_layers = scoped_state.dependency_layers();
+    assert_eq!(scoped_layers.len(), 2);
+    assert_eq!(scoped_layers[0].tasks[0].depends_on, vec!["other-prd:T001"]);
+    assert_eq!(scoped_layers[1].tasks[0].depends_on, vec!["T001"]);
 
     // Palette filtering matches tasks & views
     state.set_palette_query("review target");
@@ -432,6 +487,191 @@ async fn runtime_bridge_streams_catalog_snapshot_and_sse_off_render_thread() {
     bridge.shutdown();
 }
 
+#[tokio::test]
+async fn runtime_bridge_resolves_named_prds_and_drops_without_blocking() {
+    // 1. Named PRD repo ("custom-prd", no "default") resolves cleanly with zero 404 errors.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first).await;
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let target = parts.next().unwrap_or("");
+                loop {
+                    let mut l = String::new();
+                    if reader.read_line(&mut l).await.unwrap_or(0) == 0 || l == "\r\n" || l == "\n" {
+                        break;
+                    }
+                }
+                let (status, body) = match (method, target) {
+                    ("GET", "/api/v2/catalog") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "machine": { "id": "local", "label": "dev", "kind": "local" },
+                            "repositories": [{
+                                "id": REPO_ID,
+                                "label": "named-repo",
+                                "project_id": "anvil-ui-v2",
+                                "expected_schema_version": 28,
+                                "writable": true,
+                                "native_writer": true
+                            }],
+                            "workflow": { "enabled": true }
+                        }),
+                    ),
+                    ("GET", p) if p.ends_with("/snapshot") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "observed_at": "2026-12-07T16:10:00Z",
+                            "machine": { "id": "local", "label": "dev", "kind": "local" },
+                            "repository": {
+                                "id": REPO_ID,
+                                "label": "named-repo",
+                                "project_id": "anvil-ui-v2",
+                                "expected_schema_version": 28,
+                                "writable": true,
+                                "native_writer": true
+                            },
+                            "snapshot": {
+                                "payload": {
+                                    "prds": [{ "ref": { "prd_id": "custom-prd" }, "title": "Custom PRD", "status": "approved" }],
+                                    "tasks": [{ "ref": { "prd_id": "custom-prd", "task_id": "T100" }, "local_id": "T100", "title": "Custom task", "status": "ready", "priority": "high" }]
+                                }
+                            },
+                            "task_revisions": { "custom-prd:T100": 2 },
+                            "task_editability": {},
+                            "workflow": {}
+                        }),
+                    ),
+                    ("GET", p) if p.ends_with("/prds/custom-prd") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "repository_id": REPO_ID,
+                            "prd_id": "custom-prd",
+                            "title": "Custom PRD",
+                            "status": "approved",
+                            "revision": 1,
+                            "is_default": false,
+                            "content_available": true,
+                            "markdown": "# Custom",
+                            "decisions": [],
+                            "counts_by_kind": {}
+                        }),
+                    ),
+                    ("GET", p) if p.contains("/bundles") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "repository_id": REPO_ID,
+                            "project_id": "anvil-ui-v2",
+                            "prd_id": "custom-prd",
+                            "plans": [],
+                            "truncated": false,
+                            "pagination": {}
+                        }),
+                    ),
+                    ("GET", "/api/v2/inbox") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "observed_at": "2026-12-07T16:10:00Z",
+                            "tasks": [],
+                            "decisions": [{
+                                "repository_id": REPO_ID,
+                                "repository_label": "named-repo",
+                                "project_id": "anvil-ui-v2",
+                                "prd_id": "custom-prd",
+                                "decision_id": "D001",
+                                "kind": "needs_decision",
+                                "location": "## Open Questions",
+                                "text": "Decide layout",
+                                "suggested_resolution_field": "resolution"
+                            }],
+                            "repository_errors": [],
+                            "summary": {
+                                "repositories_total": 1,
+                                "repositories_ok": 1,
+                                "repositories_failed": 0,
+                                "needs_review_count": 0,
+                                "decision_count": 1
+                            }
+                        }),
+                    ),
+                    ("GET", "/api/v2/events") => {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(head.as_bytes()).await;
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                        return;
+                    }
+                    _ => (404, json!({ "ok": false, "error": { "code": "not_found", "message": "Unexpected 404" } })),
+                };
+                let bytes = serde_json::to_vec(&body).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&bytes).await;
+            });
+        }
+    });
+
+    let bridge = AnvilRuntimeBridge::start(AnvilClientConfig::local(format!("http://{addr}")))
+        .expect("start named prd bridge");
+    let mut state = AppState::new(DesignSystem::from_embedded().unwrap());
+    for _ in 0..30 {
+        let Ok(Ok(ev)) =
+            tokio::time::timeout(Duration::from_millis(50), bridge.events_rx.recv()).await
+        else {
+            continue;
+        };
+        match ev {
+            anvil_desktop::runtime::RuntimeEvent::CatalogLoaded(cat) => state.apply_catalog(cat),
+            anvil_desktop::runtime::RuntimeEvent::SnapshotLoaded(snap) => state.apply_snapshot(snap),
+            anvil_desktop::runtime::RuntimeEvent::PrdLoaded(doc) => state.active_prd = Some(doc),
+            anvil_desktop::runtime::RuntimeEvent::InboxLoaded(inbox) => state.inbox = Some(inbox),
+            anvil_desktop::runtime::RuntimeEvent::Error(e) => {
+                panic!("named PRD repo should not fail with HTTP error: {e}");
+            }
+            _ => {}
+        }
+        if state.snapshot.is_some() && state.active_prd.is_some() && state.inbox.is_some() {
+            break;
+        }
+    }
+    assert_eq!(state.selected_prd_id, "custom-prd");
+    assert_eq!(
+        state.active_prd.as_ref().map(|p| p.prd_id.as_str()),
+        Some("custom-prd")
+    );
+    assert_eq!(state.inbox.as_ref().map(|i| i.decisions.len()), Some(1));
+    bridge.shutdown();
+
+    // 2. Dropping a bridge connected to a tarpit server never blocks the caller thread.
+    let tarpit = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tarpit_addr = tarpit.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = tarpit.accept().await {
+            held.push(socket);
+        }
+    });
+    let blocked_bridge = AnvilRuntimeBridge::start(
+        AnvilClientConfig::local(format!("http://{tarpit_addr}")).with_timeout(Duration::from_secs(20)),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    drop(blocked_bridge);
+    assert!(started.elapsed() < Duration::from_millis(300));
+}
+
 #[gpui::test]
 async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppContext) {
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -482,6 +722,7 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
         let state = shell_entity.read(app).state.read(app);
         assert_eq!(state.connection_status, ConnectionStatus::Connected);
         assert_eq!(state.selected_repo_id.as_deref(), Some(REPO_ID));
+        assert_eq!(state.selected_task_id.as_deref(), Some("T009"));
         assert_eq!(
             state
                 .inbox
@@ -493,23 +734,90 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
         assert_eq!(tasks.len(), 2);
     });
 
-    // Dispatch GPUI keyboard actions and confirm reactive updates on AppState + render tree
+    // Stale events from a non-selected repository are discarded cleanly
+    let stale_snap: anvil_client::RepositorySnapshotResponseV2 = serde_json::from_value(json!({
+        "api_version": "2.0",
+        "observed_at": "2026-12-07T16:10:00Z",
+        "machine": { "id": "local", "label": "dev", "kind": "local" },
+        "repository": {
+            "id": "aaaaaaaaaaaaaaaaaaaaaaaa",
+            "label": "stale",
+            "project_id": "other",
+            "expected_schema_version": 28,
+            "writable": false,
+            "native_writer": false
+        },
+        "snapshot": { "payload": { "prds": [], "tasks": [] } },
+        "task_revisions": {},
+        "task_editability": {},
+        "workflow": {}
+    }))
+    .unwrap();
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.handle_runtime_event(
+                anvil_desktop::runtime::RuntimeEvent::SnapshotLoaded(stale_snap),
+                cx,
+            );
+        });
+    });
+    cx.read(|app| {
+        assert_eq!(
+            shell_entity.read(app).state.read(app).selected_repo_id.as_deref(),
+            Some(REPO_ID)
+        );
+        assert_eq!(
+            shell_entity.read(app).state.read(app).tasks_for_active_prd().len(),
+            2
+        );
+    });
+
+    // Verify j / k transition selected_task_id deterministically (T009 -> T008 -> T009)
     cx.dispatch_action(window, NextTask);
+    cx.read(|app| {
+        assert_eq!(
+            shell_entity.read(app).state.read(app).selected_task_id.as_deref(),
+            Some("T008")
+        );
+    });
     cx.dispatch_action(window, PrevTask);
+    cx.read(|app| {
+        assert_eq!(
+            shell_entity.read(app).state.read(app).selected_task_id.as_deref(),
+            Some("T009")
+        );
+    });
+
     cx.dispatch_action(window, ToggleTheme);
     cx.dispatch_action(window, ViewColumns);
     cx.dispatch_action(window, ViewGraph);
     cx.dispatch_action(window, ViewStages);
     cx.dispatch_action(window, ToggleRail);
     cx.dispatch_action(window, TogglePalette);
+    // Background NextTask must not fire while palette is open; Down + Enter executes palette item
+    cx.dispatch_action(window, NextTask);
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.palette_open);
+        assert_eq!(s.selected_task_id.as_deref(), Some("T009"));
+    });
+    cx.dispatch_action(window, PaletteDown);
+    cx.dispatch_action(window, PaletteUp);
+    cx.dispatch_action(window, ClosePalette);
+    cx.run_until_parked();
+
+    // Open palette, select Columns (index 1), confirm via PaletteConfirm
+    cx.dispatch_action(window, TogglePalette);
+    cx.dispatch_action(window, PaletteDown);
+    cx.dispatch_action(window, PaletteConfirm);
     cx.run_until_parked();
 
     cx.read(|app| {
         let state = shell_entity.read(app).state.read(app);
         assert_eq!(state.theme, ThemeId::DraftingTable);
-        assert_eq!(state.left_view, LeftViewMode::Stages);
+        assert_eq!(state.left_view, LeftViewMode::Columns);
         assert!(state.rail_collapsed);
-        assert!(state.palette_open);
+        assert!(!state.palette_open);
         assert_eq!(state.active_lens, ActiveLens::Workspace);
     });
 

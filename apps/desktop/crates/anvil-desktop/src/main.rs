@@ -4,7 +4,7 @@ use anvil_client::AnvilClient;
 use anvil_desktop::DesktopLaunchConfig;
 use std::process::ExitCode;
 
-fn parse_launch_config() -> Result<DesktopLaunchConfig, String> {
+fn parse_launch_config() -> Result<Option<DesktopLaunchConfig>, String> {
     let mut base_url = std::env::var("ANVIL_WEB_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -22,7 +22,8 @@ fn parse_launch_config() -> Result<DesktopLaunchConfig, String> {
                     .ok_or_else(|| "--base-url requires a URL argument".to_string())?;
             }
             "--help" | "-h" => {
-                return Err("usage: anvil-desktop [--base-url http://127.0.0.1:8780]".to_string());
+                println!("usage: anvil-desktop [--base-url http://127.0.0.1:8780]");
+                return Ok(None);
             }
             other => {
                 return Err(format!("unknown argument: {other}"));
@@ -36,12 +37,13 @@ fn parse_launch_config() -> Result<DesktopLaunchConfig, String> {
     };
     // Validate URL & token constraints fail-closed before initializing GUI platform.
     AnvilClient::new(cfg.to_client_config()).map_err(|e| e.to_string())?;
-    Ok(cfg)
+    Ok(Some(cfg))
 }
 
 fn main() -> ExitCode {
     let config = match parse_launch_config() {
-        Ok(cfg) => cfg,
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => return ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("{msg}");
             return ExitCode::from(2);
