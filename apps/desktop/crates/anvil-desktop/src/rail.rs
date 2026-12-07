@@ -132,9 +132,11 @@ pub fn render_rail(
             repo_section = repo_section.child(
                 div()
                     .id(("rail-repo", idx))
+                    .w_full()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(px(8.0))
                     .px(px(state.design.spacing.sm))
                     .py(px(6.0))
                     .rounded(px(palette.radius_px))
@@ -146,22 +148,41 @@ pub fn render_rail(
                     )
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(indicator))
-                            .child(
-                                div()
-                                    .text_size(px(state.design.typography.base))
-                                    .text_color(palette.ink_primary)
-                                    .child(repo.label.clone()),
-                            ),
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .flex_shrink_0()
+                            .rounded(px(999.0))
+                            .bg(indicator),
                     )
                     .child(
                         div()
-                            .text_size(px(state.design.typography.xs))
-                            .text_color(palette.ink_muted)
-                            .child(repo.project_id.clone()),
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .text_size(px(state.design.typography.base))
+                                    .font_weight(if selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(palette.ink_primary)
+                                    .child(repo.label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .text_size(px(state.design.typography.xs))
+                                    .text_color(palette.ink_muted)
+                                    .child(repo.project_id.clone()),
+                            ),
                     ),
             );
         }

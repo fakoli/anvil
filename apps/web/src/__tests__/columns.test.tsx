@@ -147,9 +147,9 @@ describe("ColumnsView drag-and-drop & Preview -> Confirm flow", () => {
     render(<App client={client} createEventSource={passiveSource} />);
 
     await waitFor(() => {
-      expect(screen.getByRole("tab", { name: "Columns" })).toBeTruthy();
+      expect(screen.getByRole("tab", { name: "Board" })).toBeTruthy();
     });
-    fireEvent.click(screen.getByRole("tab", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Board" }));
 
     const card = await screen.findByTestId("kanban-card-T001");
     const backlogCol = screen.getByLabelText("Backlog column");
@@ -309,7 +309,7 @@ describe("ColumnsView drag-and-drop & Preview -> Confirm flow", () => {
     const client = new AnvilApiClient({ fetchImpl: fetchMock });
     render(<App client={client} createEventSource={passiveSource} />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Columns" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Board" }));
     const moveSelect = await screen.findByLabelText("Move T001");
     fireEvent.change(moveSelect, { target: { value: "close" } });
 
@@ -461,7 +461,7 @@ describe("ColumnsView drag-and-drop & Preview -> Confirm flow", () => {
     const client = new AnvilApiClient({ fetchImpl: fetchMock });
     render(<App client={client} createEventSource={passiveSource} />);
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Columns" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Board" }));
     const card = await screen.findByTestId("kanban-card-T001");
     const readyCol = screen.getByLabelText("Ready column");
     const dt = { setData: vi.fn(), getData: () => "default:T001", dropEffect: "move" };

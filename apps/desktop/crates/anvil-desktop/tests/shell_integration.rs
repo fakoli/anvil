@@ -789,6 +789,10 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
         );
     });
 
+    assert_eq!(LeftViewMode::Stages.label(), "List");
+    assert_eq!(LeftViewMode::Columns.label(), "Board");
+    assert_eq!(LeftViewMode::Graph.label(), "Dependencies");
+
     cx.dispatch_action(window, ToggleTheme);
     cx.dispatch_action(window, ViewColumns);
     cx.dispatch_action(window, ViewGraph);
@@ -807,17 +811,36 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
     cx.dispatch_action(window, ClosePalette);
     cx.run_until_parked();
 
-    // Simulate keystrokes inside open command palette (type "c o l u m n s z", backspace -> "columns", Enter)
+    // Simulate keystrokes inside open command palette (type "b o a r d z", backspace -> "board", Enter)
     cx.dispatch_action(window, TogglePalette);
     cx.run_until_parked();
-    cx.simulate_keystrokes(window, "c o l u m n s z backspace");
+    cx.simulate_keystrokes(window, "b o a r d z backspace");
     cx.read(|app| {
         let s = shell_entity.read(app).state.read(app);
         assert!(s.palette_open);
-        assert_eq!(s.palette_query, "columns");
+        assert_eq!(s.palette_query, "board");
     });
     cx.dispatch_action(window, PaletteConfirm);
     cx.run_until_parked();
+
+    // Expand Board hides right inspector; switching PRD or leaving Board resets expansion
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.toggle_board_expanded(cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.left_view, LeftViewMode::Columns);
+        assert!(s.board_expanded);
+    });
+    cx.dispatch_action(window, ViewStages);
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.left_view, LeftViewMode::Stages);
+        assert!(!s.board_expanded);
+    });
+    cx.dispatch_action(window, ViewColumns);
 
     // Switching PRD clears stale active_prd and re-selects visible task
     cx.update(|app| {

@@ -18,7 +18,7 @@ export interface NavigationRailProps {
 }
 
 const LENS_ITEMS: Array<{ id: WorkbenchLens; label: string }> = [
-  { id: "workbench", label: "Stages & Columns" },
+  { id: "workbench", label: "Workspace" },
   { id: "bundles", label: "Bundles" },
   { id: "events", label: "Event Frontier" },
 ];
@@ -77,10 +77,14 @@ export function NavigationRail({
                   key={repo.id}
                   type="button"
                   className={`rail-item ${isSelected ? "is-active" : ""}`}
+                  aria-label={repo.label}
                   aria-pressed={isSelected}
                   onClick={() => onSelectRepository(repo.id)}
                 >
-                  <span>{repo.label}</span>
+                  <span className="rail-repo-stack">
+                    <span className="rail-repo-title">{repo.label}</span>
+                    <span className="rail-repo-sub">{repo.project_id}</span>
+                  </span>
                   {!repo.writable && (
                     <span className="rail-badge" title="Read-only repository">
                       ro

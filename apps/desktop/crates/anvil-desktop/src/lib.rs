@@ -431,6 +431,9 @@ impl WorkbenchShell {
     pub fn switch_lens(&mut self, lens: ActiveLens, cx: &mut Context<Self>) {
         let (repo, prd) = self.state.update(cx, |s, cx| {
             s.active_lens = lens;
+            if lens != ActiveLens::Workspace {
+                s.board_expanded = false;
+            }
             s.palette_open = false;
             s.editor_focus = None;
             s.active_decision_id = None;
@@ -458,6 +461,18 @@ impl WorkbenchShell {
         self.state.update(cx, |s, cx| {
             s.active_lens = ActiveLens::Workspace;
             s.left_view = mode;
+            if mode != LeftViewMode::Columns {
+                s.board_expanded = false;
+            }
+            s.palette_open = false;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_board_expanded(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.toggle_board_expanded();
             s.palette_open = false;
             cx.notify();
         });
@@ -686,6 +701,7 @@ impl WorkbenchShell {
     pub fn open_prd_editor(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.editing_prd = true;
+            s.board_expanded = false;
             s.right_tab = RightPaneTab::Document;
             s.palette_open = false;
             s.editor_conflict = None;
@@ -1386,6 +1402,7 @@ impl WorkbenchShell {
         match action {
             PaletteAction::SwitchLens(lens) => self.switch_lens(lens, cx),
             PaletteAction::SwitchView(view) => self.switch_view(view, cx),
+            PaletteAction::ToggleBoardExpanded => self.toggle_board_expanded(cx),
             PaletteAction::ToggleTheme => self.toggle_theme(cx),
             PaletteAction::ToggleRail => self.toggle_rail(cx),
             PaletteAction::SelectRepository(repo) => self.select_repo(repo, cx),
@@ -1551,10 +1568,18 @@ impl Render for WorkbenchShell {
                 }
             });
 
-        split_container = split_container
-            .child(div().w(px(left_width)).flex_shrink_0().h_full().child(left_elem))
-            .child(divider)
-            .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(right_elem));
+        let hide_right = state.active_lens == ActiveLens::Workspace
+            && state.left_view == LeftViewMode::Columns
+            && state.board_expanded;
+        if hide_right {
+            split_container = split_container
+                .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(left_elem));
+        } else {
+            split_container = split_container
+                .child(div().w(px(left_width)).flex_shrink_0().h_full().child(left_elem))
+                .child(divider)
+                .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(right_elem));
+        }
 
         let key_ctx = if state.palette_open {
             PALETTE_KEY_CONTEXT

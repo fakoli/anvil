@@ -95,6 +95,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [selectedPrdId, setSelectedPrdId] = useState<string | null>(null);
   const [rightMode, setRightMode] = useState<RightMode>(null);
   const [activeLens, setActiveLens] = useState<WorkbenchLens>("workbench");
+  const [boardExpanded, setBoardExpanded] = useState<boolean>(false);
 
   const [snapshot, setSnapshot] = useState<RepositorySnapshotResponseV2 | null>(null);
   const [taskInspection, setTaskInspection] = useState<TaskInspectionResponseV2 | null>(null);
@@ -533,6 +534,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     casEpochRef.current += 1;
     savingRevisionRef.current = false;
     setSavingRevision(false);
+    setBoardExpanded(false);
     setNoticeBanner(null);
     setCasConflict(null);
     setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
@@ -1204,7 +1206,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     const items: CommandPaletteItem[] = [
       {
         id: "lens-workbench",
-        label: "Open Stages & Columns Workbench",
+        label: "Open Workspace",
         category: "Lens",
         onSelect: () => setActiveLens("workbench"),
       },
@@ -1317,6 +1319,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         loading={loading || snapshotLoading}
         selectedPrdId={selectedPrdId}
         selectedTaskKey={selectedTaskKey}
+        boardExpanded={boardExpanded}
+        onToggleBoardExpanded={() => setBoardExpanded((prev) => !prev)}
+        onViewModeChange={(mode) => {
+          if (mode !== "columns") {
+            setBoardExpanded(false);
+          }
+        }}
         onSelectPrd={handleSelectPrd}
         onOpenPrdEditor={handleOpenPrdEditor}
         onSelectTask={handleSelectTask}
@@ -1432,12 +1441,16 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         theme={resolvedTheme}
         onSelectInbox={() => {
           previewSeqRef.current += 1;
+          setBoardExpanded(false);
           setActiveLens("inbox");
         }}
         onSelectRepository={handleSelectRepository}
         onSelectLens={(lens) => {
           previewSeqRef.current += 1;
           setNoticeBanner(null);
+          if (lens !== "workbench") {
+            setBoardExpanded(false);
+          }
           setActiveLens(lens);
         }}
         onToggleTheme={toggleTheme}
@@ -1486,7 +1499,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           </div>
         )}
 
-        <SplitPane left={leftPane} right={rightPane} />
+        <SplitPane
+          left={leftPane}
+          right={rightPane}
+          hideRight={activeLens === "workbench" && boardExpanded}
+        />
       </main>
 
       <ActionConfirmModal

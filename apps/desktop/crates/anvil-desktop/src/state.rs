@@ -82,9 +82,9 @@ pub enum LeftViewMode {
 impl LeftViewMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Stages => "Stages",
-            Self::Columns => "Columns",
-            Self::Graph => "Graph",
+            Self::Stages => "List",
+            Self::Columns => "Board",
+            Self::Graph => "Dependencies",
         }
     }
 }
@@ -129,6 +129,7 @@ pub struct GraphLayer {
 pub enum PaletteAction {
     SwitchLens(ActiveLens),
     SwitchView(LeftViewMode),
+    ToggleBoardExpanded,
     ToggleTheme,
     ToggleRail,
     SelectRepository(String),
@@ -160,6 +161,7 @@ pub struct AppState {
     pub bundles: Option<BundlesResponseV2>,
     pub latest_frontier: Option<FrontierEventV2>,
     pub left_view: LeftViewMode,
+    pub board_expanded: bool,
     pub collapsed_stages: BTreeSet<String>,
     pub split_percent: f32,
     pub rail_collapsed: bool,
@@ -205,6 +207,7 @@ impl AppState {
             bundles: None,
             latest_frontier: None,
             left_view: LeftViewMode::Stages,
+            board_expanded: false,
             collapsed_stages,
             split_percent,
             rail_collapsed: false,
@@ -321,6 +324,16 @@ impl AppState {
 
     pub fn toggle_rail(&mut self) {
         self.rail_collapsed = !self.rail_collapsed;
+    }
+
+    pub fn toggle_board_expanded(&mut self) {
+        if self.left_view != LeftViewMode::Columns {
+            self.active_lens = ActiveLens::Workspace;
+            self.left_view = LeftViewMode::Columns;
+            self.board_expanded = true;
+        } else {
+            self.board_expanded = !self.board_expanded;
+        }
     }
 
     pub fn toggle_palette(&mut self) {
@@ -715,19 +728,28 @@ impl AppState {
     pub fn filtered_palette_items(&self) -> Vec<PaletteItem> {
         let mut items = vec![
             PaletteItem {
-                label: "View: Stages".into(),
-                subtitle: "Switch left pane to collapsible Agile stages (1)".into(),
+                label: "View: List".into(),
+                subtitle: "Switch left pane to collapsible Agile task list (1)".into(),
                 action: PaletteAction::SwitchView(LeftViewMode::Stages),
             },
             PaletteItem {
-                label: "View: Columns".into(),
+                label: "View: Board".into(),
                 subtitle: "Switch left pane to horizontal Kanban board (2)".into(),
                 action: PaletteAction::SwitchView(LeftViewMode::Columns),
             },
             PaletteItem {
-                label: "View: Dependency Graph".into(),
+                label: "View: Dependencies".into(),
                 subtitle: "Switch left pane to topological dependency DAG (3)".into(),
                 action: PaletteAction::SwitchView(LeftViewMode::Graph),
+            },
+            PaletteItem {
+                label: if self.board_expanded {
+                    "Board: Show Inspector Pane".into()
+                } else {
+                    "Board: Expand Board Full Width".into()
+                },
+                subtitle: "Toggle full-width Kanban board without right inspector".into(),
+                action: PaletteAction::ToggleBoardExpanded,
             },
             PaletteItem {
                 label: "Lens: Review Inbox".into(),

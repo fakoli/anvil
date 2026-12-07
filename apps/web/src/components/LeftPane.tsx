@@ -14,6 +14,9 @@ export interface LeftPaneProps {
   loading: boolean;
   selectedPrdId: string | null;
   selectedTaskKey: string | null;
+  boardExpanded?: boolean;
+  onToggleBoardExpanded?: () => void;
+  onViewModeChange?: (mode: LeftViewMode) => void;
   onSelectPrd: (prdId: string) => void;
   onOpenPrdEditor: (prdId: string) => void;
   onSelectTask: (task: TaskEntry) => void;
@@ -33,6 +36,9 @@ export function LeftPane({
   loading,
   selectedPrdId,
   selectedTaskKey,
+  boardExpanded = false,
+  onToggleBoardExpanded,
+  onViewModeChange,
   onSelectPrd,
   onOpenPrdEditor,
   onSelectTask,
@@ -109,9 +115,9 @@ export function LeftPane({
           <div className="segmented-tabs" role="tablist" aria-label="Left pane visualization">
             {(
               [
-                { id: "stages", label: "Stages" },
-                { id: "columns", label: "Columns" },
-                { id: "graph", label: "Graph" },
+                { id: "stages", label: "List" },
+                { id: "columns", label: "Board" },
+                { id: "graph", label: "Dependencies" },
               ] as const
             ).map((tab) => (
               <button
@@ -120,12 +126,27 @@ export function LeftPane({
                 role="tab"
                 aria-selected={viewMode === tab.id}
                 className={`segmented-tab ${viewMode === tab.id ? "is-active" : ""}`}
-                onClick={() => setViewMode(tab.id)}
+                onClick={() => {
+                  setViewMode(tab.id);
+                  onViewModeChange?.(tab.id);
+                }}
               >
                 {tab.label}
               </button>
             ))}
           </div>
+
+          {viewMode === "columns" && onToggleBoardExpanded && (
+            <button
+              type="button"
+              data-testid="board-expand-toggle"
+              className={`btn-secondary ${boardExpanded ? "is-active" : ""}`}
+              aria-pressed={boardExpanded}
+              onClick={onToggleBoardExpanded}
+            >
+              {boardExpanded ? "Show Inspector" : "Expand Board"}
+            </button>
+          )}
 
           <input
             type="search"

@@ -160,6 +160,40 @@ fn render_repo_prd_strip(
         );
     }
 
+    if state.left_view == LeftViewMode::Columns && state.active_lens == ActiveLens::Workspace {
+        view_pills = view_pills.child(
+            div()
+                .id("board-expand-toggle")
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(if state.board_expanded {
+                    palette.accent
+                } else {
+                    palette.border_subtle
+                })
+                .bg(if state.board_expanded {
+                    palette.accent_soft
+                } else {
+                    palette.bg_card
+                })
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.ink_primary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.toggle_board_expanded(cx)),
+                )
+                .child(if state.board_expanded {
+                    "Show Inspector"
+                } else {
+                    "Expand Board"
+                }),
+        );
+    }
+
     div()
         .flex()
         .flex_wrap()
@@ -311,11 +345,17 @@ fn render_columns_view(
     cx: &mut Context<WorkbenchShell>,
 ) -> AnyElement {
     let groups = state.grouped_stages();
-    let mut board = div().flex().flex_row().gap(px(state.design.spacing.sm)).w_full();
+    let mut board = div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(state.design.spacing.sm));
     for (g_idx, group) in groups.into_iter().enumerate() {
+        let stage_color = stage_accent_color(&group.stage, palette);
         let mut col = div()
-            .flex_1()
-            .min_w(px(140.0))
+            .w(px(220.0))
+            .flex_shrink_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
             .gap(px(6.0))
@@ -329,12 +369,20 @@ fn render_columns_view(
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(state.design.typography.xs))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.ink_primary)
-                            .child(group.label),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(stage_color))
+                            .child(
+                                div()
+                                    .text_size(px(state.design.typography.xs))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.ink_primary)
+                                    .child(group.label),
+                            ),
                     )
                     .child(
                         div()
@@ -343,18 +391,121 @@ fn render_columns_view(
                             .child(format!("{}", group.tasks.len())),
                     ),
             );
-        for (t_idx, task) in group.tasks.into_iter().enumerate() {
-            col = col.child(render_task_row(
-                task,
-                50_000_000 + g_idx * 100_000 + t_idx,
-                state,
-                palette,
-                cx,
-            ));
+        if group.tasks.is_empty() {
+            col = col.child(
+                div()
+                    .py(px(6.0))
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.ink_muted)
+                    .child("Empty"),
+            );
+        } else {
+            for (t_idx, task) in group.tasks.into_iter().enumerate() {
+                col = col.child(render_board_card(
+                    task,
+                    50_000_000 + g_idx * 100_000 + t_idx,
+                    state,
+                    palette,
+                    cx,
+                ));
+            }
         }
         board = board.child(col);
     }
-    board.into_any_element()
+    div()
+        .id("board-horizontal-scroll")
+        .w_full()
+        .overflow_x_scroll()
+        .pb(px(8.0))
+        .child(board)
+        .into_any_element()
+}
+
+fn render_board_card(
+    task: TaskSummaryRow,
+    element_idx: usize,
+    state: &AppState,
+    palette: &ThemePalette,
+    cx: &mut Context<WorkbenchShell>,
+) -> AnyElement {
+    let task_id = task.task_id.clone();
+    let selected = !state.editing_prd && state.selected_task_id.as_deref() == Some(task_id.as_str());
+    let bg = if selected {
+        palette.accent_soft
+    } else {
+        palette.bg_elevated
+    };
+    let border = if selected {
+        palette.accent
+    } else {
+        palette.border_subtle
+    };
+
+    div()
+        .id(("board-card", element_idx))
+        .w_full()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .gap(px(5.0))
+        .p(px(state.design.spacing.sm))
+        .rounded(px(palette.radius_px))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |shell, _, _, cx| shell.select_task(task_id.clone(), cx)),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.accent)
+                        .child(task.task_id),
+                )
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_muted)
+                        .child(format!("v{}", task.revision)),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .text_size(px(state.design.typography.sm))
+                .text_color(palette.ink_primary)
+                .child(task.title),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(stage_accent_color(&task.status, palette))
+                        .child(task.status),
+                )
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_muted)
+                        .child(task.priority),
+                ),
+        )
+        .into_any_element()
 }
 
 fn render_graph_view(

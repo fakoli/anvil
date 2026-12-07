@@ -28,6 +28,7 @@ function readInitialSplitPercent(): number {
 export interface SplitPaneProps {
   left: ReactNode;
   right: ReactNode;
+  hideRight?: boolean;
   leftMinPx?: number;
   rightMinPx?: number;
 }
@@ -35,6 +36,7 @@ export interface SplitPaneProps {
 export function SplitPane({
   left,
   right,
+  hideRight = false,
   leftMinPx = LEFT_MIN_PX,
   rightMinPx = RIGHT_MIN_PX,
 }: SplitPaneProps) {
@@ -122,6 +124,20 @@ export function SplitPane({
       updatePercent(DEFAULT_PERCENT);
     }
   };
+
+  if (hideRight) {
+    return (
+      <div ref={containerRef} className="split-container">
+        <section
+          className="split-pane"
+          aria-label="Workbench left pane"
+          style={{ flex: "1 1 100%" }}
+        >
+          {left}
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div ref={containerRef} className="split-container">
