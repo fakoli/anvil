@@ -242,25 +242,51 @@ impl WorkbenchShell {
                     task_id,
                     message,
                 } => {
-                    state.save_in_flight = false;
                     if state.selected_repo_id.as_deref() == Some(repository_id.as_str())
                         && prd_id == state.selected_prd_id
                         && state.selected_task_id.as_deref() == Some(task_id.as_str())
                     {
+                        state.save_in_flight = false;
                         state.editor_conflict = Some(message);
                     }
+                }
+                RuntimeEvent::TaskRevisionFailed {
+                    repository_id,
+                    prd_id,
+                    task_id,
+                    message,
+                } => {
+                    if state.selected_repo_id.as_deref() == Some(repository_id.as_str())
+                        && prd_id == state.selected_prd_id
+                        && state.selected_task_id.as_deref() == Some(task_id.as_str())
+                    {
+                        state.save_in_flight = false;
+                    }
+                    state.last_error = Some(message);
                 }
                 RuntimeEvent::PrdRevisionConflict {
                     repository_id,
                     prd_id,
                     message,
                 } => {
-                    state.save_in_flight = false;
                     if state.selected_repo_id.as_deref() == Some(repository_id.as_str())
                         && prd_id == state.selected_prd_id
                     {
+                        state.save_in_flight = false;
                         state.editor_conflict = Some(message);
                     }
+                }
+                RuntimeEvent::PrdRevisionFailed {
+                    repository_id,
+                    prd_id,
+                    message,
+                } => {
+                    if state.selected_repo_id.as_deref() == Some(repository_id.as_str())
+                        && prd_id == state.selected_prd_id
+                    {
+                        state.save_in_flight = false;
+                    }
+                    state.last_error = Some(message);
                 }
                 RuntimeEvent::CasPreviewLoaded { target, preview } => {
                     let matches_pending = matches!(
@@ -331,7 +357,11 @@ impl WorkbenchShell {
                     }
                 }
                 RuntimeEvent::ExecutionStatusUpdated(status) => {
-                    state.active_execution_status = Some(status);
+                    if status.operation == anvil_client::ExecutionOperation::Metadata {
+                        state.active_capabilities_status = Some(status);
+                    } else {
+                        state.active_execution_status = Some(status);
+                    }
                     state.cas_modal = None;
                 }
                 RuntimeEvent::CasOutcomeUnknown { preview_id, message } => {
@@ -351,9 +381,8 @@ impl WorkbenchShell {
                 } => {
                     match &mut state.cas_modal {
                         Some(CasModalState::Ready(ready))
-                            if preview_id
-                                .as_deref()
-                                .is_none_or(|pid| pid == ready.preview_id.as_str()) =>
+                            if preview_id.as_deref() == Some(ready.preview_id.as_str())
+                                && target.as_ref().is_none_or(|t| t == &ready.target) =>
                         {
                             ready.submitting = false;
                             if is_conflict {
@@ -735,6 +764,11 @@ impl WorkbenchShell {
                 if !d.dirty {
                     return None;
                 }
+                if d.markdown.trim().is_empty() {
+                    s.last_error = Some("PRD markdown cannot be empty.".to_string());
+                    cx.notify();
+                    return None;
+                }
                 s.save_in_flight = true;
                 cx.notify();
                 Some(RuntimeCommand::RevisePrd {
@@ -748,6 +782,11 @@ impl WorkbenchShell {
                 }
                 let d = s.task_draft.as_ref()?;
                 if !d.dirty {
+                    return None;
+                }
+                if d.title.trim().is_empty() {
+                    s.last_error = Some("Task title cannot be empty.".to_string());
+                    cx.notify();
                     return None;
                 }
                 s.save_in_flight = true;
@@ -969,8 +1008,14 @@ impl WorkbenchShell {
             };
             let prior_inspection_id = match operation {
                 ExecutionPreviewOperation::Continue => {
+                    let stored_task_id = if prd_id == "default" {
+                        task_id.clone()
+                    } else {
+                        format!("{prd_id}:{task_id}")
+                    };
                     let prior = s.active_execution_status.as_ref().filter(|st| {
-                        st.task_id.as_deref() == Some(task_id.as_str())
+                        (st.task_id.as_deref() == Some(task_id.as_str())
+                            || st.task_id.as_deref() == Some(stored_task_id.as_str()))
                             && st.continuation.state == anvil_client::ContinuationState::RequiresPreview
                     });
                     let Some(st) = prior else {
@@ -1070,16 +1115,12 @@ impl WorkbenchShell {
             let cmd = RuntimeCommand::ConfirmCas {
                 target: ready.target.clone(),
                 preview_id: ready.preview_id.clone(),
-                reason: if ready.reason.trim().is_empty() {
-                    None
-                } else {
-                    Some(ready.reason.clone())
-                },
+                reason: Some(ready.reason.trim().to_string()).filter(|r| !r.is_empty()),
                 resolution: ready.selected_resolution,
-                duplicate_of: if ready.duplicate_of.trim().is_empty() {
-                    None
+                duplicate_of: if ready.needs_duplicate_of() {
+                    Some(ready.duplicate_of.trim().to_string()).filter(|d| !d.is_empty())
                 } else {
-                    Some(ready.duplicate_of.clone())
+                    None
                 },
             };
             cx.notify();
@@ -1121,6 +1162,9 @@ impl WorkbenchShell {
 
     pub fn toggle_palette(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
+            if s.cas_modal.is_some() {
+                return;
+            }
             s.toggle_palette();
             cx.notify();
         });

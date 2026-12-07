@@ -15,7 +15,8 @@ use anvil_desktop::review_cockpit::{DiffLineKind, active_task_reviews, parse_uni
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use anvil_desktop::theme::DesignSystem;
 use anvil_desktop::{
-    ConfirmCas, ExitEditor, OpenInbox, SaveDraft, WorkbenchShell, register_keybindings,
+    ConfirmCas, ExitEditor, OpenInbox, SaveDraft, TogglePalette, WorkbenchShell,
+    register_keybindings,
 };
 use gpui::{TestAppContext, VisualContext};
 use serde_json::{Value, json};
@@ -96,18 +97,17 @@ fn sample_inspection(revision: u64, title: &str, editable: bool) -> TaskInspecti
         },
         "attempt_view": {
             "current": {
-                "claim_id": "C170D19D0",
-                "actor": "operator",
+                "claim": { "id": "C170D19D0", "claimed_by": "operator" },
                 "reviews": [
                     { "event_id": "EV-OLD", "reviewed_by": "critic-old", "decision": "accept", "notes": "Stale" },
-                    { "kind": "acceptance_invalidation", "accepted_event_id": "EV-OLD" },
+                    { "kind": "acceptance_invalidation", "invalidation": { "accepted_event_id": "EV-OLD" } },
                     { "event_id": "EV-1", "reviewed_by": "critic", "decision": "accept", "notes": "Correctness" },
                     { "event_id": "EV-2", "reviewed_by": "research", "decision": "accept", "notes": "Security" },
                     { "event_id": "EV-3", "reviewed_by": "sentinel", "decision": "accept", "notes": "Evidence" }
                 ]
             },
-            "history": { "counts": { "total": 1, "claimed": 1, "rejected": 0 } },
-            "acceptance": { "status": "pending" },
+            "history": { "counts": { "claims": 1, "evidence": 1, "reviews": 4 } },
+            "acceptance": { "task_status": "needs_review", "accepted": false },
             "events": [{ "action": "task.submitted" }]
         },
         "evidence_preflight": { "ok": true, "missing": [] },
@@ -704,6 +704,14 @@ fn diff_parser_review_filter_revise_payload_and_cas_modal() {
     assert_eq!(active.len(), 3);
     assert!(active.iter().all(|r| r.get("event_id").and_then(Value::as_str) != Some("EV-OLD")));
 
+    // Empty attempt_view.current.reviews must NOT resurrect historical insp.reviews.
+    let mut empty_current_insp = insp.clone();
+    empty_current_insp.attempt_view = serde_json::from_value(json!({
+        "current": { "claim": { "id": "C2", "claimed_by": "operator" }, "reviews": [] }
+    }))
+    .unwrap();
+    assert!(active_task_reviews(&empty_current_insp).is_empty());
+
     // Unchanged verification_commands is omitted; blank criteria items are stripped.
     let mut draft = TaskDraft::from_inspection(&insp);
     draft.title = "Updated Title".to_string();
@@ -753,6 +761,16 @@ fn diff_parser_review_filter_revise_payload_and_cas_modal() {
     assert!(!modal.can_confirm());
     assert!(modal.validation_error().unwrap().contains("resolution"));
 
+    modal.resolutions = vec![
+        anvil_client::PreviewResolutionV2 {
+            id: "duplicate".to_string(),
+            label: "Duplicate".to_string(),
+        },
+        anvil_client::PreviewResolutionV2 {
+            id: "cancelled".to_string(),
+            label: "Cancelled".to_string(),
+        },
+    ];
     modal.select_resolution_id("duplicate");
     assert_eq!(modal.selected_resolution, Some(CloseResolution::Duplicate));
     assert_eq!(modal.focus_field, CasModalFocusField::DuplicateOf);
@@ -763,6 +781,13 @@ fn diff_parser_review_filter_revise_payload_and_cas_modal() {
     assert!(!modal.can_confirm());
     assert!(modal.validation_error().unwrap().contains("reason"));
 
+    // Switching away from Duplicate clears stale duplicate_of text.
+    modal.select_resolution_id("cancelled");
+    assert!(modal.duplicate_of.is_empty());
+    assert_eq!(modal.focus_field, CasModalFocusField::Reason);
+
+    modal.select_resolution_id("duplicate");
+    modal.duplicate_of = "T009".to_string();
     modal.reason = "Superseded by T009".to_string();
     assert!(modal.can_confirm());
 
@@ -1180,11 +1205,30 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         assert!(s.task_draft.as_ref().unwrap().dirty);
     });
 
-    // Consecutive SaveDraft guard: sets save_in_flight, Conflict allows Rebase onto v2.
+    // Consecutive SaveDraft guard + non-409 failure recovery + Conflict Rebase onto v2.
     cx.dispatch_action(window, SaveDraft);
     cx.read(|app| {
         assert!(shell_entity.read(app).state.read(app).save_in_flight);
     });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.handle_runtime_event(
+                RuntimeEvent::TaskRevisionFailed {
+                    repository_id: REPO_ID.into(),
+                    prd_id: "default".into(),
+                    task_id: "T010".into(),
+                    message: "500 backend error".into(),
+                },
+                cx,
+            );
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.save_in_flight);
+        assert_eq!(s.last_error.as_deref(), Some("500 backend error"));
+    });
+    cx.dispatch_action(window, SaveDraft);
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
             shell.handle_runtime_event(
@@ -1232,7 +1276,7 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         assert!(s.draft_proposal.is_none());
     });
 
-    // Restore editable task & verify Execution Continue requires prior_inspection_id.
+    // Restore editable task; verify Continue matches non-default stored ID and survives Metadata update.
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
             shell.handle_runtime_event(
@@ -1246,6 +1290,64 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         let s = shell_entity.read(app).state.read(app);
         assert!(s.cas_modal.is_none());
         assert!(s.last_error.as_deref().unwrap().contains("continuable"));
+    });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.state.update(cx, |s, _| {
+                s.selected_prd_id = "named-prd".into();
+                s.snapshot.as_mut().unwrap().workflow = json!({
+                    "versions": { "named-prd:T010": "abcd".repeat(16) }
+                })
+                .as_object()
+                .unwrap()
+                .clone();
+            });
+            let exec_status: anvil_client::ExecutionStatusResponseV2 = serde_json::from_value(json!({
+                "inspection_id": "insp-named-1",
+                "operation": "run",
+                "state": "needs_review",
+                "dispatch_state": "consumed",
+                "run_id": "run-named-1",
+                "task_id": "named-prd:T010",
+                "local_children_stopped": true,
+                "acceptance": "pending",
+                "continuation": { "state": "requires_preview", "reason": "continue ready", "prior_run_id": null }
+            }))
+            .unwrap();
+            let meta_status: anvil_client::ExecutionStatusResponseV2 = serde_json::from_value(json!({
+                "inspection_id": "insp-meta-1",
+                "operation": "metadata",
+                "state": "capabilities_ready",
+                "dispatch_state": "consumed",
+                "run_id": null,
+                "task_id": null,
+                "local_children_stopped": true,
+                "acceptance": "ready",
+                "continuation": { "state": "unavailable", "reason": "meta", "prior_run_id": null }
+            }))
+            .unwrap();
+            shell.handle_runtime_event(RuntimeEvent::ExecutionStatusUpdated(exec_status), cx);
+            shell.handle_runtime_event(RuntimeEvent::ExecutionStatusUpdated(meta_status), cx);
+            shell.open_execution_preview(ExecutionPreviewOperation::Continue, cx);
+            shell.close_cas_modal(cx);
+            shell.state.update(cx, |s, _| {
+                s.selected_prd_id = "default".into();
+                s.snapshot.as_mut().unwrap().workflow = json!({
+                    "versions": { "default:T010": "abcd".repeat(16) }
+                })
+                .as_object()
+                .unwrap()
+                .clone();
+            });
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(
+            s.active_execution_status.as_ref().unwrap().inspection_id,
+            "insp-named-1"
+        );
+        assert!(s.active_capabilities_status.is_some());
     });
 
     // PRD editor consecutive Cmd+S: PrdRevised clears dirty flag and advances base_revision!
@@ -1399,10 +1501,13 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
     cx.run_until_parked();
     cx.simulate_keystrokes(window, "d u p e");
     cx.dispatch_action(window, ConfirmCas);
-    // Closing via Escape/close_cas_modal must be blocked while submitting!
+    // TogglePalette (Cmd+K) and Escape/close_cas_modal must be blocked while CAS modal is active/submitting!
+    cx.dispatch_action(window, TogglePalette);
     cx.dispatch_action(window, ExitEditor);
     cx.read(|app| {
-        let Some(CasModalState::Ready(ready)) = &shell_entity.read(app).state.read(app).cas_modal
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.palette_open);
+        let Some(CasModalState::Ready(ready)) = &s.cas_modal
         else {
             panic!("modal must remain open while submitting");
         };

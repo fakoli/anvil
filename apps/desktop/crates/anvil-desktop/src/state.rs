@@ -180,6 +180,7 @@ pub struct AppState {
     pub cas_modal: Option<CasModalState>,
     pub draft_proposal: Option<DraftProposal>,
     pub active_execution_status: Option<ExecutionStatusResponseV2>,
+    pub active_capabilities_status: Option<ExecutionStatusResponseV2>,
     pub decision_inputs: BTreeMap<(String, String, String), String>,
     pub active_decision_id: Option<String>,
 }
@@ -224,6 +225,7 @@ impl AppState {
             cas_modal: None,
             draft_proposal: None,
             active_execution_status: None,
+            active_capabilities_status: None,
             decision_inputs: BTreeMap::new(),
             active_decision_id: None,
         }

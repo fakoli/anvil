@@ -83,7 +83,18 @@ pub enum RuntimeEvent {
         task_id: String,
         message: String,
     },
+    TaskRevisionFailed {
+        repository_id: String,
+        prd_id: String,
+        task_id: String,
+        message: String,
+    },
     PrdRevisionConflict {
+        repository_id: String,
+        prd_id: String,
+        message: String,
+    },
+    PrdRevisionFailed {
         repository_id: String,
         prd_id: String,
         message: String,
@@ -594,7 +605,17 @@ async fn handle_command(
                 .await;
             }
             Err(err) => {
-                let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
+                let _ = send_event(
+                    events_tx,
+                    RuntimeEvent::TaskRevisionFailed {
+                        repository_id,
+                        prd_id,
+                        task_id,
+                        message: err.to_string(),
+                    },
+                    shutdown,
+                )
+                .await;
             }
         },
         RuntimeCommand::RevisePrd {
@@ -628,7 +649,16 @@ async fn handle_command(
                     .await;
             }
             Err(err) => {
-                let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
+                let _ = send_event(
+                    events_tx,
+                    RuntimeEvent::PrdRevisionFailed {
+                        repository_id,
+                        prd_id,
+                        message: err.to_string(),
+                    },
+                    shutdown,
+                )
+                .await;
             }
         },
         RuntimeCommand::RequestCasPreview(target) => {

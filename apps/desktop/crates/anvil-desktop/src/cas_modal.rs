@@ -118,6 +118,7 @@ impl CasReadyModal {
         if self.selected_resolution == Some(CloseResolution::Duplicate) {
             self.focus_field = CasModalFocusField::DuplicateOf;
         } else {
+            self.duplicate_of.clear();
             self.focus_field = CasModalFocusField::Reason;
         }
     }

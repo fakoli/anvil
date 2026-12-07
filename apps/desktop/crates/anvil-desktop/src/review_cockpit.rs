@@ -137,30 +137,38 @@ pub fn render_versions_activity(state: &AppState, palette: &ThemePalette) -> Any
         .and_then(|h| h.get("counts"))
         .and_then(Value::as_object)
     {
-        let total = counts.get("total").and_then(Value::as_u64).unwrap_or(0);
-        let claimed = counts.get("claimed").and_then(Value::as_u64).unwrap_or(0);
-        let rejected = counts.get("rejected").and_then(Value::as_u64).unwrap_or(0);
+        let claims = counts.get("claims").and_then(Value::as_u64).unwrap_or(0);
+        let evidence = counts.get("evidence").and_then(Value::as_u64).unwrap_or(0);
+        let reviews = counts.get("reviews").and_then(Value::as_u64).unwrap_or(0);
         rows.push(format!(
-            "History Attempts: {total} total ({claimed} active · {rejected} rejected)"
+            "History Totals: {claims} claims · {evidence} evidence · {reviews} reviews"
         ));
     } else if let Some(attempts) = insp.attempt_view.get("attempts").and_then(Value::as_array) {
         rows.push(format!("Recorded Attempts: {}", attempts.len()));
     }
-    if let Some(current_claim) = insp
+    if let Some(claim) = insp
         .attempt_view
         .get("current")
-        .and_then(|c| c.get("claim_id"))
-        .and_then(Value::as_str)
+        .and_then(|c| c.get("claim"))
+        .and_then(Value::as_object)
+        && let Some(claim_id) = claim.get("id").and_then(Value::as_str)
     {
-        rows.push(format!("Current Claim: {current_claim}"));
+        let actor = claim
+            .get("claimed_by")
+            .and_then(Value::as_str)
+            .unwrap_or("operator");
+        rows.push(format!("Current Claim: {claim_id} ({actor})"));
     }
-    if let Some(acceptance) = insp
-        .attempt_view
-        .get("acceptance")
-        .and_then(|a| a.get("status"))
-        .and_then(Value::as_str)
-    {
-        rows.push(format!("Acceptance State: {acceptance}"));
+    if let Some(acceptance) = insp.attempt_view.get("acceptance").and_then(Value::as_object) {
+        let task_status = acceptance
+            .get("task_status")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let accepted = acceptance
+            .get("accepted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        rows.push(format!("Acceptance: {task_status} (accepted={accepted})"));
     }
     if let Some(events) = insp.attempt_view.get("events").and_then(Value::as_array) {
         rows.push(format!("Timeline Events: {}", events.len()));
@@ -365,13 +373,17 @@ pub fn active_task_reviews(insp: &TaskInspectionResponseV2) -> Vec<&Map<String, 
         .and_then(|c| c.get("reviews"))
         .and_then(Value::as_array)
         .map(|arr| arr.iter().filter_map(Value::as_object).collect())
-        .filter(|arr: &Vec<&Map<String, Value>>| !arr.is_empty())
         .unwrap_or_else(|| insp.reviews.iter().collect());
 
     let mut invalidated_ids = HashSet::<&str>::new();
     for row in &current_reviews {
         if row.get("kind").and_then(Value::as_str) == Some("acceptance_invalidation") {
-            if let Some(ev_id) = row.get("accepted_event_id").and_then(Value::as_str) {
+            if let Some(ev_id) = row
+                .get("invalidation")
+                .and_then(|inv| inv.get("accepted_event_id"))
+                .and_then(Value::as_str)
+                .or_else(|| row.get("accepted_event_id").and_then(Value::as_str))
+            {
                 invalidated_ids.insert(ev_id);
             }
             if let Some(list) = row.get("invalidated_event_ids").and_then(Value::as_array) {
@@ -401,12 +413,31 @@ pub fn active_task_reviews(insp: &TaskInspectionResponseV2) -> Vec<&Map<String, 
         .collect()
 }
 
+fn is_passing_verdict(verdict: &str) -> bool {
+    matches!(
+        verdict.to_ascii_lowercase().as_str(),
+        "pass" | "accepted" | "approved" | "approve"
+    )
+}
+
 fn render_reviews_section(
     insp: &TaskInspectionResponseV2,
     state: &AppState,
     palette: &ThemePalette,
 ) -> AnyElement {
     let reviews = active_task_reviews(insp);
+    let pass_count = reviews
+        .iter()
+        .filter(|rev| {
+            let v = rev
+                .get("decision")
+                .or_else(|| rev.get("verdict"))
+                .or_else(|| rev.get("outcome"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            is_passing_verdict(v)
+        })
+        .count();
     let mut card = div()
         .p(px(state.design.spacing.sm))
         .rounded(px(palette.radius_px))
@@ -431,12 +462,12 @@ fn render_reviews_section(
                 .child(
                     div()
                         .text_size(px(state.design.typography.xs))
-                        .text_color(if reviews.len() >= 3 {
+                        .text_color(if pass_count >= 3 {
                             palette.status_pass
                         } else {
                             palette.status_warn
                         })
-                        .child(format!("{}/3 reviews recorded", reviews.len())),
+                        .child(format!("{pass_count}/3 PASS ({} recorded)", reviews.len())),
                 ),
         );
 
@@ -458,6 +489,7 @@ fn render_reviews_section(
             let verdict = rev
                 .get("decision")
                 .or_else(|| rev.get("verdict"))
+                .or_else(|| rev.get("outcome"))
                 .and_then(Value::as_str)
                 .unwrap_or("recorded");
             let angle = rev
@@ -466,10 +498,7 @@ fn render_reviews_section(
                 .or_else(|| rev.get("reason"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            let is_pass = matches!(
-                verdict.to_ascii_lowercase().as_str(),
-                "pass" | "accepted" | "approved"
-            );
+            let is_pass = is_passing_verdict(verdict);
             card = card.child(
                 div()
                     .flex()

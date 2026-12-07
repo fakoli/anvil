@@ -186,24 +186,20 @@ impl TaskDraft {
     }
 
     pub fn backspace(&mut self, field: EditorFocusField) {
-        match field {
-            EditorFocusField::TaskTitle => {
-                self.title.pop();
-            }
-            EditorFocusField::TaskDescription => {
-                self.description.pop();
-            }
+        let changed = match field {
+            EditorFocusField::TaskTitle => self.title.pop().is_some(),
+            EditorFocusField::TaskDescription => self.description.pop().is_some(),
             EditorFocusField::TaskCriteria => pop_char_from_list(&mut self.acceptance_criteria),
             EditorFocusField::TaskVerification => {
                 pop_char_from_list(&mut self.verification_commands)
             }
             EditorFocusField::TaskFiles => pop_char_from_list(&mut self.likely_files),
-            EditorFocusField::TaskNote => {
-                self.note.pop();
-            }
+            EditorFocusField::TaskNote => self.note.pop().is_some(),
             EditorFocusField::PrdMarkdown => return,
+        };
+        if changed {
+            self.dirty = true;
         }
-        self.dirty = true;
     }
 
     pub fn cycle_priority(&mut self) {
@@ -260,8 +256,9 @@ impl PrdDraft {
     }
 
     pub fn backspace(&mut self) {
-        self.markdown.pop();
-        self.dirty = true;
+        if self.markdown.pop().is_some() {
+            self.dirty = true;
+        }
     }
 }
 
@@ -603,14 +600,16 @@ fn push_char_to_list(list: &mut Vec<String>, ch: char) {
     }
 }
 
-fn pop_char_from_list(list: &mut Vec<String>) {
+fn pop_char_from_list(list: &mut Vec<String>) -> bool {
     if let Some(last) = list.last_mut() {
         if last.is_empty() {
             list.pop();
         } else {
             last.pop();
         }
+        return true;
     }
+    false
 }
 
 pub fn render_document_editor(
