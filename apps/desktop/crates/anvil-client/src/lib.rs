@@ -117,7 +117,7 @@ pub fn assert_valid_bundle_id(bundle_id: &str) -> Result<&str, AnvilClientError>
     Ok(bundle_id)
 }
 
-fn validate_endpoint(raw_url: &str) -> Result<(String, String), AnvilClientError> {
+fn validate_endpoint(raw_url: &str) -> Result<String, AnvilClientError> {
     let trimmed = raw_url.trim();
     let parsed = Url::parse(trimmed)
         .map_err(|e| AnvilClientError::InvalidEndpoint(format!("malformed URL: {e}")))?;
@@ -169,22 +169,19 @@ fn validate_endpoint(raw_url: &str) -> Result<(String, String), AnvilClientError
         None => host_str.to_string(),
     };
     let origin = format!("{}://{authority}", parsed.scheme());
-    Ok((origin.clone(), origin))
+    Ok(origin)
 }
 
 fn is_valid_header_token(token: &str) -> bool {
-    !token.is_empty()
-        && token
-            .bytes()
-            .all(|b| b.is_ascii() && !b.is_ascii_control())
+    !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// Async thread-safe API v2 client for local `anvil-web` or remote Anvil Connect daemons.
 #[derive(Clone)]
 pub struct AnvilClient {
     base_url: String,
-    origin: String,
     http: reqwest::Client,
+    timeout: Duration,
     bearer_token: Option<String>,
     csrf_token: Arc<RwLock<Option<String>>>,
 }
@@ -203,7 +200,7 @@ impl fmt::Debug for AnvilClient {
 impl AnvilClient {
     /// Construct a validated API v2 client with redirect rejection and rustls TLS.
     pub fn new(config: AnvilClientConfig) -> Result<Self, AnvilClientError> {
-        let (base_url, origin) = validate_endpoint(&config.base_url)?;
+        let base_url = validate_endpoint(&config.base_url)?;
         if let Some(tok) = &config.bearer_token {
             if !is_valid_header_token(tok) {
                 return Err(AnvilClientError::InvalidEndpoint(
@@ -213,12 +210,12 @@ impl AnvilClient {
         }
         let http = reqwest::Client::builder()
             .redirect(Policy::none())
-            .timeout(config.timeout)
+            .connect_timeout(config.timeout)
             .build()?;
         Ok(Self {
             base_url,
-            origin,
             http,
+            timeout: config.timeout,
             bearer_token: config.bearer_token,
             csrf_token: Arc::new(RwLock::new(None)),
         })
@@ -249,35 +246,12 @@ impl AnvilClient {
         }
     }
 
-    /// Open a streaming SSE response without applying the finite JSON request timeout.
-    pub(crate) async fn open_events_stream(
-        &self,
-        repository_id: Option<&str>,
-    ) -> Result<Response, AnvilClientError> {
-        let url = self.events_url(repository_id)?;
-        let mut req = self
-            .http
-            .get(url)
-            .header(ACCEPT, "text/event-stream")
-            .header("Origin", &self.origin)
-            .timeout(Duration::from_secs(60 * 60));
-        if let Some(bearer) = &self.bearer_token {
-            req = req.header(AUTHORIZATION, format!("Bearer {bearer}"));
-        }
-        Ok(req.send().await?)
-    }
-
-    async fn request_json<TResp: DeserializeOwned, TBody: Serialize + ?Sized>(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<&TBody>,
-    ) -> Result<TResp, AnvilClientError> {
+    fn base_headers(&self, accept: &'static str) -> Result<HeaderMap, AnvilClientError> {
         let mut headers = HeaderMap::new();
-        headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        headers.insert(ACCEPT, HeaderValue::from_static(accept));
         headers.insert(
             "Origin",
-            HeaderValue::from_str(&self.origin)
+            HeaderValue::from_str(&self.base_url)
                 .map_err(|e| AnvilClientError::InvalidEndpoint(e.to_string()))?,
         );
         if let Some(bearer) = &self.bearer_token {
@@ -287,29 +261,24 @@ impl AnvilClient {
                     .map_err(|e| AnvilClientError::InvalidEndpoint(e.to_string()))?,
             );
         }
+        Ok(headers)
+    }
 
-        let mut builder = self
-            .http
-            .request(method.clone(), format!("{}{path}", self.base_url))
-            .headers(headers);
+    /// Open a streaming SSE response without applying a finite total request deadline.
+    pub(crate) async fn open_events_stream(
+        &self,
+        repository_id: Option<&str>,
+    ) -> Result<Response, AnvilClientError> {
+        let url = self.events_url(repository_id)?;
+        let headers = self.base_headers("text/event-stream")?;
+        Ok(self.http.get(url).headers(headers).send().await?)
+    }
 
-        if method == Method::POST {
-            let csrf = self.csrf_token().ok_or(AnvilClientError::CsrfMissing)?;
-            if !is_valid_header_token(&csrf) {
-                return Err(AnvilClientError::CsrfMissing);
-            }
-            let csrf_hdr = HeaderValue::from_str(&csrf).map_err(|_| AnvilClientError::CsrfMissing)?;
-            builder = builder
-                .header(CONTENT_TYPE, "application/json")
-                .header("X-Anvil-CSRF", csrf_hdr);
-            if let Some(payload) = body {
-                builder = builder.json(payload);
-            } else {
-                builder = builder.body("{}");
-            }
-        }
-
-        let mut response = builder.send().await?;
+    async fn execute_json<TResp: DeserializeOwned>(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<TResp, AnvilClientError> {
+        let mut response = builder.timeout(self.timeout).send().await?;
         let status = response.status();
         if status.is_redirection() {
             return Err(AnvilClientError::InvalidResponse(format!(
@@ -319,7 +288,7 @@ impl AnvilClient {
         }
 
         if let Some(content_len) = response.content_length() {
-            if content_len as usize > MAX_RESPONSE_BYTES {
+            if content_len > MAX_RESPONSE_BYTES as u64 {
                 return Err(AnvilClientError::ResponseTooLarge {
                     limit: MAX_RESPONSE_BYTES,
                 });
@@ -365,7 +334,12 @@ impl AnvilClient {
         &self,
         path: &str,
     ) -> Result<TResp, AnvilClientError> {
-        self.request_json::<TResp, ()>(Method::GET, path, None).await
+        let headers = self.base_headers("application/json")?;
+        let builder = self
+            .http
+            .request(Method::GET, format!("{}{path}", self.base_url))
+            .headers(headers);
+        self.execute_json(builder).await
     }
 
     async fn post_json<TResp: DeserializeOwned, TBody: Serialize + ?Sized>(
@@ -373,7 +347,20 @@ impl AnvilClient {
         path: &str,
         body: &TBody,
     ) -> Result<TResp, AnvilClientError> {
-        self.request_json(Method::POST, path, Some(body)).await
+        let headers = self.base_headers("application/json")?;
+        let csrf = self.csrf_token().ok_or(AnvilClientError::CsrfMissing)?;
+        if !is_valid_header_token(&csrf) {
+            return Err(AnvilClientError::CsrfMissing);
+        }
+        let csrf_hdr = HeaderValue::from_str(&csrf).map_err(|_| AnvilClientError::CsrfMissing)?;
+        let builder = self
+            .http
+            .request(Method::POST, format!("{}{path}", self.base_url))
+            .headers(headers)
+            .header(CONTENT_TYPE, "application/json")
+            .header("X-Anvil-CSRF", csrf_hdr)
+            .json(body);
+        self.execute_json(builder).await
     }
 
     // --- Read endpoints ---

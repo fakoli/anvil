@@ -1,7 +1,8 @@
+use anvil_client::sse::parse_sse_frame;
 use anvil_client::types::*;
 use anvil_client::{
     spawn_frontier_subscriber, AnvilClient, AnvilClientConfig, AnvilClientError, FrontierUpdate,
-    SseBackoffConfig,
+    SseBackoffConfig, MAX_RESPONSE_BYTES,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -23,7 +24,9 @@ struct RecordedRequest {
 enum ServerReply {
     Json(u16, Value),
     Redirect(&'static str),
+    OversizedBody(usize),
     Sse(Vec<&'static str>),
+    SseStrings(Vec<String>),
 }
 
 async fn read_http_request(stream: &mut tokio::net::TcpStream) -> RecordedRequest {
@@ -100,6 +103,12 @@ where
                     );
                     let _ = socket.write_all(head.as_bytes()).await;
                 }
+                ServerReply::OversizedBody(total_bytes) => {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {total_bytes}\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                }
                 ServerReply::Sse(chunks) => {
                     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
                     let _ = socket.write_all(head.as_bytes()).await;
@@ -107,6 +116,14 @@ where
                         let _ = socket.write_all(chunk.as_bytes()).await;
                         let _ = socket.flush().await;
                         tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+                ServerReply::SseStrings(chunks) => {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    for chunk in chunks {
+                        let _ = socket.write_all(chunk.as_bytes()).await;
+                        let _ = socket.flush().await;
                     }
                 }
             }
@@ -133,6 +150,42 @@ fn validates_endpoints_identifiers_and_redacts_debug_secrets() {
 
     let client = AnvilClient::new(cfg).expect("https remote client");
     assert_eq!(client.base_url(), "https://connect.example.test");
+    assert_eq!(
+        client.events_url(Some(REPO_ID)).unwrap(),
+        format!("https://connect.example.test/api/v2/events?repository_id={REPO_ID}")
+    );
+    assert!(matches!(
+        client.events_url(Some("bad..repo")),
+        Err(AnvilClientError::InvalidIdentifier { .. })
+    ));
+
+    // Tokens containing whitespace or control bytes must fail closed
+    assert!(AnvilClient::new(
+        AnvilClientConfig::local("http://127.0.0.1:8780").with_bearer_token("tok with space")
+    )
+    .is_err());
+    assert!(AnvilClient::new(
+        AnvilClientConfig::local("http://127.0.0.1:8780").with_bearer_token("tok\r\nInject: 1")
+    )
+    .is_err());
+}
+
+#[test]
+fn parses_sse_frames_across_edge_cases() {
+    assert_eq!(parse_sse_frame(": keepalive").unwrap(), None);
+    assert_eq!(parse_sse_frame("").unwrap(), None);
+    assert_eq!(
+        parse_sse_frame("data").unwrap(),
+        Some(("message".to_string(), "".to_string()))
+    );
+    assert_eq!(
+        parse_sse_frame("event: hello\r\ndata: {\"a\":1}").unwrap(),
+        Some(("hello".to_string(), "{\"a\":1}".to_string()))
+    );
+    assert_eq!(
+        parse_sse_frame("event: frontier\nevent\ndata: line1\ndata:  line2").unwrap(),
+        Some(("message".to_string(), "line1\n line2".to_string()))
+    );
 }
 
 #[tokio::test]
@@ -270,7 +323,59 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
                     "git_diff": { "available": false }
                 }),
             ),
+            ("GET", "/api/v2/inbox") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "observed_at": "2026-12-07T15:00:00Z",
+                    "tasks": [],
+                    "decisions": [],
+                    "repository_errors": [],
+                    "summary": {
+                        "repositories_total": 1,
+                        "repositories_ok": 1,
+                        "repositories_failed": 0,
+                        "needs_review_count": 0,
+                        "decision_count": 0
+                    }
+                }),
+            ),
+            ("POST", path) if path.ends_with("/prds/default/revise") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "prd_id": "default",
+                    "title": "Main PRD Revised",
+                    "status": "draft",
+                    "revision": 2,
+                    "is_default": true,
+                    "content_available": true,
+                    "source_digest": null,
+                    "content_digest": null,
+                    "source_size_bytes": 18,
+                    "markdown": "# Main PRD Revised",
+                    "decisions": [],
+                    "counts_by_kind": {}
+                }),
+            ),
+            ("POST", path) if path.ends_with("/tasks/default/T008/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "p".repeat(43),
+                    "title": "Claim T008",
+                    "details": ["Claims T008"]
+                }),
+            ),
             ("POST", path) if path.ends_with("/tasks/default/T008/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "ok": true,
+                    "action": "claim",
+                    "claim_id": "C99999"
+                }),
+            ),
+            ("POST", path) if path.ends_with("/tasks/default/T009/confirm") => ServerReply::Json(
                 409,
                 json!({
                     "ok": false,
@@ -280,7 +385,52 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
                     }
                 }),
             ),
-            ("GET", "/api/v2/inbox") => ServerReply::Redirect("https://evil.example.test/"),
+            ("POST", path) if path.ends_with("/prds/default/actions/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "q".repeat(43),
+                    "title": "Approve PRD",
+                    "details": ["Marks PRD approved"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/prds/default/actions/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "prd_id": "default",
+                    "title": "Main PRD Revised",
+                    "status": "approved",
+                    "revision": 3,
+                    "is_default": true,
+                    "content_available": true,
+                    "source_digest": null,
+                    "content_digest": null,
+                    "source_size_bytes": 18,
+                    "markdown": "# Main PRD Revised",
+                    "decisions": [],
+                    "counts_by_kind": {}
+                }),
+            ),
+            ("POST", path) if path.ends_with("/execution/metadata/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "m".repeat(43),
+                    "inspection_id": "i".repeat(43),
+                    "operation": "metadata",
+                    "title": "Inspect metadata",
+                    "details": ["Refresh models"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/execution/metadata/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "inspection_id": "i".repeat(43),
+                    "operation": "metadata",
+                    "state": "capabilities_ready",
+                    "continuation": { "reason": "Ready" }
+                }),
+            ),
             ("GET", path) if path.contains("/bundles") => ServerReply::Json(
                 200,
                 json!({
@@ -421,12 +571,51 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
         .unwrap();
     assert_eq!(revised.revision, 2);
 
-    // 409 outcome_unknown is surfaced explicitly
-    let err = client
+    let inbox = client.get_inbox().await.unwrap();
+    assert_eq!(inbox.summary.repositories_ok, 1);
+
+    // 409 outcome_unknown is surfaced explicitly on task T009, while 200 OK succeeds on T008
+    let task_prev = client
+        .preview_task_action(
+            REPO_ID,
+            "default",
+            "T008",
+            &TaskActionPreviewRequestV2 {
+                action: TaskActionKind::Claim,
+                task_version: "v".repeat(64),
+                snapshot_digest: None,
+            },
+        )
+        .await
+        .unwrap();
+    let task_out = client
         .confirm_task_action(
             REPO_ID,
             "default",
             "T008",
+            &ActionConfirmation {
+                preview_id: task_prev.preview_id,
+                confirmed: true,
+                reason: None,
+                resolution: None,
+                duplicate_of: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        task_out,
+        ConfirmTaskActionOutcomeV2::Lock(TaskLockOutcomeV2 {
+            action: TaskLockActionKind::Claim,
+            ..
+        })
+    ));
+
+    let err = client
+        .confirm_task_action(
+            REPO_ID,
+            "default",
+            "T009",
             &ActionConfirmation {
                 preview_id: "p".repeat(43),
                 confirmed: true,
@@ -440,9 +629,72 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
     assert!(err.is_outcome_unknown());
     assert!(err.is_conflict());
 
-    // Redirect must be refused (never followed)
-    let redirect_err = client.get_inbox().await.unwrap_err();
-    assert!(matches!(redirect_err, AnvilClientError::InvalidResponse(_)));
+    // Remaining routes: revise_prd, prd action preview/confirm, execution metadata preview/confirm
+    let prd_revised = client
+        .revise_prd(
+            REPO_ID,
+            "default",
+            &PrdReviseRequestV2 {
+                expected_revision: 1,
+                expected_source_digest: None,
+                markdown: "# Main PRD Revised".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(prd_revised.revision, 2);
+
+    let prd_prev = client
+        .preview_prd_action(
+            REPO_ID,
+            "default",
+            &PrdActionPreviewRequestV2 {
+                action: PrdActionKind::Approve,
+                expected_revision: 2,
+                expected_status: Some(PrdStatusFilter::Reviewed),
+                decision_id: None,
+                resolution: None,
+                notes: None,
+            },
+        )
+        .await
+        .unwrap();
+    let prd_conf = client
+        .confirm_prd_action(
+            REPO_ID,
+            "default",
+            &PrdActionConfirmRequestV2 {
+                preview_id: prd_prev.preview_id,
+                confirmed: true,
+                notes: None,
+                resolution: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(prd_conf.status, "approved");
+
+    let meta_prev = client
+        .preview_execution_metadata(
+            REPO_ID,
+            &MetadataPreviewRequest {
+                provider: Some("codex".into()),
+                model: None,
+            },
+        )
+        .await
+        .unwrap();
+    let meta_conf = client
+        .confirm_execution_metadata(
+            REPO_ID,
+            &ExecutionConfirmation {
+                preview_id: meta_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta_conf.state, ExecutionRunState::CapabilitiesReady);
 
     let reqs = recorded.lock().unwrap();
     let revise_req = reqs
@@ -466,18 +718,41 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
 }
 
 #[tokio::test]
+async fn rejects_redirects_and_oversized_responses() {
+    let (base_url, _) = spawn_mock_server(|req, _| match req.target.as_str() {
+        "/api/v2/inbox" => ServerReply::Redirect("https://evil.example.test/"),
+        "/api/v2/catalog" => ServerReply::OversizedBody(MAX_RESPONSE_BYTES + 1),
+        _ => ServerReply::Json(404, json!({})),
+    })
+    .await;
+
+    let client = AnvilClient::new(AnvilClientConfig::local(&base_url)).unwrap();
+    let redirect_err = client.get_inbox().await.unwrap_err();
+    assert!(matches!(redirect_err, AnvilClientError::InvalidResponse(_)));
+
+    let large_err = client.get_catalog().await.unwrap_err();
+    assert!(matches!(
+        large_err,
+        AnvilClientError::ResponseTooLarge {
+            limit
+        } if limit == MAX_RESPONSE_BYTES
+    ));
+}
+
+#[tokio::test]
 async fn sse_frontier_subscriber_parses_events_and_reconnects_after_drop() {
     let (base_url, _) = spawn_mock_server(|req, idx| {
         if req.target == "/api/v2/events" {
-            if idx == 0 {
-                ServerReply::Sse(vec![
+            match idx {
+                0 => ServerReply::Json(503, json!({ "ok": false, "error": { "code": "busy", "message": "wait" } })),
+                1 => ServerReply::Sse(vec![
                     ": keep-alive\n\n",
-                    "event: frontier\r\ndata: {\"api_version\":\"2.0\",\r\ndata: \"observed_at\":\"2026-12-07T15:00:00Z\",\r\ndata: \"repositories\":[]}\r\n\r\n",
-                ])
-            } else {
-                ServerReply::Sse(vec![
-                    "event: frontier\ndata: {\"observed_at\":\"2026-12-07T15:01:00Z\",\"repositories\":[]}\n\n",
-                ])
+                    "event: hello\r\ndata: {\"api_version\":\"2.0\",\"observed_at\":\"2026-12-07T14:59:00Z\",\"repositories\":[]}\r\n\r\n",
+                    "event: frontier\r\ndata: {\"api_version\":\"2.0\",\r\ndata: \"observed_at\":\"2026-12-07T15:00:00Z\",\r\ndata: \"repositories\":[]}\r\n\n",
+                ]),
+                _ => ServerReply::Sse(vec![
+                    "event: frontier\ndata: {\"observed_at\":\"2026-12-07T15:01:00Z\",\"repositories\":[]}\n\r\n",
+                ]),
             }
         } else {
             ServerReply::Json(404, json!({}))
@@ -496,13 +771,25 @@ async fn sse_frontier_subscriber_parses_events_and_reconnects_after_drop() {
     )
     .unwrap();
 
+    // Non-2xx triggers reconnect attempt 1, then success emits Connected + Hello + Event
+    assert!(matches!(
+        sub.receiver.recv().await,
+        Some(FrontierUpdate::Reconnecting { attempt: 1, .. })
+    ));
     assert_eq!(sub.receiver.recv().await, Some(FrontierUpdate::Connected));
+    match sub.receiver.recv().await {
+        Some(FrontierUpdate::Hello(evt)) => {
+            assert_eq!(evt.observed_at, "2026-12-07T14:59:00Z");
+        }
+        other => panic!("unexpected SSE hello message: {other:?}"),
+    }
     match sub.receiver.recv().await {
         Some(FrontierUpdate::Event(evt)) => {
             assert_eq!(evt.observed_at, "2026-12-07T15:00:00Z");
         }
         other => panic!("unexpected SSE message: {other:?}"),
     }
+    // After a successful Connected state, reconnect attempt resets back to 1
     assert!(matches!(
         sub.receiver.recv().await,
         Some(FrontierUpdate::Reconnecting { attempt: 1, .. })
@@ -516,4 +803,52 @@ async fn sse_frontier_subscriber_parses_events_and_reconnects_after_drop() {
     }
 
     sub.shutdown().await;
+}
+
+#[tokio::test]
+async fn sse_enforces_buffer_limit_and_shuts_down_without_deadlock_when_full() {
+    let huge_chunk = format!("data: {}\n\n", "x".repeat(1024 * 1024 + 64));
+    let (base_url, _) = spawn_mock_server(move |req, idx| {
+        if req.target == "/api/v2/events" {
+            if idx == 0 {
+                ServerReply::SseStrings(vec![huge_chunk.clone()])
+            } else {
+                let many = (0..70)
+                    .map(|i| {
+                        format!(
+                            "event: frontier\ndata: {{\"observed_at\":\"2026-12-07T15:02:{i:02}Z\",\"repositories\":[]}}\n\n"
+                        )
+                    })
+                    .collect();
+                ServerReply::SseStrings(many)
+            }
+        } else {
+            ServerReply::Json(404, json!({}))
+        }
+    })
+    .await;
+
+    let client = AnvilClient::new(AnvilClientConfig::local(&base_url)).unwrap();
+    let mut sub = spawn_frontier_subscriber(
+        client,
+        None,
+        SseBackoffConfig {
+            initial_delay: Duration::from_millis(10),
+            max_delay: Duration::from_millis(20),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(sub.receiver.recv().await, Some(FrontierUpdate::Connected));
+    assert!(matches!(
+        sub.receiver.recv().await,
+        Some(FrontierUpdate::Reconnecting { reason, .. }) if reason.contains("exceeded byte limit")
+    ));
+    assert_eq!(sub.receiver.recv().await, Some(FrontierUpdate::Connected));
+
+    // Allow the background task to fill the 64-slot mpsc channel, then verify shutdown completes immediately
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    tokio::time::timeout(Duration::from_secs(2), sub.shutdown())
+        .await
+        .expect("shutdown must not deadlock when channel is full");
 }

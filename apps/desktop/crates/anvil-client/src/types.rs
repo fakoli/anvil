@@ -74,7 +74,7 @@ pub struct CatalogWorkflowV2 {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogResponseV2 {
     #[serde(default = "default_api_version")]
@@ -83,6 +83,21 @@ pub struct CatalogResponseV2 {
     pub repositories: Vec<RepositorySummaryV2>,
     pub workflow: CatalogWorkflowV2,
     pub csrf_token: Option<String>,
+}
+
+impl std::fmt::Debug for CatalogResponseV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CatalogResponseV2")
+            .field("api_version", &self.api_version)
+            .field("machine", &self.machine)
+            .field("repositories", &self.repositories)
+            .field("workflow", &self.workflow)
+            .field(
+                "csrf_token",
+                &self.csrf_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

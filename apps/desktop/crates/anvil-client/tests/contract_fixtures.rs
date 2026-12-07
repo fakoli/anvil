@@ -92,6 +92,9 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
         serde_json::from_value(catalog_json.clone()).expect("catalog fixture");
     assert_eq!(catalog.machine.kind, "local");
     assert_eq!(catalog.csrf_token.as_deref(), Some("tok-123"));
+    let catalog_debug = format!("{catalog:?}");
+    assert!(!catalog_debug.contains("tok-123"));
+    assert!(catalog_debug.contains("[REDACTED]"));
 
     let mut bad_catalog = catalog_json;
     bad_catalog["unexpected"] = json!(true);
@@ -176,4 +179,156 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
     }))
     .expect("error envelope");
     assert_eq!(err_env.error.code, "outcome_unknown");
+
+    // InboxResponseV2 + InboxTaskItemV2 + InboxDecisionItemV2 + InboxRepoErrorV2 + InboxSummaryV2
+    let inbox_json = json!({
+        "observed_at": "2026-12-07T15:00:00Z",
+        "tasks": [{
+            "repository_id": repo_id,
+            "repository_label": "anvil",
+            "project_id": "anvil-ui-v2",
+            "prd_id": "default",
+            "task_id": "T008",
+            "stored_task_id": "T008",
+            "title": "Build anvil-client",
+            "priority": "high",
+            "updated_at": "2026-12-07T15:00:00Z",
+            "revision": 3,
+            "has_evidence": true,
+            "actions": [{ "kind": "approve" }]
+        }],
+        "decisions": [{
+            "repository_id": repo_id,
+            "repository_label": "anvil",
+            "project_id": "anvil-ui-v2",
+            "prd_id": "default",
+            "decision_id": "D001",
+            "kind": "needs_decision",
+            "location": "## Open Questions",
+            "text": "Pick transport",
+            "suggested_resolution_field": "resolution",
+            "prd_ref": "default"
+        }],
+        "repository_errors": [{
+            "repository_id": "fedcba9876543210fedcba98",
+            "repository_label": "broken-repo",
+            "code": "sqlite_locked",
+            "message": "Database is locked"
+        }],
+        "summary": {
+            "repositories_total": 2,
+            "repositories_ok": 1,
+            "repositories_failed": 1,
+            "needs_review_count": 1,
+            "decision_count": 1
+        }
+    });
+    let inbox: InboxResponseV2 =
+        serde_json::from_value(inbox_json.clone()).expect("inbox fixture");
+    assert_eq!(inbox.tasks.len(), 1);
+    assert_eq!(inbox.decisions.len(), 1);
+    assert_eq!(inbox.repository_errors.len(), 1);
+    assert_eq!(inbox.summary.repositories_failed, 1);
+    let mut bad_inbox_item = inbox_json.clone();
+    bad_inbox_item["decisions"][0]["extra"] = json!(1);
+    assert!(serde_json::from_value::<InboxResponseV2>(bad_inbox_item).is_err());
+
+    // GitDiffSummaryV2 + GitDiffFileStatV2
+    let diff_json = json!({
+        "available": true,
+        "base_ref": "main",
+        "head_ref": "HEAD",
+        "files_changed_count": 1,
+        "files": [{
+            "path": "apps/desktop/crates/anvil-client/src/lib.rs",
+            "additions": 10,
+            "deletions": 2,
+            "binary": false
+        }],
+        "patch": "@@ -1 +1 @@",
+        "truncated": false,
+        "reason": null
+    });
+    let diff: GitDiffSummaryV2 = serde_json::from_value(diff_json.clone()).expect("git diff fixture");
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].additions, Some(10));
+    let mut bad_diff = diff_json;
+    bad_diff["files"][0]["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<GitDiffSummaryV2>(bad_diff).is_err());
+
+    // PrdDocumentResponseV2 + PrdDecisionItemV2
+    let prd_json = json!({
+        "repository_id": repo_id,
+        "prd_id": "default",
+        "title": "UI v2 PRD",
+        "status": "reviewed",
+        "revision": 4,
+        "is_default": true,
+        "content_available": true,
+        "source_digest": "b".repeat(64),
+        "content_digest": "c".repeat(64),
+        "source_size_bytes": 256,
+        "markdown": "# PRD",
+        "decisions": [{
+            "id": "D001",
+            "kind": "open_question",
+            "location": "## Open Questions",
+            "text": "Pick color palette?",
+            "context_paragraph": "Choose dark or light default.",
+            "suggested_resolution_field": "resolution",
+            "prd_ref": "default"
+        }],
+        "counts_by_kind": { "open_question": 1 },
+        "parse_warnings": []
+    });
+    let prd: PrdDocumentResponseV2 =
+        serde_json::from_value(prd_json.clone()).expect("prd document fixture");
+    assert_eq!(prd.decisions.len(), 1);
+    let mut bad_prd = prd_json;
+    bad_prd["decisions"][0]["unexpected"] = json!("nope");
+    assert!(serde_json::from_value::<PrdDocumentResponseV2>(bad_prd).is_err());
+
+    // PreviewResponseV2 + PreviewResolutionV2
+    let preview_json = json!({
+        "preview_id": "p".repeat(43),
+        "title": "Close task",
+        "details": ["Marks task closed"],
+        "requires_confirmation": true,
+        "requires_reason": true,
+        "resolutions": [{
+            "id": "duplicate",
+            "label": "Duplicate of another task"
+        }]
+    });
+    let preview: PreviewResponseV2 =
+        serde_json::from_value(preview_json.clone()).expect("preview fixture");
+    assert_eq!(preview.resolutions.as_ref().map(Vec::len), Some(1));
+    let mut bad_preview = preview_json;
+    bad_preview["resolutions"][0]["unknown"] = json!(1);
+    assert!(serde_json::from_value::<PreviewResponseV2>(bad_preview).is_err());
+
+    // Populated ExecutionOptions + ExecutionPreviewRequest serialization/deserialization
+    let opts_json = json!({
+        "provider": "openai",
+        "model": "gpt-5",
+        "thinking": "high"
+    });
+    let opts: ExecutionOptions =
+        serde_json::from_value(opts_json.clone()).expect("execution options fixture");
+    assert_eq!(opts.provider.as_deref(), Some("openai"));
+    let mut bad_opts = opts_json;
+    bad_opts["temperature"] = json!(0.1);
+    assert!(serde_json::from_value::<ExecutionOptions>(bad_opts).is_err());
+    let exec_req = ExecutionPreviewRequest {
+        operation: ExecutionPreviewOperation::Run,
+        prd_id: "default".into(),
+        task_id: "T008".into(),
+        task_version: "d".repeat(64),
+        prior_inspection_id: Some("i".repeat(43)),
+        options: Some(opts),
+        wall_seconds: Some(120),
+    };
+    let roundtrip: ExecutionPreviewRequest =
+        serde_json::from_value(serde_json::to_value(&exec_req).unwrap()).expect("roundtrip exec req");
+    assert_eq!(roundtrip, exec_req);
 }

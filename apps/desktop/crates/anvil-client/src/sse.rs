@@ -12,7 +12,9 @@ const MAX_SSE_BUFFER_BYTES: usize = 1024 * 1024;
 pub enum FrontierUpdate {
     /// SSE stream connected cleanly.
     Connected,
-    /// Parsed `frontier` event payload from the server.
+    /// Initial `hello` frontier snapshot emitted upon connecting.
+    Hello(FrontierEventV2),
+    /// Parsed `frontier` delta event payload from the server.
     Event(FrontierEventV2),
     /// Stream disconnected and is backing off before reconnecting.
     Reconnecting { attempt: u32, reason: String },
@@ -45,6 +47,7 @@ impl FrontierSubscription {
     /// Signal graceful shutdown and wait for the background task to stop.
     pub async fn shutdown(mut self) {
         let _ = self.shutdown_tx.send(true);
+        self.receiver.close();
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -70,14 +73,19 @@ pub fn parse_sse_frame(block: &str) -> Result<Option<(String, String)>, AnvilCli
         if line.is_empty() || line.starts_with(':') {
             continue;
         }
-        if let Some((field, value)) = line.split_once(':') {
-            let trimmed = value.strip_prefix(' ').unwrap_or(value);
-            match field {
-                "event" => event_name = Some(trimmed.to_string()),
-                "data" => data_lines.push(trimmed),
-                "id" | "retry" => {}
-                _ => {}
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
+        let trimmed = value.strip_prefix(' ').unwrap_or(value);
+        match field {
+            "event" => {
+                event_name = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
             }
+            "data" => data_lines.push(trimmed),
+            "id" | "retry" => {}
+            _ => {}
         }
     }
 
@@ -94,20 +102,46 @@ pub fn parse_sse_frame(block: &str) -> Result<Option<(String, String)>, AnvilCli
 fn find_frame_delimiter(buf: &[u8]) -> Option<(usize, usize)> {
     let mut i = 0;
     while i + 1 < buf.len() {
-        if buf[i] == b'\n' && buf[i + 1] == b'\n' {
-            return Some((i, 2));
-        }
-        if i + 3 < buf.len()
-            && buf[i] == b'\r'
-            && buf[i + 1] == b'\n'
-            && buf[i + 2] == b'\r'
-            && buf[i + 3] == b'\n'
-        {
-            return Some((i, 4));
+        if buf[i] == b'\r' {
+            if i + 3 < buf.len() && buf[i + 1..i + 4] == *b"\n\r\n" {
+                return Some((i, 4));
+            }
+            if i + 2 < buf.len() && buf[i + 1..i + 3] == *b"\n\n" {
+                return Some((i, 3));
+            }
+        } else if buf[i] == b'\n' {
+            if buf[i + 1] == b'\n' {
+                return Some((i, 2));
+            }
+            if i + 2 < buf.len() && buf[i + 1] == b'\r' && buf[i + 2] == b'\n' {
+                return Some((i, 3));
+            }
         }
         i += 1;
     }
     None
+}
+
+async fn send_update(
+    updates: &mpsc::Sender<FrontierUpdate>,
+    update: FrontierUpdate,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    if *shutdown.borrow() {
+        return false;
+    }
+    let send_fut = updates.send(update);
+    tokio::pin!(send_fut);
+    loop {
+        tokio::select! {
+            res = &mut send_fut => return res.is_ok(),
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    return false;
+                }
+            }
+        }
+    }
 }
 
 async fn consume_sse_once(
@@ -115,8 +149,18 @@ async fn consume_sse_once(
     repository_id: Option<&str>,
     updates: &mpsc::Sender<FrontierUpdate>,
     shutdown: &mut watch::Receiver<bool>,
+    connected: &mut bool,
 ) -> Result<(), AnvilClientError> {
-    let response = client.open_events_stream(repository_id).await?;
+    let response = loop {
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    return Ok(());
+                }
+            }
+            res = client.open_events_stream(repository_id) => break res?,
+        }
+    };
     let status = response.status();
     if !status.is_success() {
         return Err(AnvilClientError::Sse(format!(
@@ -124,7 +168,8 @@ async fn consume_sse_once(
             status.as_u16()
         )));
     }
-    if updates.send(FrontierUpdate::Connected).await.is_err() {
+    *connected = true;
+    if !send_update(updates, FrontierUpdate::Connected, shutdown).await {
         return Ok(());
     }
 
@@ -133,8 +178,8 @@ async fn consume_sse_once(
 
     loop {
         let next_chunk = tokio::select! {
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
                     return Ok(());
                 }
                 continue;
@@ -160,9 +205,13 @@ async fn consume_sse_once(
                 .map_err(|e| AnvilClientError::Sse(format!("invalid utf-8 in sse frame: {e}")))?;
 
             if let Some((event_name, data)) = parse_sse_frame(block)? {
-                if event_name == "frontier" {
-                    let parsed: FrontierEventV2 = serde_json::from_str(&data)?;
-                    if updates.send(FrontierUpdate::Event(parsed)).await.is_err() {
+                let update = match event_name.as_str() {
+                    "hello" => Some(FrontierUpdate::Hello(serde_json::from_str(&data)?)),
+                    "frontier" => Some(FrontierUpdate::Event(serde_json::from_str(&data)?)),
+                    _ => None,
+                };
+                if let Some(upd) = update {
+                    if !send_update(updates, upd, shutdown).await {
                         return Ok(());
                     }
                 }
@@ -185,32 +234,41 @@ pub fn spawn_frontier_subscriber(
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     let task = tokio::spawn(async move {
+        let initial_delay = backoff.initial_delay.max(Duration::from_millis(5));
+        let max_delay = backoff.max_delay.max(initial_delay);
         let mut attempt: u32 = 0;
-        let mut delay = backoff.initial_delay.max(Duration::from_millis(5));
-        let max_delay = backoff.max_delay.max(delay);
+        let mut delay = initial_delay;
 
         loop {
             if *shutdown_rx.borrow() {
                 break;
             }
+            let mut connected = false;
             match consume_sse_once(
                 &client,
                 repository_id.as_deref(),
                 &updates_tx,
                 &mut shutdown_rx,
+                &mut connected,
             )
             .await
             {
                 Ok(()) => break,
                 Err(err) => {
+                    if connected {
+                        attempt = 0;
+                        delay = initial_delay;
+                    }
                     attempt = attempt.saturating_add(1);
-                    if updates_tx
-                        .send(FrontierUpdate::Reconnecting {
+                    if !send_update(
+                        &updates_tx,
+                        FrontierUpdate::Reconnecting {
                             attempt,
                             reason: err.to_string(),
-                        })
-                        .await
-                        .is_err()
+                        },
+                        &mut shutdown_rx,
+                    )
+                    .await
                     {
                         break;
                     }
@@ -221,8 +279,8 @@ pub fn spawn_frontier_subscriber(
                 break;
             }
             tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
                         break;
                     }
                 }
