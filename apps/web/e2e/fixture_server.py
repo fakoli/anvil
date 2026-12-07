@@ -52,7 +52,8 @@ def seed_workspace(tmp_root: Path, python_exe: str, port: int) -> tuple[Path, li
 
     anvil_cmd = [python_exe, "-I", "-m", "anvil.cli"]
 
-    # 1. Seed alpha-app (multi-PRD, dependency edge T003->T001, T001 needs_review w/ diff+evidence, T002 claimed, T003+T004 ready)
+    # 1. Seed alpha-app (multi-PRD, dependency edge T003->T001, T001 needs_review
+    # w/ diff+evidence, T002 claimed, T003+T004 ready)
     alpha = tmp_root / "alpha-app"
     (alpha / "src").mkdir(parents=True)
     (alpha / "tests").mkdir(parents=True)
@@ -221,7 +222,11 @@ Terminal companion formatting and color support.
 """,
         encoding="utf-8",
     )
-    _run([*anvil_cmd, "prd", "parse", "--prd", "mobile-companion", "--file", str(mobile_prd)], cwd=alpha, env=env)
+    _run(
+        [*anvil_cmd, "prd", "parse", "--prd", "mobile-companion", "--file", str(mobile_prd)],
+        cwd=alpha,
+        env=env,
+    )
 
     # 2. Seed beta-service (second enrolled repository for dropdown switching)
     beta = tmp_root / "beta-service"
@@ -314,7 +319,9 @@ Return HTTP 200 on `/healthz`.
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Start ephemeral schema-28 Anvil Web v2 E2E server")
+    parser = argparse.ArgumentParser(
+        description="Start ephemeral schema-28 Anvil Web v2 E2E server"
+    )
     parser.add_argument("--port", type=int, default=18781, help="Loopback port (0 for ephemeral)")
     args = parser.parse_args()
 

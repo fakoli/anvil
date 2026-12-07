@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from typer.testing import CliRunner
+
 import anvil.api.schema_export as schema_export
 import anvil.api.server as api_server
 import anvil.api.sse as api_sse
@@ -22,7 +24,6 @@ import anvil.web_actions as web_actions
 from anvil.cli import app
 from anvil.cli._helpers import _resolve_state_dir
 from anvil.web import WebConfig, enroll_repository
-from typer.testing import CliRunner
 
 _ROOT = Path(__file__).resolve().parent.parent
 _OPENAPI_PATH = _ROOT / "contracts" / "api-v2.openapi.json"
