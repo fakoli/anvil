@@ -1,9 +1,11 @@
 //! Right Pane Review & Evidence Cockpit, Syntax-Tinted Git Diff Viewer, and PRD Decisions.
 
-use crate::state::AppState;
+use crate::state::{ActiveLens, AppState, LeaseHealth, current_unix_secs, format_lease_ttl, format_relative_age};
 use crate::theme::ThemePalette;
-use crate::WorkbenchShell;
-use anvil_client::{PrdActionKind, TaskInspectionResponseV2};
+use crate::{WorkbenchShell, legal_task_actions};
+use anvil_client::{
+    MergeCheckResponseV2, PrdActionKind, TaskActionKind, TaskInspectionResponseV2,
+};
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, ParentElement, Styled, div,
     prelude::*, px,
@@ -68,6 +70,18 @@ pub fn render_review_cockpit(
 
     let mut stack = div().flex().flex_col().gap(px(state.design.spacing.md));
 
+    // 0. Claim Lease Telemetry, Renew/Release & Merge-Check
+    if let Some(claim_card) = render_claim_telemetry_section(insp, state, palette, cx) {
+        stack = stack.child(claim_card);
+    }
+    if let Some(mc) = &state.merge_check
+        && mc.repository_id == insp.repository_id
+        && mc.prd_id == insp.prd_id
+        && mc.task_id == insp.task_id
+    {
+        stack = stack.child(render_merge_check_card(mc, state, palette));
+    }
+
     // 1. Adversarial Review Gate
     stack = stack.child(render_reviews_section(insp, state, palette));
 
@@ -114,7 +128,18 @@ pub fn version_activity_rows(insp: &TaskInspectionResponseV2) -> Vec<String> {
     } else if let Some(attempts) = insp.attempt_view.get("attempts").and_then(Value::as_array) {
         rows.push(format!("Recorded Attempts: {}", attempts.len()));
     }
-    if let Some(claim) = insp
+    if let Some(tel) = &insp.claim_telemetry {
+        let now = current_unix_secs();
+        let ttl = format_lease_ttl(&tel.lease_expires_at, now);
+        let hb = format_relative_age(&tel.last_heartbeat_at, now);
+        rows.push(format!(
+            "Active Lease: {} ({}) · {} · {}x renewed · hb {}",
+            tel.claim_id, tel.claimed_by, ttl.label, tel.renewal_count, hb
+        ));
+        if let Some(phase) = &tel.latest_progress_phase {
+            rows.push(format!("Latest Progress Phase: {phase}"));
+        }
+    } else if let Some(claim) = insp
         .attempt_view
         .get("current")
         .and_then(|c| c.get("claim"))
@@ -443,6 +468,338 @@ pub fn count_passing_reviews(insp: &TaskInspectionResponseV2) -> (usize, usize) 
 pub fn format_reviews_summary(insp: &TaskInspectionResponseV2) -> String {
     let (pass_count, total) = count_passing_reviews(insp);
     format!("{pass_count}/3 PASS ({total} recorded)")
+}
+
+fn render_claim_telemetry_section(
+    insp: &TaskInspectionResponseV2,
+    state: &AppState,
+    palette: &ThemePalette,
+    cx: &mut Context<WorkbenchShell>,
+) -> Option<AnyElement> {
+    let tel = insp.claim_telemetry.as_ref()?;
+    let now = current_unix_secs();
+    let ttl = format_lease_ttl(&tel.lease_expires_at, now);
+    let hb_age = format_relative_age(&tel.last_heartbeat_at, now);
+    let renewed_age = tel
+        .last_renewed_at
+        .as_deref()
+        .map(|ts| format_relative_age(ts, now));
+    let workflow_enabled = state
+        .catalog
+        .as_ref()
+        .is_some_and(|c| c.workflow.enabled);
+    let can_release = workflow_enabled
+        && legal_task_actions(state)
+            .iter()
+            .any(|(_, kind, _)| *kind == TaskActionKind::Release);
+
+    let (ttl_fg, ttl_bg) = match ttl.health {
+        LeaseHealth::Healthy => (palette.status_pass, palette.status_pass_bg),
+        LeaseHealth::ExpiringSoon => (palette.status_warn, palette.status_warn_bg),
+        LeaseHealth::Expired => (palette.status_danger, palette.status_danger_bg),
+    };
+
+    let mut badges = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(palette.status_active_bg)
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.status_active)
+                .child(tel.claimed_by.clone()),
+        )
+        .child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(ttl_bg)
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(ttl_fg)
+                .child(ttl.label),
+        )
+        .child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(palette.bg_elevated)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_secondary)
+                .child(format!("{}x renewed", tel.renewal_count)),
+        );
+
+    if let Some(phase) = tel
+        .latest_progress_phase
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        badges = badges.child(
+            div()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(palette.accent_soft)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.accent)
+                .child(phase.to_string()),
+        );
+    }
+
+    let mut action_row = div().flex().flex_wrap().items_center().gap(px(6.0));
+    if workflow_enabled {
+        action_row = action_row.child(
+            div()
+                .id("cockpit-renew-btn")
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(palette.radius_px))
+                .bg(palette.accent)
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.accent_fg)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.open_claim_renew_preview(cx)),
+                )
+                .child("Renew Lease"),
+        );
+    }
+    if can_release {
+        action_row = action_row.child(
+            div()
+                .id("cockpit-release-btn")
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.bg_elevated)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_primary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| {
+                        shell.open_task_action_preview(TaskActionKind::Release, cx);
+                    }),
+                )
+                .child("Release"),
+        );
+    }
+    action_row = action_row
+        .child(
+            div()
+                .id("cockpit-merge-check-btn")
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_elevated)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_primary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.load_merge_check(cx)),
+                )
+                .child("Merge Check"),
+        )
+        .child(
+            div()
+                .id("cockpit-claims-lens-btn")
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_elevated)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_secondary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.switch_lens(ActiveLens::Claims, cx)),
+                )
+                .child("Claims & Conflicts"),
+        );
+
+    let mut details = format!("Claim {} · heartbeat {}", tel.claim_id, hb_age);
+    if let Some(r_age) = renewed_age {
+        details.push_str(&format!(" · renewed {r_age}"));
+    }
+    if let Some(sess) = tel.session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        details.push_str(&format!(" · session {sess}"));
+    }
+
+    Some(
+        div()
+            .id("cockpit-claim-telemetry-card")
+            .p(px(state.design.spacing.sm))
+            .rounded(px(palette.radius_px))
+            .border_1()
+            .border_color(if ttl.health == LeaseHealth::Healthy {
+                palette.border_subtle
+            } else {
+                ttl_fg
+            })
+            .bg(palette.bg_card)
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.sm))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.ink_primary)
+                            .child("Active Claim Lease"),
+                    )
+                    .child(action_row),
+            )
+            .child(badges)
+            .child(
+                div()
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.ink_muted)
+                    .child(details),
+            )
+            .into_any_element(),
+    )
+}
+
+pub fn render_merge_check_card(
+    mc: &MergeCheckResponseV2,
+    state: &AppState,
+    palette: &ThemePalette,
+) -> AnyElement {
+    let (status_label, status_fg, status_bg) = if !mc.available {
+        ("Unavailable", palette.status_warn, palette.status_warn_bg)
+    } else if mc.ok {
+        ("Clean Merge", palette.status_pass, palette.status_pass_bg)
+    } else {
+        ("Conflicts / Behind", palette.status_danger, palette.status_danger_bg)
+    };
+
+    let mut card = div()
+        .id("merge-check-card")
+        .p(px(state.design.spacing.sm))
+        .rounded(px(palette.radius_px))
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_card)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.sm))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink_primary)
+                        .child(format!("Merge Check · {}", mc.stored_task_id)),
+                )
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(status_bg)
+                        .text_size(px(state.design.typography.xs))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(status_fg)
+                        .child(status_label),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_secondary)
+                .child(format!(
+                    "branch={} · base={} · behind={} · conflicts={}",
+                    mc.branch.as_deref().unwrap_or("none"),
+                    mc.base_ref.as_deref().unwrap_or("main"),
+                    mc.behind_count
+                        .map(|b| b.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                    mc.has_conflicts
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "?".to_string()),
+                )),
+        );
+
+    if let Some(reason) = mc.reason.as_deref().or(mc.base_reason.as_deref()) {
+        card = card.child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_muted)
+                .child(reason.to_string()),
+        );
+    }
+
+    for sib in &mc.siblings.conflicts {
+        let holders: Vec<String> = sib
+            .tasks
+            .iter()
+            .map(|h| format!("{} ({})", h.task_id, h.claimed_by))
+            .collect();
+        card = card.child(
+            div()
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(palette.radius_px))
+                .bg(palette.status_danger_bg)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.status_danger)
+                .child(format!(
+                    "Sibling conflict {} [{}]: {}",
+                    sib.branch,
+                    holders.join(", "),
+                    sib.files.join(", ")
+                )),
+        );
+    }
+
+    for surf in &mc.siblings.shared_surfaces {
+        let surfaces: Vec<String> = surf.surfaces.iter().map(|s| s.surface.clone()).collect();
+        card = card.child(
+            div()
+                .px(px(6.0))
+                .py(px(4.0))
+                .rounded(px(palette.radius_px))
+                .bg(palette.status_warn_bg)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.status_warn)
+                .child(format!(
+                    "Shared surface {}: {}",
+                    surf.branch,
+                    surfaces.join(", ")
+                )),
+        );
+    }
+
+    card.into_any_element()
 }
 
 fn render_reviews_section(

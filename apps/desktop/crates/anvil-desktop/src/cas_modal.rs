@@ -40,6 +40,13 @@ pub enum CasPreviewTarget {
     ExecutionMetadata {
         repository_id: String,
     },
+    ClaimRenew {
+        repository_id: String,
+        prd_id: String,
+        task_id: String,
+        claim_id: Option<String>,
+        lease_minutes: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

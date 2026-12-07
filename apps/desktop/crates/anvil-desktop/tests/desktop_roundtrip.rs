@@ -21,11 +21,14 @@ use anvil_desktop::review_cockpit::{
 };
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use anvil_desktop::settings::{SettingsDraft, SettingsModalState, SettingsTextField};
-use anvil_desktop::state::{ActiveLens, ConnectionStatus, LeftViewMode};
+use anvil_desktop::state::{
+    ActiveLens, AppState, ConnectionStatus, LeaseHealth, LeftViewMode, PaletteAction,
+    format_lease_ttl, format_relative_age, parse_rfc3339_unix_secs,
+};
 use anvil_desktop::theme::DesignSystem;
 use anvil_desktop::{
     ConfirmCas, ExitEditor, NextTask, OpenInbox, PaletteConfirm, SaveDraft, TogglePalette,
-    ViewColumns, WorkbenchShell, register_keybindings,
+    ViewColumns, WorkbenchShell, legal_task_actions, register_keybindings,
 };
 use gpui::{TestAppContext, VisualContext};
 use serde_json::{Value, json};
@@ -3194,6 +3197,630 @@ async fn gpui_t007_2_host_switch_tears_down_sse_resets_state_and_reloads_from_ne
         executor.timer(Duration::from_millis(10)).await;
     }
     assert_eq!(stats_b.sse_active.load(Ordering::SeqCst), 0);
+
+    bridge.send(RuntimeCommand::Shutdown);
+    drop(bridge);
+}
+
+#[test]
+fn claim_telemetry_ttl_relative_age_and_snapshot_mapping() {
+    let base = parse_rfc3339_unix_secs("2026-12-07T15:00:00Z").expect("valid UTC timestamp");
+    assert_eq!(
+        parse_rfc3339_unix_secs("2026-12-07T15:00:00.123456Z"),
+        Some(base)
+    );
+    assert_eq!(
+        parse_rfc3339_unix_secs("2026-12-07T07:00:00-08:00"),
+        Some(base)
+    );
+    assert_eq!(
+        parse_rfc3339_unix_secs("2026-12-07T20:30:00+05:30"),
+        Some(base)
+    );
+    assert_eq!(parse_rfc3339_unix_secs("not-a-timestamp"), None);
+
+    let healthy = format_lease_ttl("2026-12-07T17:15:00Z", base);
+    assert_eq!(healthy.health, LeaseHealth::Healthy);
+    assert_eq!(healthy.label, "2h 15m left");
+
+    let exact_hr = format_lease_ttl("2026-12-07T18:00:00Z", base);
+    assert_eq!(exact_hr.health, LeaseHealth::Healthy);
+    assert_eq!(exact_hr.label, "3h left");
+
+    let soon = format_lease_ttl("2026-12-07T15:10:00Z", base);
+    assert_eq!(soon.health, LeaseHealth::ExpiringSoon);
+    assert_eq!(soon.label, "10m left");
+
+    let expired = format_lease_ttl("2026-12-07T14:59:59Z", base);
+    assert_eq!(expired.health, LeaseHealth::Expired);
+    assert_eq!(expired.label, "expired");
+
+    assert_eq!(format_relative_age("2026-12-07T14:59:58Z", base), "just now");
+    assert_eq!(format_relative_age("2026-12-07T14:59:30Z", base), "30s ago");
+    assert_eq!(format_relative_age("2026-12-07T14:55:00Z", base), "5m ago");
+    assert_eq!(format_relative_age("2026-12-07T13:00:00Z", base), "2h ago");
+    assert_eq!(format_relative_age("2026-12-04T15:00:00Z", base), "3d ago");
+
+    let ds = DesignSystem::from_embedded().unwrap();
+    let mut state = AppState::new(ds);
+    let snap: anvil_client::RepositorySnapshotResponseV2 = serde_json::from_value(json!({
+        "api_version": "2.0",
+        "observed_at": "2026-12-07T15:00:00Z",
+        "machine": { "id": "local", "label": "dev", "kind": "local" },
+        "repository": {
+            "id": REPO_ID,
+            "label": "anvil",
+            "project_id": "anvil-ui-v2",
+            "expected_schema_version": 28,
+            "writable": true,
+            "native_writer": true
+        },
+        "snapshot": {
+            "payload": {
+                "prds": [{ "ref": { "prd_id": "default" }, "title": "Core", "status": "approved" }],
+                "tasks": [{
+                    "ref": { "prd_id": "default", "task_id": "T052" },
+                    "local_id": "T052",
+                    "title": "Claimed Task",
+                    "status": "in_progress",
+                    "priority": "high"
+                }]
+            }
+        },
+        "task_revisions": { "default:T052": 2 },
+        "task_editability": { "default:T052": { "editable": false, "reason": "claimed" } },
+        "claim_telemetry": {
+            "default:T052": {
+                "claim_id": "C05200001",
+                "claimed_by": "codex",
+                "session_id": "sess-1",
+                "created_at": "2026-12-07T14:00:00Z",
+                "lease_expires_at": "2026-12-07T18:00:00Z",
+                "last_heartbeat_at": "2026-12-07T14:55:00Z",
+                "renewal_count": 2,
+                "last_renewed_at": "2026-12-07T14:55:00Z",
+                "latest_progress_phase": "verifying"
+            }
+        },
+        "workflow": { "enabled": true, "actor": "codex" }
+    }))
+    .unwrap();
+    state.apply_snapshot(snap);
+    let rows = state.tasks_for_active_prd();
+    assert_eq!(rows.len(), 1);
+    let tel = rows[0].claim_telemetry.as_ref().expect("telemetry attached");
+    assert_eq!(tel.claim_id, "C05200001");
+    assert_eq!(tel.claimed_by, "codex");
+    assert_eq!(tel.renewal_count, 2);
+    assert_eq!(tel.latest_progress_phase.as_deref(), Some("verifying"));
+
+    state.set_palette_query("claims");
+    let items = state.filtered_palette_items();
+    assert!(
+        items
+            .iter()
+            .any(|i| i.action == PaletteAction::SwitchLens(ActiveLens::Claims))
+    );
+}
+
+#[gpui::test]
+async fn gpui_t005_2_claim_telemetry_badges_renew_conflicts_and_merge_check(
+    cx: &mut TestAppContext,
+) {
+    #[derive(Default)]
+    struct T0052MockState {
+        renewal_count: AtomicUsize,
+        lease_expires_at: Mutex<String>,
+        renew_preview_hits: AtomicUsize,
+        renew_confirm_hits: AtomicUsize,
+        conflicts_hits: AtomicUsize,
+        merge_check_hits: AtomicUsize,
+    }
+
+    let mock = Arc::new(T0052MockState {
+        renewal_count: AtomicUsize::new(1),
+        lease_expires_at: Mutex::new("2099-12-07T20:00:00Z".to_string()),
+        ..Default::default()
+    });
+    let mock_srv = Arc::clone(&mock);
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let base_url = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mock_conn = Arc::clone(&mock_srv);
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let target = parts.next().unwrap_or("").to_string();
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let trimmed = line.trim_end_matches(['\r', '\n']);
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = trimmed.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                    if content_length > 0 {
+                        let mut body = vec![0u8; content_length];
+                        let _ = reader.read_exact(&mut body).await;
+                    }
+
+                    if method == "GET" && target == "/api/v2/events" {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(head.as_bytes()).await;
+                        let hello = json!({
+                            "api_version": "2.0",
+                            "observed_at": "2026-12-07T15:00:00Z",
+                            "repositories": [{
+                                "repository_id": REPO_ID,
+                                "available": true,
+                                "event_count": 5,
+                                "frontier_sha256": "c".repeat(64),
+                                "size_bytes": 1024
+                            }]
+                        });
+                        let _ = socket
+                            .write_all(format!("event: hello\ndata: {hello}\n\n").as_bytes())
+                            .await;
+                        let _ = socket.flush().await;
+                        let (mut rd, mut wr) = socket.into_split();
+                        let mut buf = [0u8; 8];
+                        loop {
+                            tokio::select! {
+                                res = rd.read(&mut buf) => {
+                                    if matches!(res, Ok(0) | Err(_)) { break; }
+                                }
+                                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                                    if wr.write_all(b": keepalive\n\n").await.is_err() { break; }
+                                }
+                            }
+                        }
+                        return;
+                    }
+
+                    let renew_cnt = mock_conn.renewal_count.load(Ordering::SeqCst) as u64;
+                    let expires = mock_conn.lease_expires_at.lock().unwrap().clone();
+                    let telemetry_json = json!({
+                        "claim_id": "C05200001",
+                        "claimed_by": "codex",
+                        "session_id": "sess-052",
+                        "created_at": "2026-12-07T14:00:00Z",
+                        "lease_expires_at": expires,
+                        "last_heartbeat_at": "2026-12-07T15:05:00Z",
+                        "renewal_count": renew_cnt,
+                        "last_renewed_at": "2026-12-07T15:05:00Z",
+                        "latest_progress_phase": "implementing"
+                    });
+
+                    let (status, body) = match (method.as_str(), target.as_str()) {
+                        ("GET", "/api/v2/catalog") => (
+                            200,
+                            json!({
+                                "api_version": "2.0",
+                                "machine": { "id": "local", "label": "dev", "kind": "local" },
+                                "repositories": [{
+                                    "id": REPO_ID,
+                                    "label": "anvil-overseer",
+                                    "project_id": "anvil-ui-v2",
+                                    "expected_schema_version": 28,
+                                    "writable": true,
+                                    "native_writer": true
+                                }],
+                                "workflow": { "enabled": true, "actor": "codex", "reason": null },
+                                "csrf_token": "csrf-052"
+                            }),
+                        ),
+                        ("GET", "/api/v2/inbox") => (
+                            200,
+                            json!({
+                                "api_version": "2.0",
+                                "observed_at": "2026-12-07T15:05:00Z",
+                                "tasks": [],
+                                "decisions": [],
+                                "repository_errors": [],
+                                "summary": {
+                                    "repositories_total": 1,
+                                    "repositories_ok": 1,
+                                    "repositories_failed": 0,
+                                    "needs_review_count": 0,
+                                    "decision_count": 0
+                                }
+                            }),
+                        ),
+                        ("GET", p) if p.ends_with("/snapshot") => (
+                            200,
+                            json!({
+                                "api_version": "2.0",
+                                "observed_at": "2026-12-07T15:05:00Z",
+                                "machine": { "id": "local", "label": "dev", "kind": "local" },
+                                "repository": {
+                                    "id": REPO_ID,
+                                    "label": "anvil-overseer",
+                                    "project_id": "anvil-ui-v2",
+                                    "expected_schema_version": 28,
+                                    "writable": true,
+                                    "native_writer": true
+                                },
+                                "snapshot": {
+                                    "payload": {
+                                        "prds": [{ "ref": { "prd_id": "default" }, "title": "Core", "status": "approved" }],
+                                        "tasks": [{
+                                            "ref": { "prd_id": "default", "task_id": "T052" },
+                                            "local_id": "T052",
+                                            "title": "Surface claim badges & lease counters",
+                                            "status": "in_progress",
+                                            "priority": "high",
+                                            "dependency_refs": []
+                                        }]
+                                    }
+                                },
+                                "task_revisions": { "default:T052": 1 },
+                                "task_editability": { "default:T052": { "editable": false, "reason": "task is claimed" } },
+                                "claim_telemetry": { "default:T052": telemetry_json },
+                                "workflow": { "enabled": true, "versions": { "default:T052": "v".repeat(64) } }
+                            }),
+                        ),
+                        ("GET", p) if p.ends_with("/prds/default") => (
+                            200,
+                            json!({
+                                "api_version": "2.0",
+                                "repository_id": REPO_ID,
+                                "prd_id": "default",
+                                "title": "Core",
+                                "status": "approved",
+                                "revision": 1,
+                                "is_default": true,
+                                "content_available": true,
+                                "markdown": "# Core",
+                                "decisions": [],
+                                "counts_by_kind": {}
+                            }),
+                        ),
+                        ("GET", p) if p.contains("/bundles") => (
+                            200,
+                            json!({
+                                "api_version": "2.0",
+                                "repository_id": REPO_ID,
+                                "project_id": "anvil-ui-v2",
+                                "prd_id": "default",
+                                "plans": [],
+                                "truncated": false,
+                                "pagination": {}
+                            }),
+                        ),
+                        ("GET", p) if p.ends_with("/tasks/default/T052/inspection") => (
+                            200,
+                            json!({
+                                "api_version": "2.0",
+                                "repository_id": REPO_ID,
+                                "prd_id": "default",
+                                "task_id": "T052",
+                                "stored_task_id": "T052",
+                                "revision": 1,
+                                "editable": false,
+                                "editability_reason": "claimed by codex",
+                                "task": {
+                                    "id": "T052",
+                                    "title": "Surface claim badges & lease counters",
+                                    "description": "Display claim telemetry & renew lease",
+                                    "status": "in_progress",
+                                    "priority": "high"
+                                },
+                                "actions": [
+                                    { "id": "release", "label": "Release", "enabled": true, "destructive": false }
+                                ],
+                                "execution": { "state": "idle", "can_run": false, "can_continue": false },
+                                "evidence": null,
+                                "attempt_view": {},
+                                "evidence_preflight": {},
+                                "reviews": [],
+                                "git_diff": { "available": false },
+                                "claim_telemetry": telemetry_json
+                            }),
+                        ),
+                        ("GET", p) if p.starts_with(&format!("/api/v2/repositories/{REPO_ID}/conflicts")) => {
+                            mock_conn.conflicts_hits.fetch_add(1, Ordering::SeqCst);
+                            (
+                                200,
+                                json!({
+                                    "api_version": "2.0",
+                                    "repository_id": REPO_ID,
+                                    "project_id": "anvil-ui-v2",
+                                    "prd_id": "default",
+                                    "conflict_groups": [{
+                                        "id": "CG-T052-T053",
+                                        "name": "Desktop left_pane",
+                                        "task_ids": ["T052", "T053"],
+                                        "reason": "Both touch left_pane.rs",
+                                        "active_task_ids": ["T052"]
+                                    }],
+                                    "count": 1,
+                                    "active_claims": [{
+                                        "claim_id": "C05200001",
+                                        "task_id": "T052",
+                                        "prd_id": "default",
+                                        "local_task_id": "T052",
+                                        "claimed_by": "codex",
+                                        "session_id": "sess-052",
+                                        "branch": "agent/t052",
+                                        "created_at": "2026-12-07T14:00:00Z",
+                                        "lease_expires_at": expires,
+                                        "last_heartbeat_at": "2026-12-07T15:05:00Z",
+                                        "renewal_count": renew_cnt,
+                                        "last_renewed_at": "2026-12-07T15:05:00Z",
+                                        "latest_progress_phase": "implementing"
+                                    }]
+                                }),
+                            )
+                        }
+                        ("GET", p) if p.ends_with("/tasks/default/T052/merge-check") => {
+                            mock_conn.merge_check_hits.fetch_add(1, Ordering::SeqCst);
+                            (
+                                200,
+                                json!({
+                                    "api_version": "2.0",
+                                    "repository_id": REPO_ID,
+                                    "prd_id": "default",
+                                    "task_id": "T052",
+                                    "stored_task_id": "T052",
+                                    "available": true,
+                                    "ok": false,
+                                    "branch": "agent/t052",
+                                    "base_ref": "main",
+                                    "remote_checked": false,
+                                    "behind_count": 1,
+                                    "has_conflicts": true,
+                                    "conflict_probe": "conflict",
+                                    "reason": "Branch behind main with sibling overlap",
+                                    "siblings": {
+                                        "probed": 1,
+                                        "truncated": false,
+                                        "conflicts": [{
+                                            "branch": "agent/t053",
+                                            "tasks": [{
+                                                "task_id": "T053",
+                                                "claim_id": "C05300001",
+                                                "claimed_by": "agy"
+                                            }],
+                                            "files": ["apps/desktop/crates/anvil-desktop/src/left_pane.rs"]
+                                        }],
+                                        "skipped": [],
+                                        "shared_surfaces": [],
+                                        "surface_skipped": []
+                                    }
+                                }),
+                            )
+                        }
+                        ("POST", p) if p.ends_with("/tasks/default/T052/claim/renew/preview") => {
+                            mock_conn.renew_preview_hits.fetch_add(1, Ordering::SeqCst);
+                            (
+                                200,
+                                json!({
+                                    "preview_id": "p".repeat(43),
+                                    "title": "Renew Claim C05200001",
+                                    "details": ["Extend lease TTL by 240m"]
+                                }),
+                            )
+                        }
+                        ("POST", p) if p.ends_with("/tasks/default/T052/claim/renew/confirm") => {
+                            mock_conn.renew_confirm_hits.fetch_add(1, Ordering::SeqCst);
+                            let next_cnt =
+                                mock_conn.renewal_count.fetch_add(1, Ordering::SeqCst) as u64 + 1;
+                            *mock_conn.lease_expires_at.lock().unwrap() =
+                                "2099-12-08T00:00:00Z".to_string();
+                            (
+                                200,
+                                json!({
+                                    "ok": true,
+                                    "claim_id": "C05200001",
+                                    "renewed": true,
+                                    "progress_source": "event",
+                                    "lease_expires_at": "2099-12-08T00:00:00Z",
+                                    "last_heartbeat_at": "2026-12-07T15:25:00Z",
+                                    "renewal_count": next_cnt,
+                                    "last_renewed_at": "2026-12-07T15:25:00Z"
+                                }),
+                            )
+                        }
+                        _ => (404, json!({ "ok": false, "error": { "code": "not_found", "message": "not found" } })),
+                    };
+                    let bytes = serde_json::to_vec(&body).unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bytes.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&bytes).await;
+                });
+            }
+        });
+        format!("http://{addr}")
+    });
+
+    let tmp = TempDirGuard::new("t005-2");
+    let bridge = Arc::new(
+        AnvilRuntimeBridge::start_with_drafts(
+            AnvilClientConfig::local(&base_url),
+            DraftStore::new(tmp.path().join("drafts")),
+        )
+        .expect("start bridge"),
+    );
+    let design = DesignSystem::from_embedded().unwrap();
+    let recorder = Arc::new(RecordingNotificationBackend::default());
+    let notifier = NotificationDispatcher::with_backend(recorder);
+
+    cx.update(register_keybindings);
+    let bridge_view = bridge.clone();
+    let (shell_entity, window_cx) = cx.add_window_view(|window, cx| {
+        let view = WorkbenchShell::with_bridge_manual_pump(design, bridge_view, notifier, cx);
+        let focus = gpui::Focusable::focus_handle(&view, cx);
+        window.focus(&focus, cx);
+        view
+    });
+    let window = window_cx.window_handle();
+
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(s.connection_status, ConnectionStatus::Connected)
+                && s.snapshot.is_some()
+                && s.active_inspection
+                    .as_ref()
+                    .and_then(|i| i.claim_telemetry.as_ref())
+                    .is_some()
+        })
+        .await,
+        "initial claim telemetry loaded"
+    );
+
+    // 1. Verify List/Board rows & Inspector expose actor, TTL, renewal_count, progress_phase & Release.
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let rows = s.tasks_for_active_prd();
+        assert_eq!(rows.len(), 1);
+        let row_tel = rows[0].claim_telemetry.as_ref().unwrap();
+        assert_eq!(row_tel.claimed_by, "codex");
+        assert_eq!(row_tel.renewal_count, 1);
+        assert_eq!(row_tel.latest_progress_phase.as_deref(), Some("implementing"));
+        assert_eq!(row_tel.lease_expires_at, "2099-12-07T20:00:00Z");
+
+        let insp_tel = s
+            .active_inspection
+            .as_ref()
+            .unwrap()
+            .claim_telemetry
+            .as_ref()
+            .unwrap();
+        assert_eq!(insp_tel.claim_id, "C05200001");
+        assert_eq!(insp_tel.renewal_count, 1);
+
+        let acts = legal_task_actions(s);
+        assert!(acts.iter().any(|(_, k, _)| *k == TaskActionKind::Release));
+    });
+
+    // Render Board & ReviewEvidence views cleanly without layout/panic issues.
+    cx.dispatch_action(window, ViewColumns);
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_right_tab(RightPaneTab::ReviewEvidence, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // 2. Switch to Claims & Conflicts lens -> loads conflicts + merge-check.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.switch_lens(ActiveLens::Claims, cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.active_lens == ActiveLens::Claims
+                && s.conflicts.is_some()
+                && s.merge_check.is_some()
+        })
+        .await,
+        "claims & conflicts + merge-check loaded"
+    );
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let conflicts = s.conflicts.as_ref().unwrap();
+        assert_eq!(conflicts.count, 1);
+        assert_eq!(conflicts.active_claims.len(), 1);
+        assert_eq!(conflicts.active_claims[0].claimed_by, "codex");
+        assert_eq!(conflicts.conflict_groups[0].active_task_ids, vec!["T052"]);
+        let mc = s.merge_check.as_ref().unwrap();
+        assert!(!mc.ok);
+        assert_eq!(mc.has_conflicts, Some(true));
+        assert_eq!(mc.behind_count, Some(1));
+        assert_eq!(mc.siblings.conflicts.len(), 1);
+        assert_eq!(mc.siblings.conflicts[0].branch, "agent/t053");
+    });
+
+    // 3. Route Renew through Preview -> Confirm -> immediate snapshot/inspection/conflicts update.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_claim_renew_preview(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(
+                &s.cas_modal,
+                Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::ClaimRenew { .. })
+            )
+        })
+        .await,
+        "claim renew CAS preview ready"
+    );
+    cx.dispatch_action(window, ConfirmCas);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.cas_modal.is_none()
+                && s.active_inspection
+                    .as_ref()
+                    .and_then(|i| i.claim_telemetry.as_ref())
+                    .is_some_and(|t| t.renewal_count == 2)
+                && s.tasks_for_active_prd()
+                    .first()
+                    .and_then(|r| r.claim_telemetry.as_ref())
+                    .is_some_and(|t| t.renewal_count == 2)
+                && s.conflicts
+                    .as_ref()
+                    .and_then(|c| c.active_claims.first())
+                    .is_some_and(|c| c.renewal_count == 2)
+        })
+        .await,
+        "renew confirm updated TTL and renewal counters across snapshot, inspection, and conflicts"
+    );
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let insp_tel = s
+            .active_inspection
+            .as_ref()
+            .unwrap()
+            .claim_telemetry
+            .as_ref()
+            .unwrap();
+        assert_eq!(insp_tel.lease_expires_at, "2099-12-08T00:00:00Z");
+        assert_eq!(insp_tel.renewal_count, 2);
+    });
+    assert_eq!(mock.renew_preview_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.renew_confirm_hits.load(Ordering::SeqCst), 1);
+    assert!(mock.conflicts_hits.load(Ordering::SeqCst) >= 2);
+    assert!(mock.merge_check_hits.load(Ordering::SeqCst) >= 1);
+
+    // 4. Selecting a claim from Claims lens navigates to Workspace ReviewEvidence & fetches merge check.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.select_claim_task("default".to_string(), "T052".to_string(), cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.active_lens == ActiveLens::Workspace
+                && s.right_tab == RightPaneTab::ReviewEvidence
+                && s.active_inspection.is_some()
+                && s.merge_check.is_some()
+        })
+        .await,
+        "select_claim_task navigated to inspector with merge check"
+    );
 
     bridge.send(RuntimeCommand::Shutdown);
     drop(bridge);

@@ -523,6 +523,85 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
                     "pagination": {}
                 }),
             ),
+            ("GET", path) if path.starts_with(&format!("/api/v2/repositories/{REPO_ID}/conflicts")) => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "project_id": "anvil-ui-v2",
+                    "prd_id": "default",
+                    "conflict_groups": [{
+                        "id": "CG-T008-T009",
+                        "name": "Shared lib.rs",
+                        "task_ids": ["T008", "T009"],
+                        "reason": "Both touch lib.rs",
+                        "active_task_ids": ["T008"]
+                    }],
+                    "count": 1,
+                    "active_claims": [{
+                        "claim_id": "C11111111",
+                        "task_id": "T008",
+                        "prd_id": "default",
+                        "local_task_id": "T008",
+                        "claimed_by": "codex",
+                        "session_id": "sess-1",
+                        "branch": "agent/t008",
+                        "created_at": "2026-12-07T15:00:00Z",
+                        "lease_expires_at": "2026-12-07T19:00:00Z",
+                        "last_heartbeat_at": "2026-12-07T15:10:00Z",
+                        "renewal_count": 2,
+                        "last_renewed_at": "2026-12-07T15:10:00Z",
+                        "latest_progress_phase": "verifying"
+                    }]
+                }),
+            ),
+            ("GET", path) if path.ends_with("/tasks/default/T008/merge-check") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "prd_id": "default",
+                    "task_id": "T008",
+                    "stored_task_id": "T008",
+                    "available": true,
+                    "ok": true,
+                    "branch": "agent/t008",
+                    "base_ref": "main",
+                    "remote_checked": false,
+                    "behind_count": 0,
+                    "has_conflicts": false,
+                    "conflict_probe": "clean",
+                    "siblings": {
+                        "probed": 1,
+                        "truncated": false,
+                        "conflicts": [],
+                        "skipped": [],
+                        "shared_surfaces": [],
+                        "surface_skipped": []
+                    }
+                }),
+            ),
+            ("POST", path) if path.ends_with("/tasks/default/T008/claim/renew/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "preview_id": "r".repeat(43),
+                    "title": "Renew claim C11111111",
+                    "details": ["Extend lease by 240m"]
+                }),
+            ),
+            ("POST", path) if path.ends_with("/tasks/default/T008/claim/renew/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "ok": true,
+                    "claim_id": "C11111111",
+                    "renewed": true,
+                    "progress_source": "event",
+                    "lease_expires_at": "2026-12-07T23:00:00Z",
+                    "last_heartbeat_at": "2026-12-07T15:20:00Z",
+                    "renewal_count": 3,
+                    "last_renewed_at": "2026-12-07T15:20:00Z"
+                }),
+            ),
             _ => ServerReply::Json(
                 404,
                 json!({ "ok": false, "error": { "code": "not_found", "message": "Missing" } }),
@@ -627,6 +706,47 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
 
     let bundles = client.list_bundles(REPO_ID, Some("default"), Some("B001")).await.unwrap();
     assert!(!bundles.truncated);
+
+    // Conflicts, merge-check, and claim/renew Preview -> Confirm
+    let conflicts = client.get_conflicts(REPO_ID, Some("default")).await.unwrap();
+    assert_eq!(conflicts.count, 1);
+    assert_eq!(conflicts.active_claims.len(), 1);
+    assert_eq!(conflicts.active_claims[0].renewal_count, 2);
+
+    let mc = client.get_merge_check(REPO_ID, "default", "T008").await.unwrap();
+    assert!(mc.ok);
+    assert_eq!(mc.branch.as_deref(), Some("agent/t008"));
+
+    let renew_prev = client
+        .preview_claim_renew(
+            REPO_ID,
+            "default",
+            "T008",
+            &ClaimRenewPreviewRequestV2 {
+                claim_id: Some("C11111111".into()),
+                lease_minutes: Some(240.0),
+            },
+        )
+        .await
+        .unwrap();
+    let renew_out = client
+        .confirm_claim_renew(
+            REPO_ID,
+            "default",
+            "T008",
+            &ClaimRenewConfirmRequestV2 {
+                preview_id: renew_prev.preview_id,
+                confirmed: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(renew_out.renewed);
+    assert_eq!(renew_out.renewal_count, 3);
+    assert!(matches!(
+        client.get_merge_check(REPO_ID, "default", "bad..task").await,
+        Err(AnvilClientError::InvalidIdentifier { .. })
+    ));
 
     // POST sends Origin, X-Anvil-CSRF, and Bearer token
     let revised = client

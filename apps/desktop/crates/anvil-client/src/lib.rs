@@ -651,4 +651,73 @@ impl AnvilClient {
     ) -> Result<SettingsUpdateOutcomeV2, AnvilClientError> {
         self.post_json("/api/v2/settings/confirm", body).await
     }
+
+    pub async fn get_conflicts(
+        &self,
+        repository_id: &str,
+        prd_id: Option<&str>,
+    ) -> Result<ConflictsResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let mut qs = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(p) = prd_id {
+            assert_valid_prd_or_task_id("prd_id", p)?;
+            qs.append_pair("prd_id", p);
+        }
+        let query = qs.finish();
+        let path = if query.is_empty() {
+            format!("/api/v2/repositories/{repo}/conflicts")
+        } else {
+            format!("/api/v2/repositories/{repo}/conflicts?{query}")
+        };
+        self.get_json(&path).await
+    }
+
+    pub async fn get_merge_check(
+        &self,
+        repository_id: &str,
+        prd_id: &str,
+        task_id: &str,
+    ) -> Result<MergeCheckResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let prd = assert_valid_prd_or_task_id("prd_id", prd_id)?;
+        let task = assert_valid_prd_or_task_id("task_id", task_id)?;
+        self.get_json(&format!(
+            "/api/v2/repositories/{repo}/tasks/{prd}/{task}/merge-check"
+        ))
+        .await
+    }
+
+    pub async fn preview_claim_renew(
+        &self,
+        repository_id: &str,
+        prd_id: &str,
+        task_id: &str,
+        body: &ClaimRenewPreviewRequestV2,
+    ) -> Result<PreviewResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let prd = assert_valid_prd_or_task_id("prd_id", prd_id)?;
+        let task = assert_valid_prd_or_task_id("task_id", task_id)?;
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/tasks/{prd}/{task}/claim/renew/preview"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn confirm_claim_renew(
+        &self,
+        repository_id: &str,
+        prd_id: &str,
+        task_id: &str,
+        body: &ClaimRenewConfirmRequestV2,
+    ) -> Result<ClaimRenewOutcomeV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let prd = assert_valid_prd_or_task_id("prd_id", prd_id)?;
+        let task = assert_valid_prd_or_task_id("task_id", task_id)?;
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/tasks/{prd}/{task}/claim/renew/confirm"),
+            body,
+        )
+        .await
+    }
 }

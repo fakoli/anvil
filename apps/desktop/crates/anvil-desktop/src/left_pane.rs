@@ -1,8 +1,13 @@
 //! Left Pane: Repo/PRD selector strip, collapsible Agile Stages, Kanban Columns, Graph, and Cmd+K palette.
 
-use crate::state::{ActiveLens, AppState, LeftViewMode, PaletteAction, TaskSummaryRow};
+use crate::review_cockpit::render_merge_check_card;
+use crate::state::{
+    ActiveLens, AppState, LeaseHealth, LeftViewMode, PaletteAction, TaskSummaryRow,
+    current_unix_secs, format_lease_ttl, format_relative_age,
+};
 use crate::theme::ThemePalette;
 use crate::WorkbenchShell;
+use anvil_client::ClaimTelemetryV2;
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, ParentElement, Rgba, Styled, div,
     prelude::*, px,
@@ -35,6 +40,7 @@ pub fn render_left_pane(
         },
         ActiveLens::Inbox => render_inbox_lens(state, palette, cx),
         ActiveLens::Bundles => render_bundles_lens(state, palette),
+        ActiveLens::Claims => render_claims_lens(state, palette, cx),
         ActiveLens::Frontier => render_frontier_lens(state, palette),
     };
 
@@ -273,6 +279,10 @@ fn render_lens_header(
         ActiveLens::Bundles => (
             "Execution Bundles",
             "Group related ready tasks into one coordinated agent milestone (anvil bundle create)",
+        ),
+        ActiveLens::Claims => (
+            "Claims & Conflicts",
+            "Active claim leases, conflict groups, and sibling branch merge checks",
         ),
         ActiveLens::Frontier => (
             "Event Frontier",
@@ -587,6 +597,9 @@ fn render_board_card(
                         .child(task.priority),
                 ),
         )
+        .when_some(task.claim_telemetry.as_ref(), |card, tel| {
+            card.child(render_claim_badge_strip(tel, state, palette))
+        })
         .into_any_element()
 }
 
@@ -703,11 +716,13 @@ fn render_task_row(
         palette.border_subtle
     };
 
-    div()
+    let mut row = div()
         .id(("task-row", element_idx))
+        .w_full()
+        .overflow_hidden()
         .flex()
-        .items_center()
-        .justify_between()
+        .flex_col()
+        .gap(px(4.0))
         .px(px(state.design.spacing.sm))
         .py(px(6.0))
         .rounded(px(palette.radius_px))
@@ -721,42 +736,140 @@ fn render_task_row(
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(state.design.typography.xs))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.ink_muted)
-                        .child(task.task_id),
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(state.design.typography.xs))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink_muted)
+                                .child(task.task_id),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_size(px(state.design.typography.base))
+                                .text_color(palette.ink_primary)
+                                .child(task.title),
+                        ),
                 )
                 .child(
                     div()
-                        .text_size(px(state.design.typography.base))
-                        .text_color(palette.ink_primary)
-                        .child(task.title),
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_muted)
+                                .child(format!("v{}", task.revision)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(stage_accent_color(&task.status, palette))
+                                .child(task.status),
+                        ),
                 ),
+        );
+
+    if let Some(tel) = &task.claim_telemetry {
+        row = row.child(render_claim_badge_strip(tel, state, palette));
+    }
+
+    row.into_any_element()
+}
+
+fn render_claim_badge_strip(
+    tel: &ClaimTelemetryV2,
+    state: &AppState,
+    palette: &ThemePalette,
+) -> AnyElement {
+    let now = current_unix_secs();
+    let ttl = format_lease_ttl(&tel.lease_expires_at, now);
+    let (ttl_fg, ttl_bg) = match ttl.health {
+        LeaseHealth::Healthy => (palette.status_pass, palette.status_pass_bg),
+        LeaseHealth::ExpiringSoon => (palette.status_warn, palette.status_warn_bg),
+        LeaseHealth::Expired => (palette.status_danger, palette.status_danger_bg),
+    };
+
+    let mut strip = div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.0))
+        .child(
+            div()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(999.0))
+                .bg(palette.status_active_bg)
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.status_active)
+                .child(tel.claimed_by.clone()),
         )
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(state.design.typography.xs))
-                        .text_color(palette.ink_muted)
-                        .child(format!("v{}", task.revision)),
-                )
-                .child(
-                    div()
-                        .text_size(px(state.design.typography.xs))
-                        .text_color(stage_accent_color(&task.status, palette))
-                        .child(task.status),
-                ),
-        )
-        .into_any_element()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(999.0))
+                .bg(ttl_bg)
+                .text_size(px(state.design.typography.xs))
+                .text_color(ttl_fg)
+                .child(ttl.label),
+        );
+
+    if tel.renewal_count > 0 {
+        strip = strip.child(
+            div()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(999.0))
+                .bg(palette.bg_elevated)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_secondary)
+                .child(format!("{}x renewed", tel.renewal_count)),
+        );
+    }
+
+    if let Some(phase) = tel
+        .latest_progress_phase
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        strip = strip.child(
+            div()
+                .px(px(5.0))
+                .py(px(1.0))
+                .rounded(px(999.0))
+                .bg(palette.accent_soft)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.accent)
+                .child(phase.to_string()),
+        );
+    }
+
+    strip.into_any_element()
 }
 
 fn render_inbox_lens(
@@ -951,6 +1064,308 @@ fn render_bundles_lens(state: &AppState, palette: &ThemePalette) -> AnyElement {
         );
     }
     list.into_any_element()
+}
+
+fn render_claims_lens(
+    state: &AppState,
+    palette: &ThemePalette,
+    cx: &mut Context<WorkbenchShell>,
+) -> AnyElement {
+    let Some(conflicts) = &state.conflicts else {
+        return render_empty_box("Loading active claims & conflict groups...", palette);
+    };
+
+    let now = current_unix_secs();
+    let workflow_enabled = state
+        .catalog
+        .as_ref()
+        .is_some_and(|c| c.workflow.enabled);
+
+    let mut stack = div().flex().flex_col().gap(px(state.design.spacing.md)).child(
+        div()
+            .text_size(px(state.design.typography.xs))
+            .text_color(palette.ink_muted)
+            .child(format!(
+                "{} active claim(s) · {} conflict group(s)",
+                conflicts.active_claims.len(),
+                conflicts.conflict_groups.len()
+            )),
+    );
+
+    if conflicts.active_claims.is_empty() {
+        stack = stack.child(render_empty_box(
+            "No active claims in the selected repository.",
+            palette,
+        ));
+    } else {
+        let mut claims_box = div().flex().flex_col().gap(px(6.0)).child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.ink_muted)
+                .child("ACTIVE CLAIMS"),
+        );
+        for (idx, claim) in conflicts.active_claims.iter().enumerate() {
+            let ttl = format_lease_ttl(&claim.lease_expires_at, now);
+            let hb = format_relative_age(&claim.last_heartbeat_at, now);
+            let (ttl_fg, ttl_bg) = match ttl.health {
+                LeaseHealth::Healthy => (palette.status_pass, palette.status_pass_bg),
+                LeaseHealth::ExpiringSoon => (palette.status_warn, palette.status_warn_bg),
+                LeaseHealth::Expired => (palette.status_danger, palette.status_danger_bg),
+            };
+            let prd_inspect = claim.prd_id.clone();
+            let task_inspect = claim.local_task_id.clone();
+            let prd_mc = claim.prd_id.clone();
+            let task_mc = claim.local_task_id.clone();
+            let prd_renew = claim.prd_id.clone();
+            let task_renew = claim.local_task_id.clone();
+            let cid_renew = claim.claim_id.clone();
+
+            let mut btns = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .id(("claims-inspect", idx))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_elevated)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, _, cx| {
+                                shell.select_claim_task(
+                                    prd_inspect.clone(),
+                                    task_inspect.clone(),
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child("Inspect"),
+                )
+                .child(
+                    div()
+                        .id(("claims-merge-check", idx))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_elevated)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, _, cx| {
+                                shell.load_merge_check_for(prd_mc.clone(), task_mc.clone(), cx);
+                            }),
+                        )
+                        .child("Merge Check"),
+                );
+            if workflow_enabled {
+                btns = btns.child(
+                    div()
+                        .id(("claims-renew", idx))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(palette.radius_px))
+                        .bg(palette.accent)
+                        .text_size(px(state.design.typography.xs))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.accent_fg)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, _, cx| {
+                                shell.open_claim_renew_preview_for(
+                                    prd_renew.clone(),
+                                    task_renew.clone(),
+                                    Some(cid_renew.clone()),
+                                    cx,
+                                );
+                            }),
+                        )
+                        .child("Renew"),
+                );
+            }
+
+            let mut pills = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(999.0))
+                        .bg(palette.status_active_bg)
+                        .text_size(px(state.design.typography.xs))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.status_active)
+                        .child(claim.claimed_by.clone()),
+                )
+                .child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(999.0))
+                        .bg(ttl_bg)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(ttl_fg)
+                        .child(ttl.label),
+                )
+                .child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(999.0))
+                        .bg(palette.bg_elevated)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_secondary)
+                        .child(format!("{}x renewed", claim.renewal_count)),
+                );
+            if let Some(phase) = claim
+                .latest_progress_phase
+                .as_deref()
+                .filter(|p| !p.trim().is_empty())
+            {
+                pills = pills.child(
+                    div()
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(999.0))
+                        .bg(palette.accent_soft)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.accent)
+                        .child(phase.to_string()),
+                );
+            }
+
+            let meta = format!(
+                "{} · hb {}{}",
+                claim.claim_id,
+                hb,
+                claim
+                    .branch
+                    .as_deref()
+                    .map(|b| format!(" · {b}"))
+                    .unwrap_or_default()
+            );
+
+            claims_box = claims_box.child(
+                div()
+                    .id(("claim-card", idx))
+                    .p(px(state.design.spacing.sm))
+                    .rounded(px(palette.radius_px))
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_card)
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(state.design.typography.sm))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.ink_primary)
+                                    .child(format!("{} ({})", claim.local_task_id, claim.prd_id)),
+                            )
+                            .child(btns),
+                    )
+                    .child(pills)
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_muted)
+                            .child(meta),
+                    ),
+            );
+        }
+        stack = stack.child(claims_box);
+    }
+
+    if !conflicts.conflict_groups.is_empty() {
+        let mut groups_box = div().flex().flex_col().gap(px(6.0)).child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.ink_muted)
+                .child("CONFLICT GROUPS"),
+        );
+        for (idx, grp) in conflicts.conflict_groups.iter().enumerate() {
+            let has_collision = grp.active_task_ids.len() > 1;
+            groups_box = groups_box.child(
+                div()
+                    .id(("conflict-group-card", idx))
+                    .p(px(state.design.spacing.sm))
+                    .rounded(px(palette.radius_px))
+                    .border_1()
+                    .border_color(if has_collision {
+                        palette.status_warn
+                    } else {
+                        palette.border_subtle
+                    })
+                    .bg(palette.bg_card)
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if has_collision {
+                                palette.status_warn
+                            } else {
+                                palette.ink_primary
+                            })
+                            .child(format!("{} · {}", grp.id, grp.name)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_secondary)
+                            .child(format!("Tasks: {}", grp.task_ids.join(", "))),
+                    )
+                    .when(!grp.active_task_ids.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.status_active)
+                                .child(format!("Active: {}", grp.active_task_ids.join(", "))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_muted)
+                            .child(grp.reason.clone()),
+                    ),
+            );
+        }
+        stack = stack.child(groups_box);
+    }
+
+    if let Some(mc) = &state.merge_check {
+        stack = stack.child(render_merge_check_card(mc, state, palette));
+    }
+
+    stack.into_any_element()
 }
 
 fn render_frontier_lens(state: &AppState, palette: &ThemePalette) -> AnyElement {
