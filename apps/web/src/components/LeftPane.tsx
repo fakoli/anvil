@@ -112,41 +112,43 @@ export function LeftPane({
         </div>
 
         <div className="prd-controls-row">
-          <div className="segmented-tabs" role="tablist" aria-label="Left pane visualization">
-            {(
-              [
-                { id: "stages", label: "List" },
-                { id: "columns", label: "Board" },
-                { id: "graph", label: "Dependencies" },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={viewMode === tab.id}
-                className={`segmented-tab ${viewMode === tab.id ? "is-active" : ""}`}
-                onClick={() => {
-                  setViewMode(tab.id);
-                  onViewModeChange?.(tab.id);
-                }}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <div className="prd-view-actions">
+            <div className="segmented-tabs" role="tablist" aria-label="Left pane visualization">
+              {(
+                [
+                  { id: "stages", label: "List" },
+                  { id: "columns", label: "Board" },
+                  { id: "graph", label: "Dependencies" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === tab.id}
+                  className={`segmented-tab ${viewMode === tab.id ? "is-active" : ""}`}
+                  onClick={() => {
+                    setViewMode(tab.id);
+                    onViewModeChange?.(tab.id);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
 
-          {viewMode === "columns" && onToggleBoardExpanded && (
-            <button
-              type="button"
-              data-testid="board-expand-toggle"
-              className={`btn-secondary ${boardExpanded ? "is-active" : ""}`}
-              aria-pressed={boardExpanded}
-              onClick={onToggleBoardExpanded}
-            >
-              {boardExpanded ? "Show Inspector" : "Expand Board"}
-            </button>
-          )}
+            {viewMode === "columns" && onToggleBoardExpanded && (
+              <button
+                type="button"
+                data-testid="board-expand-toggle"
+                className={`btn-secondary ${boardExpanded ? "is-active" : ""}`}
+                aria-pressed={boardExpanded}
+                onClick={onToggleBoardExpanded}
+              >
+                {boardExpanded ? "Collapse Board" : "Expand Board"}
+              </button>
+            )}
+          </div>
 
           <input
             type="search"

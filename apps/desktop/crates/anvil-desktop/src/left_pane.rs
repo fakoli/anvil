@@ -21,7 +21,11 @@ pub fn render_left_pane(
         .bg(palette.bg_pane)
         .overflow_hidden();
 
-    root = root.child(render_repo_prd_strip(state, palette, cx));
+    if state.active_lens == ActiveLens::Workspace {
+        root = root.child(render_repo_prd_strip(state, palette, cx));
+    } else {
+        root = root.child(render_lens_header(state, palette, cx));
+    }
 
     let body = match state.active_lens {
         ActiveLens::Workspace => match state.left_view {
@@ -187,7 +191,7 @@ fn render_repo_prd_strip(
                     cx.listener(|shell, _, _, cx| shell.toggle_board_expanded(cx)),
                 )
                 .child(if state.board_expanded {
-                    "Show Inspector"
+                    "Collapse Board"
                 } else {
                     "Expand Board"
                 }),
@@ -196,28 +200,35 @@ fn render_repo_prd_strip(
 
     div()
         .flex()
-        .flex_wrap()
-        .items_center()
-        .justify_between()
+        .flex_col()
         .px(px(state.design.spacing.md))
         .py(px(state.design.spacing.sm))
         .border_b_1()
         .border_color(palette.border_subtle)
         .bg(palette.bg_pane)
-        .gap(px(state.design.spacing.sm))
+        .gap(px(8.0))
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
+                .justify_between()
                 .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(state.design.typography.base))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.ink_primary)
-                        .child(repo_label.to_string()),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.base))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink_primary)
+                                .child(repo_label.to_string()),
+                        )
+                        .child(prd_pills),
                 )
-                .child(prd_pills)
                 .child(
                     div()
                         .id("edit-prd-btn")
@@ -246,6 +257,77 @@ fn render_repo_prd_strip(
                 ),
         )
         .child(view_pills)
+        .into_any_element()
+}
+
+fn render_lens_header(
+    state: &AppState,
+    palette: &ThemePalette,
+    cx: &mut Context<WorkbenchShell>,
+) -> AnyElement {
+    let (title, subtitle) = match state.active_lens {
+        ActiveLens::Inbox => (
+            "Review Inbox",
+            "Cross-repository review queue & unresolved PRD decisions",
+        ),
+        ActiveLens::Bundles => (
+            "Execution Bundles",
+            "Group related ready tasks into one coordinated agent milestone (anvil bundle create)",
+        ),
+        ActiveLens::Frontier => (
+            "Event Frontier",
+            "Live SSE frontier watch across enrolled repositories",
+        ),
+        ActiveLens::Workspace => ("Workspace", ""),
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .px(px(state.design.spacing.md))
+        .py(px(state.design.spacing.sm))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_pane)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.base))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink_primary)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_muted)
+                        .child(subtitle),
+                ),
+        )
+        .child(
+            div()
+                .id("lens-refresh-btn")
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_card)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_primary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.refresh_state(cx)),
+                )
+                .child("Refresh"),
+        )
         .into_any_element()
 }
 

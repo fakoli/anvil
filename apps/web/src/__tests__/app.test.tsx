@@ -292,12 +292,12 @@ describe("App shell", () => {
     render(<App client={client} createEventSource={() => new ControlledEventSource()} />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "repo-beta" })).toBeTruthy();
+      expect(screen.getByRole("option", { name: "repo-beta" })).toBeTruthy();
       expect(screen.getByRole("alert").textContent).toContain("Inbox snapshot temporarily busy.");
     });
 
     // Switch quickly to repo-beta before slow repo-alpha resolves
-    fireEvent.click(screen.getByRole("button", { name: "repo-beta" }));
+    fireEvent.change(screen.getByLabelText("Select repository"), { target: { value: REPO_B_ID } });
     await waitFor(() => {
       expect(screen.getByText("Beta task marker")).toBeTruthy();
     });
@@ -308,7 +308,7 @@ describe("App shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /Review Inbox/i }));
     expect(screen.getByText("Review Inbox unavailable.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "repo-beta" }));
+    fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
 
     // Stale slow response from repo-alpha arrives late and must be ignored
     await act(async () => {

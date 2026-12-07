@@ -823,9 +823,11 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
     cx.dispatch_action(window, PaletteConfirm);
     cx.run_until_parked();
 
-    // Expand Board hides right inspector; switching PRD or leaving Board resets expansion
+    // Expand Board hides right inspector; Escape (ExitEditor) collapses Board; switching PRD resets expansion
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
+            shell.toggle_repo_dropdown(cx);
+            assert!(shell.state.read(cx).repo_dropdown_open);
             shell.toggle_board_expanded(cx);
         });
     });
@@ -833,6 +835,17 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
         let s = shell_entity.read(app).state.read(app);
         assert_eq!(s.left_view, LeftViewMode::Columns);
         assert!(s.board_expanded);
+    });
+    cx.dispatch_action(window, anvil_desktop::ExitEditor);
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.repo_dropdown_open);
+        assert!(s.board_expanded);
+    });
+    cx.dispatch_action(window, anvil_desktop::ExitEditor);
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.board_expanded);
     });
     cx.dispatch_action(window, ViewStages);
     cx.read(|app| {

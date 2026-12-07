@@ -143,6 +143,24 @@ impl WorkbenchShell {
         }
     }
 
+    /// Construct a `WorkbenchShell` wired to a real `AnvilRuntimeBridge` without spawning
+    /// a background `async_channel` listener, enabling deterministic pumping in `#[gpui::test]`.
+    pub fn with_bridge_manual_pump(
+        design: DesignSystem,
+        bridge: Arc<AnvilRuntimeBridge>,
+        notifier: NotificationDispatcher,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let state = cx.new(|_| AppState::new(design));
+        let focus_handle = cx.focus_handle();
+        Self {
+            state,
+            bridge: Some(bridge),
+            notifier,
+            focus_handle,
+        }
+    }
+
     pub fn handle_runtime_event(&mut self, event: RuntimeEvent, cx: &mut Context<Self>) {
         let mut load_inspection_target: Option<(String, String, String)> = None;
         let mut inbox_menu_update: Option<PendingReviewMenuModel> = None;
@@ -479,8 +497,17 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    pub fn toggle_repo_dropdown(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.toggle_repo_dropdown();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     pub fn select_repo(&mut self, repository_id: String, cx: &mut Context<Self>) {
         let prd_id = self.state.update(cx, |s, cx| {
+            s.repo_dropdown_open = false;
             if s.selected_repo_id.as_deref() != Some(repository_id.as_str()) {
                 s.snapshot = None;
                 s.active_prd = None;
@@ -1722,6 +1749,10 @@ impl Render for WorkbenchShell {
                     } else if s.editor_focus.is_some() || s.active_decision_id.is_some() {
                         s.editor_focus = None;
                         s.active_decision_id = None;
+                    } else if s.repo_dropdown_open {
+                        s.repo_dropdown_open = false;
+                    } else if s.board_expanded {
+                        s.board_expanded = false;
                     }
                     cx.notify();
                 });
@@ -1786,6 +1817,49 @@ impl Render for WorkbenchShell {
     }
 }
 
+pub fn legal_task_actions(state: &AppState) -> Vec<(String, TaskActionKind, bool)> {
+    let workflow_enabled = state
+        .catalog
+        .as_ref()
+        .map(|c| c.workflow.enabled)
+        .unwrap_or(false);
+    if !workflow_enabled {
+        return Vec::new();
+    }
+    let Some(insp) = &state.active_inspection else {
+        return Vec::new();
+    };
+    insp.actions
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.get("id").and_then(|v| v.as_str())?;
+            let (kind, fallback) = match id {
+                "claim" => (TaskActionKind::Claim, "Claim"),
+                "release" => (TaskActionKind::Release, "Release"),
+                "ready" => (TaskActionKind::Ready, "Ready"),
+                "backlog" => (TaskActionKind::Backlog, "Move to Backlog"),
+                "start" => (TaskActionKind::Start, "Start"),
+                "block" => (TaskActionKind::Block, "Block"),
+                "resume" => (TaskActionKind::Resume, "Resume"),
+                "approve" => (TaskActionKind::Approve, "Approve"),
+                "reject" => (TaskActionKind::Reject, "Reject"),
+                "close" => (TaskActionKind::Close, "Close"),
+                _ => return None,
+            };
+            let label = entry
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or(fallback)
+                .to_string();
+            let is_primary = matches!(
+                kind,
+                TaskActionKind::Approve | TaskActionKind::Start | TaskActionKind::Ready
+            );
+            Some((label, kind, is_primary))
+        })
+        .collect()
+}
+
 fn render_right_pane(
     state: &AppState,
     palette: &ThemePalette,
@@ -1799,15 +1873,32 @@ fn render_right_pane(
         "Select a task or PRD".to_string()
     };
 
+    let tab_specs: Vec<(RightPaneTab, String)> = if state.editing_prd {
+        let dec_count = state
+            .active_prd
+            .as_ref()
+            .map(|p| p.decisions.len())
+            .unwrap_or(0);
+        vec![
+            (RightPaneTab::Document, "Document".to_string()),
+            (RightPaneTab::ReviewEvidence, format!("Decisions ({dec_count})")),
+        ]
+    } else {
+        vec![
+            (RightPaneTab::Document, RightPaneTab::Document.label().to_string()),
+            (
+                RightPaneTab::ReviewEvidence,
+                RightPaneTab::ReviewEvidence.label().to_string(),
+            ),
+            (
+                RightPaneTab::VersionsActivity,
+                RightPaneTab::VersionsActivity.label().to_string(),
+            ),
+        ]
+    };
+
     let mut tabs = div().flex().items_center().gap(px(4.0));
-    for (idx, tab) in [
-        RightPaneTab::Document,
-        RightPaneTab::ReviewEvidence,
-        RightPaneTab::VersionsActivity,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (idx, (tab, tab_label)) in tab_specs.into_iter().enumerate() {
         let active = state.right_tab == tab;
         tabs = tabs.child(
             div()
@@ -1838,44 +1929,100 @@ fn render_right_pane(
                     MouseButton::Left,
                     cx.listener(move |shell, _, _, cx| shell.set_right_tab(tab, cx)),
                 )
-                .child(tab.label()),
+                .child(tab_label),
         );
     }
 
+    let workflow_enabled = state
+        .catalog
+        .as_ref()
+        .map(|c| c.workflow.enabled)
+        .unwrap_or(false);
     let mut action_bar = div().flex().flex_wrap().items_center().gap(px(4.0));
-    if !state.editing_prd && state.selected_task_id.is_some() {
-        for (idx, (label, kind)) in [
-            ("Claim", TaskActionKind::Claim),
-            ("Release", TaskActionKind::Release),
-            ("Ready", TaskActionKind::Ready),
-            ("Start", TaskActionKind::Start),
-            ("Approve", TaskActionKind::Approve),
-            ("Reject", TaskActionKind::Reject),
-            ("Close", TaskActionKind::Close),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+    if state.editing_prd {
+        if workflow_enabled {
+            for (idx, (label, kind)) in [
+                ("Review PRD", PrdActionKind::Review),
+                ("Approve PRD", PrdActionKind::Approve),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                action_bar = action_bar.child(
+                    div()
+                        .id(("prd-wf-action", idx))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_card)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, _, cx| {
+                                shell.open_prd_action_preview(kind, None, cx);
+                            }),
+                        )
+                        .child(label),
+                );
+            }
+        }
+    } else if state.selected_task_id.is_some() {
+        let actions = legal_task_actions(state);
+        if actions.is_empty() {
             action_bar = action_bar.child(
                 div()
-                    .id(("task-wf-action", idx))
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(palette.radius_px))
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_card)
                     .text_size(px(state.design.typography.xs))
-                    .text_color(palette.ink_secondary)
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |shell, _, _, cx| {
-                            shell.open_task_action_preview(kind, cx);
-                        }),
-                    )
-                    .child(label),
+                    .text_color(palette.ink_muted)
+                    .child(if workflow_enabled {
+                        "No workflow transitions available in current state."
+                    } else {
+                        "Read-only session."
+                    }),
             );
+        } else {
+            for (idx, (label, kind, is_primary)) in actions.into_iter().enumerate() {
+                action_bar = action_bar.child(
+                    div()
+                        .id(("task-wf-action", idx))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(if is_primary {
+                            palette.accent
+                        } else {
+                            palette.border_subtle
+                        })
+                        .bg(if is_primary {
+                            palette.accent
+                        } else {
+                            palette.bg_card
+                        })
+                        .text_size(px(state.design.typography.xs))
+                        .font_weight(if is_primary {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_primary {
+                            palette.accent_fg
+                        } else {
+                            palette.ink_primary
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, _, cx| {
+                                shell.open_task_action_preview(kind, cx);
+                            }),
+                        )
+                        .child(label),
+                );
+            }
         }
     }
 
@@ -1978,6 +2125,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("escape", ClosePalette, Some(PALETTE_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(CAS_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(EDITOR_KEY_CONTEXT)),
+        KeyBinding::new("escape", ExitEditor, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("up", PaletteUp, Some(PALETTE_KEY_CONTEXT)),
         KeyBinding::new("down", PaletteDown, Some(PALETTE_KEY_CONTEXT)),
         KeyBinding::new("enter", PaletteConfirm, Some(PALETTE_KEY_CONTEXT)),

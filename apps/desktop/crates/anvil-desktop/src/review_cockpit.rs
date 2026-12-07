@@ -579,6 +579,14 @@ fn render_evidence_section(
     info_card("Evidence & Command Proofs", lines, state, palette)
 }
 
+fn short_sha(ref_str: &str) -> &str {
+    if ref_str.len() >= 12 && ref_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+        &ref_str[..8]
+    } else {
+        ref_str
+    }
+}
+
 fn render_git_diff_section(
     insp: &TaskInspectionResponseV2,
     state: &AppState,
@@ -599,6 +607,7 @@ fn render_git_diff_section(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
                         .text_size(px(state.design.typography.sm))
@@ -613,8 +622,8 @@ fn render_git_diff_section(
                         .child(if diff.available {
                             format!(
                                 "{}..{} ({} files)",
-                                diff.base_ref.as_deref().unwrap_or("base"),
-                                diff.head_ref.as_deref().unwrap_or("HEAD"),
+                                short_sha(diff.base_ref.as_deref().unwrap_or("base")),
+                                short_sha(diff.head_ref.as_deref().unwrap_or("HEAD")),
                                 diff.files_changed_count
                             )
                         } else {

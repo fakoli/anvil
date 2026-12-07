@@ -162,6 +162,7 @@ pub struct AppState {
     pub latest_frontier: Option<FrontierEventV2>,
     pub left_view: LeftViewMode,
     pub board_expanded: bool,
+    pub repo_dropdown_open: bool,
     pub collapsed_stages: BTreeSet<String>,
     pub split_percent: f32,
     pub rail_collapsed: bool,
@@ -208,6 +209,7 @@ impl AppState {
             latest_frontier: None,
             left_view: LeftViewMode::Stages,
             board_expanded: false,
+            repo_dropdown_open: false,
             collapsed_stages,
             split_percent,
             rail_collapsed: false,
@@ -334,6 +336,10 @@ impl AppState {
         } else {
             self.board_expanded = !self.board_expanded;
         }
+    }
+
+    pub fn toggle_repo_dropdown(&mut self) {
+        self.repo_dropdown_open = !self.repo_dropdown_open;
     }
 
     pub fn toggle_palette(&mut self) {
@@ -744,11 +750,11 @@ impl AppState {
             },
             PaletteItem {
                 label: if self.board_expanded {
-                    "Board: Show Inspector Pane".into()
+                    "Board: Collapse Board".into()
                 } else {
                     "Board: Expand Board Full Width".into()
                 },
-                subtitle: "Toggle full-width Kanban board without right inspector".into(),
+                subtitle: "Toggle full-width Kanban board (Escape collapses)".into(),
                 action: PaletteAction::ToggleBoardExpanded,
             },
             PaletteItem {

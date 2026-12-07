@@ -1154,6 +1154,16 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         return;
       }
       if (
+        event.key === "Escape" &&
+        !paletteOpen &&
+        activeLens === "workbench" &&
+        boardExpanded
+      ) {
+        event.preventDefault();
+        setBoardExpanded(false);
+        return;
+      }
+      if (
         paletteOpen ||
         activeLens !== "workbench" ||
         event.metaKey ||
@@ -1197,6 +1207,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     casConflict,
     paletteOpen,
     activeLens,
+    boardExpanded,
     visiblePrdTasks,
     selectedTaskKey,
     handleSelectTask,

@@ -66,33 +66,50 @@ export function NavigationRail({
         </div>
 
         <div className="rail-section">
-          <div className="rail-section-label">Repositories</div>
+          <div className="rail-section-label">Repository</div>
           {repositories.length === 0 ? (
             <p className="pane-muted">No repositories enrolled.</p>
           ) : (
-            repositories.map((repo) => {
-              const isSelected = repo.id === selectedRepoId && activeLens !== "inbox";
+            (() => {
+              const currentRepo =
+                repositories.find((repo) => repo.id === selectedRepoId) ?? repositories[0];
               return (
-                <button
-                  key={repo.id}
-                  type="button"
-                  className={`rail-item ${isSelected ? "is-active" : ""}`}
-                  aria-label={repo.label}
-                  aria-pressed={isSelected}
-                  onClick={() => onSelectRepository(repo.id)}
-                >
-                  <span className="rail-repo-stack">
-                    <span className="rail-repo-title">{repo.label}</span>
-                    <span className="rail-repo-sub">{repo.project_id}</span>
-                  </span>
-                  {!repo.writable && (
-                    <span className="rail-badge" title="Read-only repository">
-                      ro
-                    </span>
+                <div className="rail-repo-picker">
+                  <label htmlFor="repo-selector" className="sr-only">
+                    Select repository
+                  </label>
+                  <select
+                    id="repo-selector"
+                    aria-label="Select repository"
+                    className="rail-repo-select"
+                    value={currentRepo?.id ?? ""}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        onSelectRepository(e.target.value);
+                      }
+                    }}
+                  >
+                    {repositories.map((repo) => (
+                      <option key={repo.id} value={repo.id}>
+                        {repo.label}
+                      </option>
+                    ))}
+                  </select>
+                  {currentRepo && (
+                    <div className="rail-repo-meta">
+                      <span className="rail-repo-sub" title={currentRepo.project_id}>
+                        {currentRepo.project_id}
+                      </span>
+                      {!currentRepo.writable && (
+                        <span className="rail-badge" title="Read-only repository">
+                          ro
+                        </span>
+                      )}
+                    </div>
                   )}
-                </button>
+                </div>
               );
-            })
+            })()
           )}
         </div>
 

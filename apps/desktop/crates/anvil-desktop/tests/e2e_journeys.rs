@@ -1,0 +1,566 @@
+use anvil_client::{AnvilClientConfig, PrdActionKind, TaskActionKind};
+use anvil_desktop::cas_modal::CasModalState;
+use anvil_desktop::macos::{NotificationDispatcher, RecordingNotificationBackend};
+use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand};
+use anvil_desktop::state::{ActiveLens, AppState, ConnectionStatus, LeftViewMode};
+use anvil_desktop::theme::{DesignSystem, ThemeId};
+use anvil_desktop::{
+    ExitEditor, WorkbenchShell, legal_task_actions, register_keybindings,
+};
+use gpui::{Entity, TestAppContext, VisualContext};
+use serde_json::Value;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+struct FixtureServerGuard {
+    base_url: String,
+    child: Child,
+}
+
+impl FixtureServerGuard {
+    fn spawn() -> Self {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir
+            .join("../../../..")
+            .canonicalize()
+            .expect("canonicalize anvil repo root");
+        let fixture_script = repo_root.join("apps/web/e2e/fixture_server.py");
+        assert!(
+            fixture_script.is_file(),
+            "missing fixture_server.py at {}",
+            fixture_script.display()
+        );
+
+        let venv_py = repo_root.join("bin/.venv/bin/python3");
+        let mut cmd = if venv_py.is_file() {
+            let mut c = Command::new(&venv_py);
+            c.arg(&fixture_script).arg("--port").arg("0");
+            c
+        } else {
+            let uv_bin = find_uv_executable().unwrap_or_else(|| PathBuf::from("uv"));
+            let mut c = Command::new(uv_bin);
+            c.arg("run")
+                .arg("--quiet")
+                .arg("--project")
+                .arg(repo_root.join("bin"))
+                .arg("python3")
+                .arg(&fixture_script)
+                .arg("--port")
+                .arg("0");
+            c
+        };
+
+        cmd.current_dir(&repo_root)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+
+        let mut child = cmd.spawn().expect("spawn fixture_server.py");
+        let stdout = child.stdout.take().expect("capture fixture stdout");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let base_url = loop {
+            line.clear();
+            let n = reader.read_line(&mut line).expect("read fixture line");
+            assert!(n > 0, "fixture_server.py exited before ANVIL_E2E_READY");
+            if let Some(rest) = line.trim().strip_prefix("ANVIL_E2E_READY ") {
+                let v: Value = serde_json::from_str(rest).expect("parse ready JSON");
+                break v["base_url"]
+                    .as_str()
+                    .expect("base_url string")
+                    .to_string();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for fixture_server.py readiness"
+            );
+        };
+
+        // Drain stdout in background so server print statements never block pipe
+        std::thread::spawn(move || {
+            let mut sink = String::new();
+            while reader.read_line(&mut sink).unwrap_or(0) > 0 {
+                sink.clear();
+            }
+        });
+
+        Self { base_url, child }
+    }
+}
+
+impl Drop for FixtureServerGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn find_uv_executable() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME") {
+        let local_uv = Path::new(&home).join(".local/bin/uv");
+        if local_uv.is_file() {
+            return Some(local_uv);
+        }
+    }
+    for candidate in ["/opt/homebrew/bin/uv", "/usr/local/bin/uv", "/usr/bin/uv"] {
+        let p = Path::new(candidate);
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+    }
+    None
+}
+
+async fn pump_until<F>(
+    cx: &mut TestAppContext,
+    shell_entity: &Entity<WorkbenchShell>,
+    bridge: &AnvilRuntimeBridge,
+    timeout: Duration,
+    label: &str,
+    mut predicate: F,
+) where
+    F: FnMut(&AppState) -> bool,
+{
+    let start = Instant::now();
+    let executor = cx.background_executor.clone();
+    while start.elapsed() < timeout {
+        executor.timer(Duration::from_millis(25)).await;
+        cx.update(|app| {
+            shell_entity.update(app, |shell, cx| {
+                while let Ok(ev) = bridge.events_rx.try_recv() {
+                    shell.handle_runtime_event(ev, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+        let matched = cx.read(|app| {
+            let state = shell_entity.read(app).state.read(app);
+            predicate(state)
+        });
+        if matched {
+            return;
+        }
+    }
+    let snapshot_diag = cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        format!(
+            "repo={:?} prd={} task={:?} view={:?} editing_prd={} error={:?} notice={:?}",
+            s.selected_repo_id,
+            s.selected_prd_id,
+            s.selected_task_id,
+            s.left_view,
+            s.editing_prd,
+            s.last_error,
+            s.status_notice
+        )
+    });
+    panic!("timed out waiting for '{label}': {snapshot_diag}");
+}
+
+#[gpui::test]
+async fn desktop_live_user_journeys_end_to_end(cx: &mut TestAppContext) {
+    let fixture = FixtureServerGuard::spawn();
+    let bridge = Arc::new(
+        AnvilRuntimeBridge::start(AnvilClientConfig::local(&fixture.base_url))
+            .expect("start desktop runtime bridge"),
+    );
+    let design = DesignSystem::from_embedded().expect("embedded tokens");
+    let recorder = Arc::new(RecordingNotificationBackend::default());
+    let notifier = NotificationDispatcher::with_backend(recorder.clone());
+
+    cx.update(register_keybindings);
+    let bridge_for_view = bridge.clone();
+    let (shell_entity, window_cx) = cx.add_window_view(|window, cx| {
+        let view = WorkbenchShell::with_bridge_manual_pump(design, bridge_for_view, notifier, cx);
+        let focus = gpui::Focusable::focus_handle(&view, cx);
+        window.focus(&focus, cx);
+        view
+    });
+    let window = window_cx.window_handle();
+
+    // J01: Initial catalog + live SSE + snapshot + T001 inspection + 2 enrolled repositories
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(12),
+        "initial catalog, connected SSE, snapshot, and T001 inspection",
+        |s| {
+            matches!(s.connection_status, ConnectionStatus::Connected)
+                && s.catalog
+                    .as_ref()
+                    .is_some_and(|c| c.repositories.len() == 2)
+                && s.snapshot.is_some()
+                && s.active_inspection
+                    .as_ref()
+                    .is_some_and(|i| i.task_id == "T001")
+        },
+    )
+    .await;
+
+    let (alpha_id, beta_id) = cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let repos = &s.catalog.as_ref().unwrap().repositories;
+        let alpha = repos
+            .iter()
+            .find(|r| r.label == "Alpha App")
+            .unwrap()
+            .id
+            .clone();
+        let beta = repos
+            .iter()
+            .find(|r| r.label == "Beta Service")
+            .unwrap()
+            .id
+            .clone();
+        // Native macOS notification deduplication recorded unseen needs_review T001
+        assert_eq!(recorder.snapshot().len(), 1);
+        (alpha, beta)
+    });
+
+    // J01b: Repository dropdown toggle & switching Alpha <-> Beta
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.toggle_repo_dropdown(cx);
+            assert!(shell.state.read(cx).repo_dropdown_open);
+            shell.select_repo(beta_id.clone(), cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "switched snapshot to Beta Service",
+        |s| {
+            !s.repo_dropdown_open
+                && s.selected_repo_id.as_deref() == Some(beta_id.as_str())
+                && s.snapshot
+                    .as_ref()
+                    .is_some_and(|sn| sn.repository.label == "Beta Service")
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.title == "Implement health check handler")
+        },
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.select_repo(alpha_id.clone(), cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "switched snapshot back to Alpha App",
+        |s| {
+            s.selected_repo_id.as_deref() == Some(alpha_id.as_str())
+                && s.active_inspection
+                    .as_ref()
+                    .is_some_and(|i| i.task_id == "T001")
+        },
+    )
+    .await;
+
+    // J02: Lens switching (Inbox -> Bundles -> Frontier -> Workspace)
+    for lens in [
+        ActiveLens::Inbox,
+        ActiveLens::Bundles,
+        ActiveLens::Frontier,
+        ActiveLens::Workspace,
+    ] {
+        cx.update(|app| {
+            shell_entity.update(app, |shell, cx| shell.switch_lens(lens, cx));
+        });
+        pump_until(
+            cx,
+            &shell_entity,
+            &bridge,
+            Duration::from_secs(5),
+            "lens switch settled",
+            |s| s.active_lens == lens,
+        )
+        .await;
+    }
+
+    // J03a: Legal-only action bar for T001 (needs_review) omits claim/start/ready & locks edits
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.active_task_editable());
+        let kinds: Vec<TaskActionKind> = legal_task_actions(s)
+            .into_iter()
+            .map(|(_, k, _)| k)
+            .collect();
+        assert!(kinds.contains(&TaskActionKind::Approve));
+        assert!(kinds.contains(&TaskActionKind::Reject));
+        assert!(kinds.contains(&TaskActionKind::Close));
+        assert!(!kinds.contains(&TaskActionKind::Claim));
+        assert!(!kinds.contains(&TaskActionKind::Start));
+        assert!(!kinds.contains(&TaskActionKind::Ready));
+    });
+
+    // J03b: Inline Task Word Processor on ready task T004 -> save CAS v1 -> v2
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.select_task("T004".into(), cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T004 inspection loaded editable",
+        |s| {
+            s.active_inspection
+                .as_ref()
+                .is_some_and(|i| i.task_id == "T004" && i.revision == 1 && i.editable)
+                && s.task_draft.as_ref().is_some_and(|d| d.task_id == "T004")
+        },
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.state.update(cx, |s, _| {
+                if let Some(d) = &mut s.task_draft {
+                    d.title = "Document public math API (desktop e2e)".to_string();
+                    d.note = "Desktop GPUI E2E revision".to_string();
+                    d.dirty = true;
+                }
+            });
+            shell.save_active_draft(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T004 revised to v2",
+        |s| {
+            !s.save_in_flight
+                && s.active_inspection
+                    .as_ref()
+                    .is_some_and(|i| i.task_id == "T004" && i.revision == 2)
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.task_id == "T004" && t.title == "Document public math API (desktop e2e)")
+        },
+    )
+    .await;
+
+    // J04: Mutating Review Transition on T001 (needs_review -> Request changes / Reject -> drafted)
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.select_task("T001".into(), cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T001 inspection loaded before reject",
+        |s| {
+            s.active_inspection
+                .as_ref()
+                .is_some_and(|i| i.task_id == "T001")
+        },
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_task_action_preview(TaskActionKind::Reject, cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T001 reject preview modal ready",
+        |s| matches!(s.cas_modal, Some(CasModalState::Ready(_))),
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.state.update(cx, |s, _| {
+                if let Some(CasModalState::Ready(ready)) = &mut s.cas_modal {
+                    ready.reason = "Add negative input edge case".to_string();
+                }
+            });
+            shell.confirm_cas_modal(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T001 transitioned to drafted",
+        |s| {
+            s.cas_modal.is_none()
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.task_id == "T001" && t.status == "drafted")
+        },
+    )
+    .await;
+
+    // J05 & J06: Board View, Expand Board <-> Collapse Board + Escape, & Board Transition on T003 (Backlog)
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.toggle_board_expanded(cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.left_view, LeftViewMode::Columns);
+        assert!(s.board_expanded);
+    });
+    cx.dispatch_action(window, ExitEditor);
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.board_expanded);
+    });
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.select_task("T003".into(), cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T003 inspection loaded before Backlog move",
+        |s| {
+            s.active_inspection
+                .as_ref()
+                .is_some_and(|i| i.task_id == "T003")
+        },
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_task_action_preview(TaskActionKind::Backlog, cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T003 backlog preview ready",
+        |s| matches!(s.cas_modal, Some(CasModalState::Ready(_))),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "T003 moved to drafted/backlog",
+        |s| {
+            s.cas_modal.is_none()
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.task_id == "T003" && t.status == "drafted")
+        },
+    )
+    .await;
+
+    // J07: Dependencies DAG multi-layer computation (T003 depends on T001)
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.switch_view(LeftViewMode::Graph, cx));
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let layers = s.dependency_layers();
+        assert!(layers.len() >= 2, "expected >=2 DAG layers for T003->T001");
+        assert!(layers[0].tasks.iter().any(|t| t.task_id == "T001"));
+        assert!(layers[1].tasks.iter().any(|t| t.task_id == "T003"));
+    });
+
+    // J08: PRD Word Processor & Decision Resolution on mobile-companion PRD
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.select_prd("mobile-companion".into(), cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "mobile-companion PRD loaded",
+        |s| {
+            s.active_prd
+                .as_ref()
+                .is_some_and(|p| p.prd_id == "mobile-companion" && !p.decisions.is_empty())
+        },
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_prd_editor(cx);
+            shell.focus_decision_input("OQ001".into(), cx);
+            shell.state.update(cx, |s, _| {
+                s.decision_inputs.insert(
+                    (alpha_id.clone(), "mobile-companion".into(), "OQ001".into()),
+                    "Persist history in ~/.anvil/history".into(),
+                );
+            });
+            shell.open_prd_action_preview(
+                PrdActionKind::ResolveDecision,
+                Some("OQ001".into()),
+                cx,
+            );
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "OQ001 resolve preview modal ready",
+        |s| matches!(s.cas_modal, Some(CasModalState::Ready(_))),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "OQ001 resolved on live PRD",
+        |s| {
+            s.cas_modal.is_none()
+                && s.active_prd
+                    .as_ref()
+                    .is_some_and(|p| p.prd_id == "mobile-companion" && !p.decisions.iter().any(|d| d.id == "OQ001"))
+        },
+    )
+    .await;
+
+    // J09: Theme toggle works cleanly without errors
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.toggle_theme(cx));
+    });
+    cx.read(|app| {
+        assert_eq!(
+            shell_entity.read(app).state.read(app).theme,
+            ThemeId::DraftingTable
+        );
+    });
+
+    bridge.send(RuntimeCommand::Shutdown);
+}

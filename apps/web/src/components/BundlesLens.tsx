@@ -61,7 +61,8 @@ export function BundlesLens({
         <div>
           <h2 className="pane-heading">Execution Bundles</h2>
           <p className="pane-muted">
-            {bundles.plans.length} bundle plan(s) loaded for {bundles.project_id}.
+            Group related ready tasks into one coordinated agent milestone (<code>anvil bundle create</code>).{" "}
+            {bundles.plans.length} plan(s) loaded for {bundles.project_id}.
           </p>
         </div>
         <button type="button" className="btn-secondary" onClick={onRefresh}>

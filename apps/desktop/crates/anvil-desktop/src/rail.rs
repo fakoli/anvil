@@ -105,54 +105,46 @@ pub fn render_rail(
             ),
     );
 
-    // Enrolled repositories
+    // Repository dropdown selector
     let mut repo_section = div().flex().flex_col().gap(px(4.0)).child(
         div()
             .text_size(px(state.design.typography.xs))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(palette.ink_muted)
-            .child("REPOSITORIES"),
+            .child("REPOSITORY"),
     );
 
     if let Some(catalog) = &state.catalog {
-        for (idx, repo) in catalog.repositories.iter().enumerate() {
-            let repo_id = repo.id.clone();
-            let selected = state.selected_repo_id.as_deref() == Some(repo_id.as_str())
-                && state.active_lens == ActiveLens::Workspace;
-            let row_bg = if selected {
-                palette.bg_elevated
-            } else {
-                palette.bg_rail
-            };
-            let indicator = if selected {
-                palette.accent
-            } else {
-                palette.ink_muted
-            };
+        let active_repo = state
+            .selected_repo_id
+            .as_ref()
+            .and_then(|id| catalog.repositories.iter().find(|r| &r.id == id))
+            .or_else(|| catalog.repositories.first());
+
+        if let Some(repo) = active_repo {
             repo_section = repo_section.child(
                 div()
-                    .id(("rail-repo", idx))
+                    .id("rail-repo-dropdown")
                     .w_full()
                     .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .justify_between()
+                    .gap(px(6.0))
                     .px(px(state.design.spacing.sm))
                     .py(px(6.0))
                     .rounded(px(palette.radius_px))
-                    .bg(row_bg)
+                    .border_1()
+                    .border_color(if state.repo_dropdown_open {
+                        palette.accent
+                    } else {
+                        palette.border_strong
+                    })
+                    .bg(palette.bg_card)
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |shell, _, _, cx| shell.select_repo(repo_id.clone(), cx)),
-                    )
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .flex_shrink_0()
-                            .rounded(px(999.0))
-                            .bg(indicator),
+                        cx.listener(|shell, _, _, cx| shell.toggle_repo_dropdown(cx)),
                     )
                     .child(
                         div()
@@ -166,12 +158,8 @@ pub fn render_rail(
                                 div()
                                     .w_full()
                                     .overflow_hidden()
-                                    .text_size(px(state.design.typography.base))
-                                    .font_weight(if selected {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
+                                    .text_size(px(state.design.typography.sm))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.ink_primary)
                                     .child(repo.label.clone()),
                             )
@@ -183,8 +171,73 @@ pub fn render_rail(
                                     .text_color(palette.ink_muted)
                                     .child(repo.project_id.clone()),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_muted)
+                            .child(if state.repo_dropdown_open { "^" } else { "v" }),
                     ),
             );
+        }
+
+        if state.repo_dropdown_open && !catalog.repositories.is_empty() {
+            let mut menu = div()
+                .id("rail-repo-menu")
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .p(px(4.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.bg_elevated);
+            for (idx, repo) in catalog.repositories.iter().enumerate() {
+                let repo_id = repo.id.clone();
+                let is_current = state.selected_repo_id.as_deref() == Some(repo_id.as_str());
+                menu = menu.child(
+                    div()
+                        .id(("rail-repo", idx))
+                        .w_full()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .px(px(6.0))
+                        .py(px(5.0))
+                        .rounded(px(palette.radius_px))
+                        .bg(if is_current {
+                            palette.accent_soft
+                        } else {
+                            palette.bg_elevated
+                        })
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, _, cx| shell.select_repo(repo_id.clone(), cx)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .font_weight(if is_current {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(palette.ink_primary)
+                                .child(repo.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_muted)
+                                .child(repo.project_id.clone()),
+                        ),
+                );
+            }
+            repo_section = repo_section.child(menu);
         }
     } else {
         repo_section = repo_section.child(

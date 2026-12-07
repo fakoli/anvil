@@ -11,13 +11,15 @@
     "dev": "npm run generate && vite --host 127.0.0.1 --port 5173",
     "typecheck": "tsc --noEmit",
     "build": "npm run generate:check && vite build && node scripts/sync-embedded.mjs",
-    "test": "vitest"
+    "test": "vitest",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@testing-library/react": "^16.3.0",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
