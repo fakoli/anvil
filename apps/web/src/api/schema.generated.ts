@@ -144,6 +144,45 @@ export interface GitDiffSummaryV2 {
   truncated?: boolean;
 }
 
+export interface GlobalSettingsResponseV2 {
+  api_version?: "2.0";
+  auto_expand?: boolean;
+  auto_expand_threshold?: number;
+  bedrock_profile?: string | null;
+  bedrock_region?: string | null;
+  config_digest: string;
+  custom_api_key_env?: string | null;
+  custom_base_url?: string | null;
+  default_actor?: string | null;
+  exists: boolean;
+  llm_allow_api?: boolean;
+  llm_model?: string | null;
+  llm_provider?: "agent-sdk" | "codex" | "agy" | "harness" | "openai" | "anthropic" | "bedrock" | "custom" | null;
+  llm_reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  llm_tier?: "opus" | "sonnet" | "haiku" | null;
+  score_ceiling?: number | null;
+  writable: boolean;
+}
+
+export interface HarnessCapabilityV2 {
+  available: boolean;
+  billing_mode: "subscription" | "api_token";
+  configured: boolean;
+  id: "agent-sdk" | "codex" | "agy" | "anthropic" | "openai" | "bedrock" | "custom";
+  label: string;
+  recommended: boolean;
+  status_detail: string;
+  supports_reasoning_effort: boolean;
+  supports_tiers: boolean;
+}
+
+export interface HarnessesResponseV2 {
+  active_provider: string;
+  api_version?: "2.0";
+  harnesses: HarnessCapabilityV2[];
+  llm_allow_api: boolean;
+}
+
 export interface InboxDecisionItemV2 {
   decision_id: string;
   kind: string;
@@ -289,6 +328,46 @@ export interface RepositorySummaryV2 {
   native_writer: boolean;
   project_id: string;
   writable: boolean;
+}
+
+export interface SettingsConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface SettingsPreviewResponseV2 {
+  actor: string;
+  api_version?: "2.0";
+  diff_keys: string[];
+  expected_config_digest: string;
+  expires_at: string;
+  preview_id: string;
+  requires_confirmation?: true;
+  summary: string;
+}
+
+export interface SettingsUpdateOutcomeV2 {
+  api_version?: "2.0";
+  settings: GlobalSettingsResponseV2;
+  updated_keys: string[];
+}
+
+export interface SettingsUpdatePreviewRequestV2 {
+  auto_expand?: boolean | null;
+  auto_expand_threshold?: number | null;
+  bedrock_profile?: string | null;
+  bedrock_region?: string | null;
+  clear_fields?: ("llm_provider" | "llm_model" | "llm_tier" | "score_ceiling" | "default_actor" | "bedrock_region" | "bedrock_profile" | "custom_base_url" | "custom_api_key_env")[];
+  custom_api_key_env?: string | null;
+  custom_base_url?: string | null;
+  default_actor?: string | null;
+  expected_config_digest?: string | null;
+  llm_allow_api?: boolean | null;
+  llm_model?: string | null;
+  llm_provider?: "agent-sdk" | "codex" | "agy" | "harness" | "openai" | "anthropic" | "bedrock" | "custom" | null;
+  llm_reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
+  llm_tier?: "opus" | "sonnet" | "haiku" | null;
+  score_ceiling?: number | null;
 }
 
 export interface TaskActionPreviewRequestV2 {

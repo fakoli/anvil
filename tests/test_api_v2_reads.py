@@ -1059,3 +1059,73 @@ def test_v2_refusal_sanitization_legacy_prd_custom_reader_and_sse_cache(
     assert was_clipped is True
     assert clipped.startswith("header\ufffdyyyyy")
     assert len(clipped.encode("utf-8")) <= len(mixed) - 2
+
+
+def test_v2_settings_and_harnesses_read_probes(
+    multi_repo_v2_env: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_home = tmp_path / "settings-home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("ANVIL_GLOBAL_CONFIG", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret-do-not-leak")
+
+    with _running_v2_server(multi_repo_v2_env["config_path"], allow_writes=False) as ro_server:
+        status_ro, settings_ro = _http_get(ro_server, "/api/v2/settings")
+        assert status_ro == 200
+        assert settings_ro["exists"] is False
+        assert settings_ro["writable"] is False
+        assert settings_ro["llm_provider"] is None
+        assert settings_ro["llm_allow_api"] is False
+        assert settings_ro["auto_expand"] is True
+        assert settings_ro["auto_expand_threshold"] == 4
+        assert len(settings_ro["config_digest"]) == 64
+
+    cfg_file = fake_home / ".config" / "anvil" / "config.yaml"
+    cfg_file.parent.mkdir(parents=True, mode=0o700)
+    cfg_file.write_text(
+        "llm_provider: agy\nllm_allow_api: false\nllm_model: gemini-3-pro\nauto_expand_threshold: 3\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        api_reads.shutil,
+        "which",
+        lambda cmd: f"/fake/{cmd}" if cmd in {"agy", "claude"} else None,
+    )
+
+    with _running_v2_server(multi_repo_v2_env["config_path"], allow_writes=True) as rw_server:
+        st_set, settings = _http_get(rw_server, "/api/v2/settings")
+        assert st_set == 200
+        assert settings["exists"] is True
+        assert settings["writable"] is True
+        assert settings["llm_provider"] == "agy"
+        assert settings["llm_model"] == "gemini-3-pro"
+        assert settings["auto_expand_threshold"] == 3
+
+        st_har, harnesses = _http_get(rw_server, "/api/v2/harnesses")
+        assert st_har == 200
+        assert harnesses["active_provider"] == "agy"
+        assert harnesses["llm_allow_api"] is False
+        assert "sk-ant-secret-do-not-leak" not in json.dumps(harnesses)
+        by_id = {h["id"]: h for h in harnesses["harnesses"]}
+        assert by_id["agy"]["billing_mode"] == "subscription"
+        assert by_id["agy"]["recommended"] is True
+        assert by_id["agy"]["available"] is True
+        assert by_id["agy"]["configured"] is True
+        assert by_id["codex"]["available"] is False
+        assert by_id["anthropic"]["billing_mode"] == "api_token"
+        assert by_id["anthropic"]["recommended"] is False
+        assert by_id["anthropic"]["available"] is False
+
+        # Refuse symlinked global config fail-closed
+        target = tmp_path / "symlink-target.yaml"
+        target.write_text("llm_provider: codex\n", encoding="utf-8")
+        sym_cfg = tmp_path / "sym-config.yaml"
+        sym_cfg.symlink_to(target)
+        monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(sym_cfg))
+        st_sym, err_sym = _http_get(rw_server, "/api/v2/settings")
+        assert st_sym == 502
+        assert err_sym["error"]["code"] == "unsafe_config_path"

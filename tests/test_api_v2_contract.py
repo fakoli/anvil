@@ -250,6 +250,8 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
     get_samples = [
         "/api/v2/catalog",
         "/api/v2/inbox",
+        "/api/v2/settings",
+        "/api/v2/harnesses",
         "/api/v2/events",
         f"/api/v2/repositories/{sample_repo}/snapshot",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/inspection",
@@ -257,6 +259,8 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         f"/api/v2/repositories/{sample_repo}/bundles",
     ]
     post_samples = [
+        "/api/v2/settings/preview",
+        "/api/v2/settings/confirm",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/revise",
         f"/api/v2/repositories/{sample_repo}/prds/default/revise",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/preview",
@@ -287,6 +291,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         api_server._BUNDLES_RE,
     )
     write_regexes = (
+        api_writes._SETTINGS_ACTION_RE,
         api_writes._TASK_REVISE_RE,
         api_writes._PRD_REVISE_RE,
         api_writes._TASK_ACTION_RE,
@@ -298,7 +303,13 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
 
     for sample in get_samples:
         assert any(rx.fullmatch(sample) for rx in declared_gets), f"Missing GET path: {sample}"
-        if sample not in {"/api/v2/catalog", "/api/v2/inbox", "/api/v2/events"}:
+        if sample not in {
+            "/api/v2/catalog",
+            "/api/v2/inbox",
+            "/api/v2/settings",
+            "/api/v2/harnesses",
+            "/api/v2/events",
+        }:
             assert any(rx.fullmatch(sample) for rx in server_regexes), sample
 
     for sample in post_samples:

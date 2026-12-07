@@ -33,6 +33,9 @@ from .models import (
     FrontierRepoStateV2,
     GitDiffFileStatV2,
     GitDiffSummaryV2,
+    GlobalSettingsResponseV2,
+    HarnessCapabilityV2,
+    HarnessesResponseV2,
     InboxDecisionItemV2,
     InboxRepoErrorV2,
     InboxResponseV2,
@@ -43,6 +46,8 @@ from .models import (
     PrdDocumentResponseV2,
     RepositorySnapshotResponseV2,
     RepositorySummaryV2,
+    SettingsPreviewResponseV2,
+    SettingsUpdateOutcomeV2,
     TaskEditabilityV2,
     TaskInspectionResponseV2,
 )
@@ -52,6 +57,8 @@ from .writes import (
     PrdActionConfirmRequestV2,
     PrdActionPreviewRequestV2,
     PrdReviseRequestV2,
+    SettingsConfirmRequestV2,
+    SettingsUpdatePreviewRequestV2,
     TaskActionPreviewRequestV2,
     TaskReviseRequestV2,
 )
@@ -260,6 +267,8 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         PrdActionConfirmRequestV2,
         PrdActionPreviewRequestV2,
         PrdReviseRequestV2,
+        SettingsConfirmRequestV2,
+        SettingsUpdatePreviewRequestV2,
         TaskActionPreviewRequestV2,
         TaskReviseRequestV2,
     ]
@@ -277,6 +286,9 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         FrontierRepoStateV2,
         GitDiffFileStatV2,
         GitDiffSummaryV2,
+        GlobalSettingsResponseV2,
+        HarnessCapabilityV2,
+        HarnessesResponseV2,
         InboxDecisionItemV2,
         InboxRepoErrorV2,
         InboxResponseV2,
@@ -289,6 +301,8 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         PreviewResponseV2,
         RepositorySnapshotResponseV2,
         RepositorySummaryV2,
+        SettingsPreviewResponseV2,
+        SettingsUpdateOutcomeV2,
         TaskEditabilityV2,
         TaskInspectionResponseV2,
         TaskLockOutcomeV2,
@@ -382,6 +396,54 @@ def build_openapi_v2() -> dict[str, Any]:
                     "200": {
                         "description": "Cross-repository review inbox.",
                         "content": _json_content("InboxResponseV2"),
+                    },
+                    **_common_error_responses(include_not_found=False),
+                },
+            }
+        },
+        "/api/v2/settings": {
+            "get": {
+                "operationId": "getSettings",
+                "summary": "Read non-secret global Anvil settings and current config digest.",
+                "responses": {
+                    "200": {
+                        "description": "Current global configuration snapshot.",
+                        "content": _json_content("GlobalSettingsResponseV2"),
+                    },
+                    **_common_error_responses(include_not_found=False),
+                },
+            }
+        },
+        "/api/v2/settings/preview": {
+            "post": post_op(
+                operation_id="previewSettingsUpdate",
+                summary="Create a single-use CAS preview for non-secret global settings updates.",
+                request_schema="SettingsUpdatePreviewRequestV2",
+                ok_status="200",
+                ok_schema="SettingsPreviewResponseV2",
+                ok_description="Single-use preview token and summary of changed setting keys.",
+            )
+        },
+        "/api/v2/settings/confirm": {
+            "post": post_op(
+                operation_id="confirmSettingsUpdate",
+                summary="Consume a single-use preview and atomically update global settings.",
+                request_schema="SettingsConfirmRequestV2",
+                ok_status="200",
+                ok_schema="SettingsUpdateOutcomeV2",
+                ok_description="Updated global settings after atomic save.",
+            )
+        },
+        "/api/v2/harnesses": {
+            "get": {
+                "operationId": "listHarnesses",
+                "summary": (
+                    "Probe subscription CLI harnesses and opt-in API-token provider readiness."
+                ),
+                "responses": {
+                    "200": {
+                        "description": "Subscription and API-token harness capability status.",
+                        "content": _json_content("HarnessesResponseV2"),
                     },
                     **_common_error_responses(include_not_found=False),
                 },

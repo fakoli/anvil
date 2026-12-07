@@ -14,7 +14,7 @@ fn load_openapi_doc() -> Value {
 }
 
 #[test]
-fn openapi_contract_contains_all_41_typed_schemas() {
+fn openapi_contract_contains_all_typed_schemas() {
     let doc = load_openapi_doc();
     let schemas = doc["components"]["schemas"]
         .as_object()
@@ -41,6 +41,9 @@ fn openapi_contract_contains_all_41_typed_schemas() {
         "FrontierRepoStateV2",
         "GitDiffFileStatV2",
         "GitDiffSummaryV2",
+        "GlobalSettingsResponseV2",
+        "HarnessCapabilityV2",
+        "HarnessesResponseV2",
         "InboxDecisionItemV2",
         "InboxRepoErrorV2",
         "InboxResponseV2",
@@ -57,6 +60,10 @@ fn openapi_contract_contains_all_41_typed_schemas() {
         "PreviewResponseV2",
         "RepositorySnapshotResponseV2",
         "RepositorySummaryV2",
+        "SettingsConfirmRequestV2",
+        "SettingsPreviewResponseV2",
+        "SettingsUpdateOutcomeV2",
+        "SettingsUpdatePreviewRequestV2",
         "TaskActionPreviewRequestV2",
         "TaskEditabilityV2",
         "TaskInspectionResponseV2",
@@ -331,4 +338,77 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
     let roundtrip: ExecutionPreviewRequest =
         serde_json::from_value(serde_json::to_value(&exec_req).unwrap()).expect("roundtrip exec req");
     assert_eq!(roundtrip, exec_req);
+
+    // GlobalSettingsResponseV2, SettingsUpdateOutcomeV2, SettingsPreviewResponseV2, HarnessesResponseV2
+    let settings_json = json!({
+        "api_version": "2.0",
+        "exists": true,
+        "writable": true,
+        "llm_provider": "agy",
+        "llm_allow_api": false,
+        "llm_model": "gemini-3-pro",
+        "llm_tier": null,
+        "llm_reasoning_effort": "high",
+        "auto_expand": true,
+        "auto_expand_threshold": 4,
+        "score_ceiling": null,
+        "default_actor": "fakoli",
+        "bedrock_region": null,
+        "bedrock_profile": null,
+        "custom_base_url": null,
+        "custom_api_key_env": null,
+        "config_digest": "e".repeat(64)
+    });
+    let settings: GlobalSettingsResponseV2 =
+        serde_json::from_value(settings_json.clone()).expect("settings fixture");
+    assert_eq!(settings.llm_provider, Some(LlmProviderNameV2::Agy));
+    let mut bad_settings = settings_json.clone();
+    bad_settings["secret_key"] = json!("nope");
+    assert!(serde_json::from_value::<GlobalSettingsResponseV2>(bad_settings).is_err());
+
+    let settings_prev_json = json!({
+        "api_version": "2.0",
+        "preview_id": "s".repeat(43),
+        "expires_at": "2026-12-07T22:00:00Z",
+        "actor": "fakoli",
+        "requires_confirmation": true,
+        "summary": "Update 1 global setting(s): llm_provider",
+        "diff_keys": ["llm_provider"],
+        "expected_config_digest": "e".repeat(64)
+    });
+    let sp: SettingsPreviewResponseV2 =
+        serde_json::from_value(settings_prev_json.clone()).expect("settings preview fixture");
+    assert_eq!(sp.diff_keys, vec!["llm_provider"]);
+
+    let outcome_json = json!({
+        "api_version": "2.0",
+        "updated_keys": ["llm_provider"],
+        "settings": settings_json
+    });
+    let outcome: SettingsUpdateOutcomeV2 =
+        serde_json::from_value(outcome_json).expect("settings outcome fixture");
+    assert_eq!(outcome.updated_keys, vec!["llm_provider"]);
+
+    let harnesses_json = json!({
+        "api_version": "2.0",
+        "active_provider": "agy",
+        "llm_allow_api": false,
+        "harnesses": [{
+            "id": "agy",
+            "label": "Antigravity CLI (Subscription)",
+            "billing_mode": "subscription",
+            "recommended": true,
+            "available": true,
+            "configured": true,
+            "status_detail": "agy CLI found on PATH (subscription)",
+            "supports_reasoning_effort": true,
+            "supports_tiers": false
+        }]
+    });
+    let harnesses: HarnessesResponseV2 =
+        serde_json::from_value(harnesses_json.clone()).expect("harnesses fixture");
+    assert_eq!(harnesses.harnesses[0].id, HarnessIdV2::Agy);
+    let mut bad_harnesses = harnesses_json;
+    bad_harnesses["harnesses"][0]["api_key"] = json!("secret");
+    assert!(serde_json::from_value::<HarnessesResponseV2>(bad_harnesses).is_err());
 }

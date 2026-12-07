@@ -18,6 +18,9 @@ __all__ = [
     "FrontierRepoStateV2",
     "GitDiffFileStatV2",
     "GitDiffSummaryV2",
+    "GlobalSettingsResponseV2",
+    "HarnessCapabilityV2",
+    "HarnessesResponseV2",
     "InboxDecisionItemV2",
     "InboxRepoErrorV2",
     "InboxResponseV2",
@@ -28,6 +31,8 @@ __all__ = [
     "PrdDocumentResponseV2",
     "RepositorySnapshotResponseV2",
     "RepositorySummaryV2",
+    "SettingsPreviewResponseV2",
+    "SettingsUpdateOutcomeV2",
     "TaskEditabilityV2",
     "TaskInspectionResponseV2",
 ]
@@ -264,3 +269,91 @@ class FrontierEventV2(BaseModel):
     api_version: Literal["2.0"] = "2.0"
     observed_at: str
     repositories: list[FrontierRepoStateV2]
+
+
+LlmProviderNameV2 = Literal[
+    "agent-sdk",
+    "codex",
+    "agy",
+    "harness",
+    "openai",
+    "anthropic",
+    "bedrock",
+    "custom",
+]
+LlmTierNameV2 = Literal["opus", "sonnet", "haiku"]
+LlmReasoningEffortV2 = Literal["low", "medium", "high", "xhigh", "max"]
+
+
+class GlobalSettingsResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    exists: bool
+    writable: bool
+    llm_provider: LlmProviderNameV2 | None = None
+    llm_allow_api: bool = False
+    llm_model: str | None = None
+    llm_tier: LlmTierNameV2 | None = None
+    llm_reasoning_effort: LlmReasoningEffortV2 = "medium"
+    auto_expand: bool = True
+    auto_expand_threshold: int = Field(default=4, ge=1, le=5)
+    score_ceiling: int | None = Field(default=None, ge=1, le=5)
+    default_actor: str | None = None
+    bedrock_region: str | None = None
+    bedrock_profile: str | None = None
+    custom_base_url: str | None = None
+    custom_api_key_env: str | None = None
+    config_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class SettingsPreviewResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    preview_id: str
+    expires_at: str
+    actor: str
+    requires_confirmation: Literal[True] = True
+    summary: str
+    diff_keys: list[str]
+    expected_config_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class SettingsUpdateOutcomeV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    updated_keys: list[str]
+    settings: GlobalSettingsResponseV2
+
+
+class HarnessCapabilityV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: Literal[
+        "agent-sdk",
+        "codex",
+        "agy",
+        "anthropic",
+        "openai",
+        "bedrock",
+        "custom",
+    ]
+    label: str
+    billing_mode: Literal["subscription", "api_token"]
+    recommended: bool
+    available: bool
+    configured: bool
+    status_detail: str
+    supports_reasoning_effort: bool
+    supports_tiers: bool
+
+
+class HarnessesResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    active_provider: str
+    llm_allow_api: bool
+    harnesses: list[HarnessCapabilityV2]
