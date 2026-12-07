@@ -1,5 +1,5 @@
 use crate::error::AnvilClientError;
-use crate::types::FrontierEventV2;
+use crate::types::{FrontierEventV2, ScoreJobStatusV2};
 use crate::AnvilClient;
 use futures_util::StreamExt;
 use std::time::Duration;
@@ -16,6 +16,8 @@ pub enum FrontierUpdate {
     Hello(FrontierEventV2),
     /// Parsed `frontier` delta event payload from the server.
     Event(FrontierEventV2),
+    /// Parsed `score_job` lifecycle event payload from the server.
+    ScoreJob(Box<ScoreJobStatusV2>),
     /// Stream disconnected and is backing off before reconnecting.
     Reconnecting { attempt: u32, reason: String },
 }
@@ -208,6 +210,9 @@ async fn consume_sse_once(
                 let update = match event_name.as_str() {
                     "hello" => Some(FrontierUpdate::Hello(serde_json::from_str(&data)?)),
                     "frontier" => Some(FrontierUpdate::Event(serde_json::from_str(&data)?)),
+                    "score_job" => {
+                        Some(FrontierUpdate::ScoreJob(Box::new(serde_json::from_str(&data)?)))
+                    }
                     _ => None,
                 };
                 if let Some(upd) = update {

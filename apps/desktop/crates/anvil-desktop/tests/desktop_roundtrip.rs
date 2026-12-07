@@ -1,7 +1,8 @@
 use anvil_client::{
     AnvilClientConfig, ClearableSettingFieldV2, CloseResolution, ExecutionPreviewOperation,
     HarnessBillingModeV2, HarnessIdV2, InboxResponseV2, LlmProviderNameV2, LlmReasoningEffortV2,
-    LlmTierNameV2, PrdActionKind, TaskActionKind, TaskInspectionResponseV2, TaskPriority,
+    LlmTierNameV2, PrdActionKind, ScoreJobStateV2, TaskActionKind, TaskInspectionResponseV2,
+    TaskPriority,
 };
 use anvil_desktop::agentic_strip::DraftProposal;
 use anvil_desktop::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasReadyModal};
@@ -10,6 +11,10 @@ use anvil_desktop::editor::{
 };
 use anvil_desktop::hosts::{
     HostModalField, HostProfile, HostProfileStore, MAX_HOSTS_FILE_BYTES, WorkbenchHostsFile,
+};
+use anvil_desktop::overseer::{
+    BundleCheckpointModalState, BundleCreateModalState, PrdCreateModalState, ScoreModalState,
+    ScoreScope,
 };
 use anvil_desktop::macos::{
     NotificationDispatcher, NotificationPayload, PendingReviewMenuModel,
@@ -3821,6 +3826,935 @@ async fn gpui_t005_2_claim_telemetry_badges_renew_conflicts_and_merge_check(
         .await,
         "select_claim_task navigated to inspector with merge check"
     );
+
+    bridge.send(RuntimeCommand::Shutdown);
+    drop(bridge);
+}
+
+#[test]
+fn overseer_modals_validate_api_opt_in_prd_id_bundle_selection_and_checkpoint_inputs() {
+    let design = DesignSystem::from_embedded().expect("design tokens");
+    let mut state = AppState::new(design);
+    state.selected_repo_id = Some(REPO_ID.to_string());
+    state.selected_prd_id = "default".to_string();
+    state.selected_task_id = Some("T010".to_string());
+
+    // API-token provider requires llm_allow_api=true
+    let mut score_modal = ScoreModalState {
+        is_open: true,
+        scope: ScoreScope::Task,
+        rescore: true,
+        use_llm: true,
+        provider: Some(LlmProviderNameV2::Openai),
+        model: "gpt-5.4".to_string(),
+        reasoning_effort: Some(LlmReasoningEffortV2::High),
+        focus_model: false,
+        error_banner: None,
+    };
+    assert!(score_modal.build_target(&state).is_err());
+
+    // Subscription harness is allowed even when llm_allow_api=false
+    score_modal.provider = Some(LlmProviderNameV2::Codex);
+    let tgt = score_modal.build_target(&state).expect("codex score target");
+    assert_eq!(
+        tgt,
+        CasPreviewTarget::Score {
+            repository_id: REPO_ID.to_string(),
+            prd_id: Some("default".to_string()),
+            all_prds: false,
+            task_id: Some("T010".to_string()),
+            rescore: true,
+            use_llm: true,
+            provider: Some(LlmProviderNameV2::Codex),
+            model: Some("gpt-5.4".to_string()),
+            reasoning_effort: Some(LlmReasoningEffortV2::High),
+        }
+    );
+
+    // Enabling llm_allow_api permits API-token providers
+    score_modal.provider = Some(LlmProviderNameV2::Anthropic);
+    state.settings.settings = Some(
+        serde_json::from_value(json!({
+            "api_version": "2.0",
+            "exists": true,
+            "config_digest": "d".repeat(64),
+            "writable": true,
+            "llm_allow_api": true,
+            "llm_reasoning_effort": "medium",
+            "auto_expand": true,
+            "auto_expand_threshold": 3
+        }))
+        .unwrap(),
+    );
+    assert!(score_modal.build_target(&state).is_ok());
+
+    // PrdCreateModalState validates prd_id client-side
+    let mut prd_modal = PrdCreateModalState::default();
+    prd_modal.open();
+    assert!(prd_modal.build_target(REPO_ID).is_err());
+    prd_modal.prd_id = "bad..prd".to_string();
+    assert!(prd_modal.build_target(REPO_ID).is_err());
+    prd_modal.prd_id = "payments-v2".to_string();
+    prd_modal.title = "Payments V2".to_string();
+    assert_eq!(
+        prd_modal.build_target(REPO_ID).unwrap(),
+        CasPreviewTarget::PrdCreate {
+            repository_id: REPO_ID.to_string(),
+            prd_id: "payments-v2".to_string(),
+            title: Some("Payments V2".to_string()),
+            summary: None,
+            markdown: None,
+        }
+    );
+
+    // BundleCreateModalState requires valid bundle_id & >=1 task
+    let mut bundle_modal = BundleCreateModalState::default();
+    bundle_modal.open("B:001".to_string(), Vec::new());
+    assert!(bundle_modal.build_target(REPO_ID, "default").is_err());
+    bundle_modal.toggle_task("T010");
+    assert!(bundle_modal.build_target(REPO_ID, "default").is_ok());
+
+    // BundleCheckpointModalState requires commit_sha or pr_url
+    let mut ckpt_modal = BundleCheckpointModalState::default();
+    ckpt_modal.open("B:001".to_string());
+    assert!(ckpt_modal.build_target(REPO_ID).is_err());
+    ckpt_modal.commit_sha = "deadbeef1234".to_string();
+    assert!(ckpt_modal.build_target(REPO_ID).is_ok());
+}
+
+#[gpui::test]
+async fn gpui_overseer_score_plan_promote_prd_and_bundle_roundtrip(cx: &mut TestAppContext) {
+    struct MockOverseer {
+        planned: AtomicBool,
+        promoted: AtomicBool,
+        prd_created: AtomicBool,
+        bundle_created: AtomicBool,
+        bundle_checkpointed: AtomicBool,
+        score_job_polls: AtomicUsize,
+        score_preview_hits: AtomicUsize,
+        score_confirm_hits: AtomicUsize,
+        plan_hits: AtomicUsize,
+        review_tasks_hits: AtomicUsize,
+        prd_create_hits: AtomicUsize,
+        bundle_create_hits: AtomicUsize,
+        bundle_checkpoint_hits: AtomicUsize,
+    }
+    let mock = Arc::new(MockOverseer {
+        planned: AtomicBool::new(false),
+        promoted: AtomicBool::new(false),
+        prd_created: AtomicBool::new(false),
+        bundle_created: AtomicBool::new(false),
+        bundle_checkpointed: AtomicBool::new(false),
+        score_job_polls: AtomicUsize::new(0),
+        score_preview_hits: AtomicUsize::new(0),
+        score_confirm_hits: AtomicUsize::new(0),
+        plan_hits: AtomicUsize::new(0),
+        review_tasks_hits: AtomicUsize::new(0),
+        prd_create_hits: AtomicUsize::new(0),
+        bundle_create_hits: AtomicUsize::new(0),
+        bundle_checkpoint_hits: AtomicUsize::new(0),
+    });
+
+    let m = Arc::clone(&mock);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let base_url = rt.block_on(async move {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let m = Arc::clone(&m);
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(&mut socket);
+                    let mut first = String::new();
+                    if reader.read_line(&mut first).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("").to_string();
+                    let target = parts.next().unwrap_or("").to_string();
+                    let mut content_length = 0usize;
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let trimmed = line.trim_end_matches(['\r', '\n']);
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = trimmed.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_length = v.trim().parse::<usize>().unwrap_or(0);
+                        }
+                    }
+                    let mut body_bytes = vec![0u8; content_length];
+                    if content_length > 0 {
+                        let _ = reader.read_exact(&mut body_bytes).await;
+                    }
+                    let body = String::from_utf8_lossy(&body_bytes).to_string();
+
+                    if method == "GET" && target == "/api/v2/events" {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(head.as_bytes()).await;
+                        let hello = json!({
+                            "api_version": "2.0",
+                            "observed_at": "2026-12-07T16:00:00Z",
+                            "repositories": [{
+                                "repository_id": REPO_ID,
+                                "available": true,
+                                "event_count": 5,
+                                "frontier_sha256": "c".repeat(64),
+                                "size_bytes": 1024
+                            }]
+                        });
+                        let _ = socket
+                            .write_all(format!("event: hello\ndata: {hello}\n\n").as_bytes())
+                            .await;
+                        let _ = socket.flush().await;
+                        let (mut rd, mut wr) = socket.into_split();
+                        let mut buf = [0u8; 8];
+                        loop {
+                            tokio::select! {
+                                res = rd.read(&mut buf) => {
+                                    if matches!(res, Ok(0) | Err(_)) { break; }
+                                }
+                                _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                                    if wr.write_all(b": keepalive\n\n").await.is_err() { break; }
+                                }
+                            }
+                        }
+                        return;
+                    }
+
+                    let (status, _ct, resp_body) = handle_overseer_mock(&m, &method, &target, &body);
+                    let resp = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{}", addr.port())
+    });
+
+    fn handle_overseer_mock(m: &MockOverseer, method: &str, target: &str, body: &str) -> (u16, &'static str, String) {
+        if target == "/api/v2/catalog" {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "machine": { "id": "local", "label": "dev", "kind": "local" },
+                    "csrf_token": "csrf-t006",
+                    "workflow": { "enabled": true, "actor": "codex", "reason": null },
+                    "repositories": [{
+                        "id": REPO_ID,
+                        "label": "Overseer Repo",
+                        "project_id": "overseer-proj",
+                        "expected_schema_version": 28,
+                        "writable": true,
+                        "native_writer": true
+                    }]
+                })
+                .to_string(),
+            );
+        }
+        if target == "/api/v2/inbox" {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "observed_at": "2026-12-07T16:00:00Z",
+                    "tasks": [],
+                    "decisions": [],
+                    "repository_errors": [],
+                    "summary": {
+                        "repositories_total": 1,
+                        "repositories_ok": 1,
+                        "repositories_failed": 0,
+                        "needs_review_count": 0,
+                        "decision_count": 0
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if target == "/api/v2/settings" {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "exists": true,
+                    "config_digest": "d".repeat(64),
+                    "writable": true,
+                    "llm_provider": "codex",
+                    "llm_allow_api": false,
+                    "llm_reasoning_effort": "medium",
+                    "auto_expand": true,
+                    "auto_expand_threshold": 3
+                })
+                .to_string(),
+            );
+        }
+        if target == "/api/v2/harnesses" {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "active_provider": "codex",
+                    "llm_allow_api": false,
+                    "harnesses": [
+                        {
+                            "id": "codex",
+                            "label": "Codex",
+                            "billing_mode": "subscription",
+                            "recommended": true,
+                            "available": true,
+                            "configured": true,
+                            "status_detail": "Ready",
+                            "supports_reasoning_effort": true,
+                            "supports_tiers": false
+                        },
+                        {
+                            "id": "openai",
+                            "label": "OpenAI",
+                            "billing_mode": "api_token",
+                            "recommended": false,
+                            "available": false,
+                            "configured": false,
+                            "status_detail": "Opt-in required",
+                            "supports_reasoning_effort": false,
+                            "supports_tiers": false
+                        }
+                    ]
+                })
+                .to_string(),
+            );
+        }
+        if target == format!("/api/v2/repositories/{REPO_ID}/snapshot") {
+            let mut prds = vec![json!({
+                "ref": { "prd_id": "default" },
+                "title": "Main PRD",
+                "status": "approved"
+            })];
+            if m.prd_created.load(Ordering::SeqCst) {
+                prds.push(json!({
+                    "ref": { "prd_id": "payments-v2" },
+                    "title": "Payments V2",
+                    "status": "draft"
+                }));
+            }
+            let mut tasks = vec![json!({
+                "ref": { "prd_id": "default", "task_id": "T010" },
+                "local_id": "T010",
+                "title": "Large epic task",
+                "status": "ready",
+                "priority": "high",
+                "dependency_refs": []
+            })];
+            if m.planned.load(Ordering::SeqCst) {
+                let st = if m.promoted.load(Ordering::SeqCst) {
+                    "ready"
+                } else {
+                    "drafted"
+                };
+                tasks.push(json!({
+                    "ref": { "prd_id": "default", "task_id": "T011" },
+                    "local_id": "T011",
+                    "title": "Planned task",
+                    "status": st,
+                    "priority": "medium",
+                    "dependency_refs": []
+                }));
+            }
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "observed_at": "2026-12-07T16:00:00Z",
+                    "machine": { "id": "local", "label": "dev", "kind": "local" },
+                    "repository": {
+                        "id": REPO_ID,
+                        "label": "Overseer Repo",
+                        "project_id": "overseer-proj",
+                        "expected_schema_version": 28,
+                        "writable": true,
+                        "native_writer": true
+                    },
+                    "snapshot": {
+                        "payload": {
+                            "prds": prds,
+                            "tasks": tasks,
+                            "active_claims": [],
+                            "conflict_groups": []
+                        }
+                    },
+                    "task_revisions": { "default:T010": 1 },
+                    "task_editability": { "default:T010": { "editable": true, "reason": null } },
+                    "workflow": { "enabled": true, "versions": { "default:T010": "v".repeat(64) } }
+                })
+                .to_string(),
+            );
+        }
+        if target == format!("/api/v2/repositories/{REPO_ID}/prds/default") {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "prd_id": "default",
+                    "title": "Main PRD",
+                    "status": "approved",
+                    "revision": 1,
+                    "is_default": true,
+                    "content_available": true,
+                    "source_digest": "d".repeat(64),
+                    "content_digest": "e".repeat(64),
+                    "source_size_bytes": 24,
+                    "markdown": "# Main PRD\n",
+                    "decisions": [],
+                    "counts_by_kind": {},
+                    "parse_warnings": []
+                })
+                .to_string(),
+            );
+        }
+        if target == format!("/api/v2/repositories/{REPO_ID}/prds/payments-v2") {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "prd_id": "payments-v2",
+                    "title": "Payments V2",
+                    "status": "draft",
+                    "revision": 1,
+                    "is_default": false,
+                    "content_available": true,
+                    "source_digest": "f".repeat(64),
+                    "content_digest": "a".repeat(64),
+                    "source_size_bytes": 18,
+                    "markdown": "# Payments V2\n",
+                    "decisions": [],
+                    "counts_by_kind": {},
+                    "parse_warnings": []
+                })
+                .to_string(),
+            );
+        }
+        if target.starts_with(&format!("/api/v2/repositories/{REPO_ID}/tasks/default/")) {
+            return (
+                200,
+                "application/json",
+                serde_json::to_string(&sample_inspection(1, "Task", true)).unwrap(),
+            );
+        }
+        if target.starts_with(&format!("/api/v2/repositories/{REPO_ID}/bundles")) && method == "GET" {
+            let plans = if m.bundle_created.load(Ordering::SeqCst) {
+                let st = if m.bundle_checkpointed.load(Ordering::SeqCst) {
+                    "checkpointed"
+                } else {
+                    "planned"
+                };
+                vec![json!({ "id": "B:002", "status": st, "task_ids": ["T010"] })]
+            } else {
+                vec![]
+            };
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "project_id": "overseer-proj",
+                    "prd_id": "default",
+                    "plans": plans,
+                    "truncated": false,
+                    "pagination": {}
+                })
+                .to_string(),
+            );
+        }
+        if target == format!("/api/v2/repositories/{REPO_ID}/conflicts?prd_id=default") {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "project_id": "overseer-proj",
+                    "prd_id": "default",
+                    "conflict_groups": [],
+                    "count": 0,
+                    "active_claims": []
+                })
+                .to_string(),
+            );
+        }
+        if target == format!("/api/v2/repositories/{REPO_ID}/score/jobs") {
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "jobs": []
+                })
+                .to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/score/preview") {
+            m.score_preview_hits.fetch_add(1, Ordering::SeqCst);
+            let parsed: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(parsed["use_llm"], json!(true));
+            assert_eq!(parsed["provider"], json!("codex"));
+            assert_eq!(parsed["model"], json!("gpt-5.4"));
+            assert_eq!(parsed["reasoning_effort"], json!("high"));
+            return (
+                200,
+                "application/json",
+                json!({
+                    "preview_id": "sp".repeat(22),
+                    "title": "Score default via codex",
+                    "details": ["Scope: default"]
+                })
+                .to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/score/confirm") {
+            m.score_confirm_hits.fetch_add(1, Ordering::SeqCst);
+            return (
+                202,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "job_id": "0123456789abcdef0123456789abcdef",
+                    "repository_id": REPO_ID,
+                    "state": "queued",
+                    "prd_id": "default",
+                    "all_prds": false,
+                    "rescore": false,
+                    "use_llm": true,
+                    "provider": "codex",
+                    "model": "gpt-5.4",
+                    "reasoning_effort": "high",
+                    "queued_at": "2026-12-07T16:00:00Z",
+                    "scored_count": 0,
+                    "scored_task_ids": [],
+                    "expansion_queue": []
+                })
+                .to_string(),
+            );
+        }
+        if target == format!("/api/v2/repositories/{REPO_ID}/score/jobs/0123456789abcdef0123456789abcdef") {
+            let n = m.score_job_polls.fetch_add(1, Ordering::SeqCst);
+            let st = if n == 0 { "running" } else { "succeeded" };
+            let exp = if n == 0 {
+                vec![]
+            } else {
+                vec![json!({
+                    "task_id": "T010",
+                    "title": "Large epic task",
+                    "complexity": 8,
+                    "suggested_subtasks": 3,
+                    "depth": 0
+                })]
+            };
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "job_id": "0123456789abcdef0123456789abcdef",
+                    "repository_id": REPO_ID,
+                    "state": st,
+                    "prd_id": "default",
+                    "all_prds": false,
+                    "rescore": false,
+                    "use_llm": true,
+                    "provider": "codex",
+                    "model": "gpt-5.4",
+                    "reasoning_effort": "high",
+                    "queued_at": "2026-12-07T16:00:00Z",
+                    "started_at": "2026-12-07T16:00:01Z",
+                    "finished_at": if n == 0 { Value::Null } else { json!("2026-12-07T16:00:02Z") },
+                    "scored_count": if n == 0 { 0 } else { 1 },
+                    "scored_task_ids": if n == 0 { json!([]) } else { json!(["T010"]) },
+                    "provider_used": "codex",
+                    "expansion_queue": exp
+                })
+                .to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/plan/preview") {
+            return (
+                200,
+                "application/json",
+                json!({ "preview_id": "pl".repeat(22), "title": "Plan default", "details": ["Generate T011"] }).to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/plan/confirm") {
+            m.plan_hits.fetch_add(1, Ordering::SeqCst);
+            m.planned.store(true, Ordering::SeqCst);
+            return (
+                200,
+                "application/json",
+                json!({
+                    "ok": true,
+                    "prd_id": "default",
+                    "features": 1,
+                    "tasks": 2,
+                    "promoted_to_drafted": ["T011"],
+                    "conflict_groups": 0,
+                    "pruned_task_ids": [],
+                    "pruned_feature_ids": [],
+                    "warnings": [],
+                    "warning_count": 0,
+                    "llm_generated": 0
+                })
+                .to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/review-tasks/preview") {
+            return (
+                200,
+                "application/json",
+                json!({ "preview_id": "rt".repeat(22), "title": "Promote T011", "details": ["T011 -> ready"] }).to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/review-tasks/confirm") {
+            m.review_tasks_hits.fetch_add(1, Ordering::SeqCst);
+            m.promoted.store(true, Ordering::SeqCst);
+            return (
+                200,
+                "application/json",
+                json!({
+                    "ok": true,
+                    "prd_id": "default",
+                    "all_prds": false,
+                    "promoted_to_reviewed": ["T011"],
+                    "promoted_to_ready": ["T011"],
+                    "blocked": []
+                })
+                .to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/prds/create/preview") {
+            return (
+                200,
+                "application/json",
+                json!({ "preview_id": "pc".repeat(22), "title": "Create payments-v2", "details": ["payments-v2"] }).to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/prds/create/confirm") {
+            m.prd_create_hits.fetch_add(1, Ordering::SeqCst);
+            m.prd_created.store(true, Ordering::SeqCst);
+            return (
+                200,
+                "application/json",
+                json!({
+                    "api_version": "2.0",
+                    "repository_id": REPO_ID,
+                    "prd_id": "payments-v2",
+                    "title": "Payments V2",
+                    "status": "draft",
+                    "revision": 1,
+                    "is_default": false,
+                    "content_available": true,
+                    "source_digest": "f".repeat(64),
+                    "content_digest": "a".repeat(64),
+                    "source_size_bytes": 18,
+                    "markdown": "# Payments V2\n",
+                    "decisions": [],
+                    "counts_by_kind": {},
+                    "parse_warnings": []
+                })
+                .to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/bundles/create/preview") {
+            return (
+                200,
+                "application/json",
+                json!({ "preview_id": "bc".repeat(22), "title": "Create bundle B:002", "details": ["Tasks: T010"] }).to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/bundles/create/confirm") {
+            m.bundle_create_hits.fetch_add(1, Ordering::SeqCst);
+            m.bundle_created.store(true, Ordering::SeqCst);
+            return (
+                200,
+                "application/json",
+                json!({
+                    "ok": true,
+                    "bundle": { "id": "B:002", "status": "planned" },
+                    "execution_plan": { "id": "B:002", "task_ids": ["T010"] }
+                })
+                .to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/bundles/B%3A002/checkpoint/preview") {
+            return (
+                200,
+                "application/json",
+                json!({ "preview_id": "bk".repeat(22), "title": "Checkpoint B:002", "details": ["commit deadbeef"] }).to_string(),
+            );
+        }
+        if method == "POST" && target == format!("/api/v2/repositories/{REPO_ID}/bundles/B%3A002/checkpoint/confirm") {
+            m.bundle_checkpoint_hits.fetch_add(1, Ordering::SeqCst);
+            m.bundle_checkpointed.store(true, Ordering::SeqCst);
+            return (
+                200,
+                "application/json",
+                json!({
+                    "ok": true,
+                    "bundle_id": "B:002",
+                    "commit_sha": "deadbeef",
+                    "pr_url": "https://example.test/pr/42",
+                    "recorded_at": "2026-12-07T16:10:00Z",
+                    "recorded_by": "codex",
+                    "status": "checkpointed"
+                })
+                .to_string(),
+            );
+        }
+        (404, "application/json", json!({}).to_string())
+    }
+
+    let tmp = TempDirGuard::new("overseer");
+    let bridge = Arc::new(
+        AnvilRuntimeBridge::start_with_drafts(
+            AnvilClientConfig::local(&base_url),
+            DraftStore::new(tmp.path()),
+        )
+        .unwrap(),
+    );
+
+    let design = DesignSystem::from_embedded().unwrap();
+    let notifier = NotificationDispatcher::with_backend(Arc::new(
+        RecordingNotificationBackend::default(),
+    ));
+    cx.update(register_keybindings);
+    let bridge_view = Arc::clone(&bridge);
+    let (shell_entity, window_cx) = cx.add_window_view(|window, cx| {
+        let view = WorkbenchShell::with_bridge_manual_pump(design, bridge_view, notifier, cx);
+        let focus = gpui::Focusable::focus_handle(&view, cx);
+        window.focus(&focus, cx);
+        view
+    });
+    let window = window_cx.window_handle();
+
+    let boot_ok = pump_until(cx, &shell_entity, &bridge, |s| s.selected_task_id.is_some()).await;
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(
+            boot_ok,
+            "initial repo bootstrapped (last_error={:?}, catalog={:?}, snapshot={:?})",
+            s.last_error,
+            s.catalog.as_ref().map(|c| c.repositories.len()),
+            s.snapshot.is_some(),
+        );
+    });
+
+    // 1. Score modal -> harness + model + effort -> Preview -> Confirm 202 -> Background poll Succeeded + expansion queue
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.open_score_modal(cx));
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.score_modal.is_open && s.settings.harnesses.is_some()
+        })
+        .await,
+        "score modal loaded harnesses"
+    );
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_score_mode(true, Some(LlmProviderNameV2::Codex), cx);
+            shell.set_score_effort(Some(LlmReasoningEffortV2::High), cx);
+            shell.state.update(cx, |s, _| {
+                s.score_modal.model = "gpt-5.4".to_string();
+            });
+            shell.request_score_preview(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::Score { .. }))
+        })
+        .await,
+        "score preview modal ready"
+    );
+    cx.dispatch_action(window, ConfirmCas);
+    let mut polled_ok = false;
+    for _ in 0..80 {
+        if pump_until(cx, &shell_entity, &bridge, |s| {
+            s.cas_modal.is_none()
+                && s.active_score_job
+                    .as_ref()
+                    .is_some_and(|j| j.state == ScoreJobStateV2::Succeeded)
+                && !s.latest_expansion_queue().is_empty()
+        })
+        .await
+        {
+            polled_ok = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        polled_ok,
+        "score job polled to Succeeded and populated expansion queue"
+    );
+    assert_eq!(mock.score_preview_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.score_confirm_hits.load(Ordering::SeqCst), 1);
+
+    // 2. Plan -> Promote Ready
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.request_plan_preview(cx));
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::Plan { .. }))
+        })
+        .await
+    );
+    cx.dispatch_action(window, ConfirmCas);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.cas_modal.is_none()
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.task_id == "T011" && t.status == "drafted")
+        })
+        .await,
+        "plan created T011 drafted"
+    );
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.request_review_tasks_preview(cx));
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::ReviewTasks { .. }))
+        })
+        .await
+    );
+    cx.dispatch_action(window, ConfirmCas);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.cas_modal.is_none()
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.task_id == "T011" && t.status == "ready")
+        })
+        .await,
+        "promote ready transitioned T011 to ready"
+    );
+
+    // 3. Bundles: Create B:002 -> Checkpoint B:002
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.switch_lens(ActiveLens::Bundles, cx);
+            shell.open_bundle_create_modal(cx);
+            shell.state.update(cx, |s, _| {
+                s.bundle_create_modal.bundle_id = "B:002".to_string();
+                s.bundle_create_modal.selected_task_ids.clear();
+                s.bundle_create_modal.selected_task_ids.insert("T010".into());
+            });
+            shell.request_bundle_create_preview(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::BundleCreate { .. }))
+        })
+        .await
+    );
+    cx.dispatch_action(window, ConfirmCas);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.cas_modal.is_none()
+                && s.bundles
+                    .as_ref()
+                    .is_some_and(|b| b.plans.iter().any(|p| p.get("id").and_then(|v| v.as_str()) == Some("B:002")))
+        })
+        .await,
+        "bundle B:002 created"
+    );
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_bundle_checkpoint_modal("B:002".into(), cx);
+            shell.state.update(cx, |s, _| {
+                s.bundle_checkpoint_modal.commit_sha = "deadbeef".into();
+                s.bundle_checkpoint_modal.pr_url = "https://example.test/pr/42".into();
+            });
+            shell.request_bundle_checkpoint_preview(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::BundleCheckpoint { .. }))
+        })
+        .await
+    );
+    cx.dispatch_action(window, ConfirmCas);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.cas_modal.is_none()
+                && s.bundles.as_ref().is_some_and(|b| {
+                    b.plans.iter().any(|p| {
+                        p.get("status").and_then(|v| v.as_str()) == Some("checkpointed")
+                    })
+                })
+        })
+        .await,
+        "bundle B:002 checkpointed"
+    );
+
+    // 4. Create Named PRD payments-v2 -> opens PRD Word Processor cleanly
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.switch_lens(ActiveLens::Workspace, cx);
+            shell.open_prd_create_modal(cx);
+            shell.state.update(cx, |s, _| {
+                s.prd_create_modal.prd_id = "payments-v2".into();
+                s.prd_create_modal.title = "Payments V2".into();
+            });
+            shell.request_prd_create_preview(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::PrdCreate { .. }))
+        })
+        .await
+    );
+    cx.dispatch_action(window, ConfirmCas);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.cas_modal.is_none()
+                && s.editing_prd
+                && s.selected_prd_id == "payments-v2"
+                && s.active_prd.as_ref().is_some_and(|p| p.prd_id == "payments-v2")
+        })
+        .await,
+        "named PRD payments-v2 created and opened in PRD editor"
+    );
+
+    assert_eq!(mock.plan_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.review_tasks_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.prd_create_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.bundle_create_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mock.bundle_checkpoint_hits.load(Ordering::SeqCst), 1);
 
     bridge.send(RuntimeCommand::Shutdown);
     drop(bridge);

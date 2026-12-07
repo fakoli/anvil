@@ -4,13 +4,16 @@ use crate::agentic_strip::DraftProposal;
 use crate::cas_modal::CasModalState;
 use crate::editor::{EditorFocusField, PrdDraft, RightPaneTab, TaskDraft};
 use crate::hosts::HostSwitcherState;
+use crate::overseer::{
+    BundleCheckpointModalState, BundleCreateModalState, PrdCreateModalState, ScoreModalState,
+};
 use crate::settings::SettingsModalState;
 use crate::theme::{DesignSystem, ThemeId, ThemePalette};
 use anvil_client::{
     BundlesResponseV2, CatalogResponseV2, ClaimTelemetryV2, ConflictsResponseV2,
     ExecutionStatusResponseV2, FrontierEventV2, FrontierUpdate, InboxResponseV2,
     MergeCheckResponseV2, PrdDocumentResponseV2, RepositorySnapshotResponseV2,
-    TaskInspectionResponseV2,
+    ScoreExpansionCandidateV2, ScoreJobStateV2, ScoreJobStatusV2, TaskInspectionResponseV2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -273,6 +276,11 @@ pub enum PaletteAction {
     OpenPrdEditor,
     OpenSettings,
     OpenHostManager,
+    OpenScorePanel,
+    OpenCreatePrd,
+    PreviewPlan,
+    PreviewPromoteReady,
+    OpenCreateBundle,
     SwitchHost(String),
 }
 
@@ -331,6 +339,12 @@ pub struct AppState {
     pub host_switcher: HostSwitcherState,
     pub host_dropdown_open: bool,
     pub pending_host_switch: bool,
+    pub score_jobs: Vec<ScoreJobStatusV2>,
+    pub active_score_job: Option<ScoreJobStatusV2>,
+    pub score_modal: ScoreModalState,
+    pub prd_create_modal: PrdCreateModalState,
+    pub bundle_create_modal: BundleCreateModalState,
+    pub bundle_checkpoint_modal: BundleCheckpointModalState,
 }
 
 impl AppState {
@@ -384,6 +398,12 @@ impl AppState {
             host_switcher: HostSwitcherState::default(),
             host_dropdown_open: false,
             pending_host_switch: false,
+            score_jobs: Vec::new(),
+            active_score_job: None,
+            score_modal: ScoreModalState::default(),
+            prd_create_modal: PrdCreateModalState::default(),
+            bundle_create_modal: BundleCreateModalState::default(),
+            bundle_checkpoint_modal: BundleCheckpointModalState::default(),
         }
     }
 
@@ -541,6 +561,68 @@ impl AppState {
         self.decision_inputs.clear();
         self.active_decision_id = None;
         self.settings = SettingsModalState::default();
+        self.score_jobs.clear();
+        self.active_score_job = None;
+        self.score_modal = ScoreModalState::default();
+        self.prd_create_modal = PrdCreateModalState::default();
+        self.bundle_create_modal = BundleCreateModalState::default();
+        self.bundle_checkpoint_modal = BundleCheckpointModalState::default();
+    }
+
+    pub fn is_any_modal_open(&self) -> bool {
+        self.palette_open
+            || self.cas_modal.is_some()
+            || self.settings.is_open
+            || self.host_switcher.modal.is_open
+            || self.score_modal.is_open
+            || self.prd_create_modal.is_open
+            || self.bundle_create_modal.is_open
+            || self.bundle_checkpoint_modal.is_open
+    }
+
+    pub fn apply_score_job_status(&mut self, job: ScoreJobStatusV2) {
+        if self.selected_repo_id.as_deref() != Some(job.repository_id.as_str()) {
+            return;
+        }
+        if let Some(pos) = self.score_jobs.iter().position(|j| j.job_id == job.job_id) {
+            self.score_jobs[pos] = job.clone();
+        } else {
+            self.score_jobs.insert(0, job.clone());
+        }
+        self.active_score_job = Some(job.clone());
+        match job.state {
+            ScoreJobStateV2::Succeeded => {
+                self.last_error = None;
+                self.status_notice = Some(format!(
+                    "Scored {} task(s) via {} ({} expansion candidate(s))",
+                    job.scored_count,
+                    job.provider_used.as_deref().unwrap_or("scorer"),
+                    job.expansion_queue.len()
+                ));
+            }
+            ScoreJobStateV2::Failed => {
+                self.last_error = Some(
+                    job.error_message
+                        .unwrap_or_else(|| "Score job failed".to_string()),
+                );
+            }
+            ScoreJobStateV2::Queued | ScoreJobStateV2::Running => {
+                self.status_notice = Some(format!("Score job {} queued...", &job.job_id[..job.job_id.len().min(8)]));
+            }
+        }
+    }
+
+    pub fn latest_expansion_queue(&self) -> &[ScoreExpansionCandidateV2] {
+        if let Some(job) = &self.active_score_job
+            && (job.state == ScoreJobStateV2::Succeeded || !job.expansion_queue.is_empty())
+        {
+            return &job.expansion_queue;
+        }
+        self.score_jobs
+            .iter()
+            .find(|j| j.state == ScoreJobStateV2::Succeeded)
+            .map(|j| j.expansion_queue.as_slice())
+            .unwrap_or(&[])
     }
 
     pub fn toggle_palette(&mut self) {
@@ -626,6 +708,11 @@ impl AppState {
                 self.connection_status = ConnectionStatus::Connected;
                 self.latest_frontier = Some(event);
                 changed
+            }
+            FrontierUpdate::ScoreJob(job) => {
+                let finished = job.state == ScoreJobStateV2::Succeeded;
+                self.apply_score_job_status(*job);
+                finished
             }
         }
     }
@@ -1007,6 +1094,31 @@ impl AppState {
                 label: "PRD: Edit Active PRD".into(),
                 subtitle: "Open PRD markdown & decisions in Right Pane".into(),
                 action: PaletteAction::OpenPrdEditor,
+            },
+            PaletteItem {
+                label: "PRD: Create Named PRD".into(),
+                subtitle: "Scaffold a new PRD via Preview -> Confirm".into(),
+                action: PaletteAction::OpenCreatePrd,
+            },
+            PaletteItem {
+                label: "PRD: Plan Active PRD".into(),
+                subtitle: "Generate features, drafted tasks, and conflict groups".into(),
+                action: PaletteAction::PreviewPlan,
+            },
+            PaletteItem {
+                label: "Tasks: Score & Expansion Queue".into(),
+                subtitle: "Score task complexity deterministically or via harness".into(),
+                action: PaletteAction::OpenScorePanel,
+            },
+            PaletteItem {
+                label: "Tasks: Promote Drafted to Ready".into(),
+                subtitle: "Run review-tasks to promote eligible drafted tasks".into(),
+                action: PaletteAction::PreviewPromoteReady,
+            },
+            PaletteItem {
+                label: "Bundles: Create Execution Bundle".into(),
+                subtitle: "Group related tasks into a bounded coordination bundle".into(),
+                action: PaletteAction::OpenCreateBundle,
             },
             PaletteItem {
                 label: "Settings: Global Settings & Harnesses".into(),

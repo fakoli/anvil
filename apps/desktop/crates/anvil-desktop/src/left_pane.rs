@@ -39,7 +39,7 @@ pub fn render_left_pane(
             LeftViewMode::Graph => render_graph_view(state, palette, cx),
         },
         ActiveLens::Inbox => render_inbox_lens(state, palette, cx),
-        ActiveLens::Bundles => render_bundles_lens(state, palette),
+        ActiveLens::Bundles => render_bundles_lens(state, palette, cx),
         ActiveLens::Claims => render_claims_lens(state, palette, cx),
         ActiveLens::Frontier => render_frontier_lens(state, palette),
     };
@@ -237,29 +237,125 @@ fn render_repo_prd_strip(
                 )
                 .child(
                     div()
-                        .id("edit-prd-btn")
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(palette.radius_px))
-                        .border_1()
-                        .border_color(if state.editing_prd {
-                            palette.accent
-                        } else {
-                            palette.border_subtle
-                        })
-                        .bg(if state.editing_prd {
-                            palette.accent_soft
-                        } else {
-                            palette.bg_card
-                        })
-                        .text_size(px(state.design.typography.xs))
-                        .text_color(palette.ink_primary)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|shell, _, _, cx| shell.open_prd_editor(cx)),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .id("create-prd-btn")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(palette.radius_px))
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .bg(palette.bg_card)
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_primary)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|shell, _, _, cx| shell.open_prd_create_modal(cx)),
+                                )
+                                .child("+ PRD"),
                         )
-                        .child("Edit PRD"),
+                        .child(
+                            div()
+                                .id("plan-prd-btn")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(palette.radius_px))
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .bg(palette.bg_card)
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_primary)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|shell, _, _, cx| shell.request_plan_preview(cx)),
+                                )
+                                .child("Plan"),
+                        )
+                        .child(
+                            div()
+                                .id("score-tasks-btn")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(palette.radius_px))
+                                .border_1()
+                                .border_color(if state.score_modal.is_open {
+                                    palette.accent
+                                } else {
+                                    palette.border_subtle
+                                })
+                                .bg(if state.score_modal.is_open {
+                                    palette.accent_soft
+                                } else {
+                                    palette.bg_card
+                                })
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_primary)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|shell, _, _, cx| shell.open_score_modal(cx)),
+                                )
+                                .child({
+                                    let exp_len = state.latest_expansion_queue().len();
+                                    if exp_len > 0 {
+                                        format!("Score ({exp_len})")
+                                    } else {
+                                        "Score".to_string()
+                                    }
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("review-tasks-btn")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(palette.radius_px))
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .bg(palette.bg_card)
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_primary)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|shell, _, _, cx| {
+                                        shell.request_review_tasks_preview(cx);
+                                    }),
+                                )
+                                .child("Promote Ready"),
+                        )
+                        .child(
+                            div()
+                                .id("edit-prd-btn")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(palette.radius_px))
+                                .border_1()
+                                .border_color(if state.editing_prd {
+                                    palette.accent
+                                } else {
+                                    palette.border_subtle
+                                })
+                                .bg(if state.editing_prd {
+                                    palette.accent_soft
+                                } else {
+                                    palette.bg_card
+                                })
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_primary)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|shell, _, _, cx| shell.open_prd_editor(cx)),
+                                )
+                                .child("Edit PRD"),
+                        ),
                 ),
         )
         .child(view_pills)
@@ -1022,25 +1118,96 @@ fn render_inbox_lens(
     list.into_any_element()
 }
 
-fn render_bundles_lens(state: &AppState, palette: &ThemePalette) -> AnyElement {
+fn render_bundles_lens(
+    state: &AppState,
+    palette: &ThemePalette,
+    cx: &mut Context<WorkbenchShell>,
+) -> AnyElement {
+    let mut stack = div().flex().flex_col().gap(px(state.design.spacing.sm)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.ink_muted)
+                    .child(
+                        state
+                            .bundles
+                            .as_ref()
+                            .map(|b| format!("{} execution bundle(s)", b.plans.len()))
+                            .unwrap_or_else(|| "Loading execution bundles...".to_string()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("create-bundle-btn")
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(palette.radius_px))
+                    .border_1()
+                    .border_color(palette.accent)
+                    .bg(palette.accent_soft)
+                    .text_size(px(state.design.typography.xs))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.ink_primary)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|shell, _, _, cx| shell.open_bundle_create_modal(cx)),
+                    )
+                    .child("+ Create Bundle"),
+            ),
+    );
+
     let Some(bundles) = &state.bundles else {
-        return render_empty_box("No bundle snapshot loaded yet.", palette);
+        return stack
+            .child(render_empty_box("No bundle snapshot loaded yet.", palette))
+            .into_any_element();
     };
     if bundles.plans.is_empty() {
-        return render_empty_box("No execution bundles planned for this repository.", palette);
+        return stack
+            .child(render_empty_box(
+                "No execution bundles planned for this repository.",
+                palette,
+            ))
+            .into_any_element();
     }
-    let mut list = div().flex().flex_col().gap(px(state.design.spacing.sm));
-    for plan in &bundles.plans {
+    for (idx, plan) in bundles.plans.iter().enumerate() {
         let id = plan
-            .get("id")
+            .get("bundle_id")
+            .or_else(|| plan.get("id"))
             .and_then(|v| v.as_str())
-            .unwrap_or("bundle");
+            .unwrap_or("bundle")
+            .to_string();
         let status = plan
             .get("status")
             .and_then(|v| v.as_str())
             .unwrap_or("planned");
-        list = list.child(
+        let task_list = plan
+            .get("members")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("task_id").and_then(|v| v.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                plan.get("task_ids").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+            })
+            .unwrap_or_default();
+        let ckpt_id = id.clone();
+        stack = stack.child(
             div()
+                .id(("bundle-card", idx))
                 .p(px(state.design.spacing.sm))
                 .rounded(px(palette.radius_px))
                 .border_1()
@@ -1049,21 +1216,63 @@ fn render_bundles_lens(state: &AppState, palette: &ThemePalette) -> AnyElement {
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(8.0))
                 .child(
                     div()
-                        .text_size(px(state.design.typography.base))
-                        .text_color(palette.ink_primary)
-                        .child(id.to_string()),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.base))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink_primary)
+                                .child(id.clone()),
+                        )
+                        .when(!task_list.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(state.design.typography.xs))
+                                    .text_color(palette.ink_secondary)
+                                    .child(format!("Tasks: {task_list}")),
+                            )
+                        }),
                 )
                 .child(
                     div()
-                        .text_size(px(state.design.typography.xs))
-                        .text_color(palette.ink_muted)
-                        .child(status.to_string()),
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_muted)
+                                .child(status.to_string()),
+                        )
+                        .child(
+                            div()
+                                .id(("bundle-checkpoint-btn", idx))
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(palette.radius_px))
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .bg(palette.bg_elevated)
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_primary)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |shell, _, _, cx| {
+                                        shell.open_bundle_checkpoint_modal(ckpt_id.clone(), cx);
+                                    }),
+                                )
+                                .child("Checkpoint"),
+                        ),
                 ),
         );
     }
-    list.into_any_element()
+    stack.into_any_element()
 }
 
 fn render_claims_lens(

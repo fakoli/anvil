@@ -1,5 +1,5 @@
-use anvil_client::{AnvilClientConfig, PrdActionKind, TaskActionKind};
-use anvil_desktop::cas_modal::CasModalState;
+use anvil_client::{AnvilClientConfig, PrdActionKind, ScoreJobStateV2, TaskActionKind};
+use anvil_desktop::cas_modal::{CasModalState, CasPreviewTarget};
 use anvil_desktop::macos::{NotificationDispatcher, RecordingNotificationBackend};
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand};
 use anvil_desktop::state::{ActiveLens, AppState, ConnectionStatus, LeftViewMode};
@@ -561,6 +561,314 @@ async fn desktop_live_user_journeys_end_to_end(cx: &mut TestAppContext) {
             ThemeId::DraftingTable
         );
     });
+
+    // J10: Create Named PRD -> Revise -> Parse/Review/Approve -> Plan -> Score (Deterministic) -> Promote Ready
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_prd_create_modal(cx);
+            shell.state.update(cx, |s, _| {
+                s.prd_create_modal.prd_id = "payments-v2".into();
+                s.prd_create_modal.title = "Payments V2".into();
+                s.prd_create_modal.summary = "Ledger settlement module".into();
+            });
+            shell.request_prd_create_preview(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "payments-v2 create preview modal ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::PrdCreate { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "payments-v2 PRD created and active",
+        |s| {
+            s.cas_modal.is_none()
+                && s.selected_prd_id == "payments-v2"
+                && s.active_prd.as_ref().is_some_and(|p| p.prd_id == "payments-v2")
+        },
+    )
+    .await;
+
+    // Revise payments-v2 markdown with F001 + T001, then Parse -> Review -> Approve -> Plan -> Score -> Promote Ready
+    let payments_md = "\
+# Project: Payments V2
+
+## Summary
+Ledger settlement module.
+
+## Goals
+- Provide deterministic ledger checks.
+
+## Requirements
+- R001: Verify ledger balances cleanly.
+
+## Features
+### F001: Ledger Core
+**Requirements:** R001
+
+## Tasks
+### T001: Implement balance check
+**Feature:** F001
+**Priority:** high
+**Likely files:** src/math_ops.py
+
+Check ledger balances cleanly.
+
+**Acceptance criteria:**
+- Returns accurate balance
+
+**Verification:**
+- `python3 -m unittest discover -s tests`
+";
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.state.update(cx, |s, _| {
+                if let Some(pd) = &mut s.prd_draft {
+                    pd.markdown = payments_md.to_string();
+                    pd.dirty = true;
+                }
+            });
+            shell.save_active_draft(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "payments-v2 markdown saved",
+        |s| {
+            !s.save_in_flight
+                && s.active_prd
+                    .as_ref()
+                    .is_some_and(|p| p.prd_id == "payments-v2" && p.revision >= 2)
+        },
+    )
+    .await;
+
+    for action in [PrdActionKind::Review, PrdActionKind::Approve] {
+        cx.update(|app| {
+            shell_entity.update(app, |shell, cx| {
+                shell.open_prd_action_preview(action, None, cx);
+            });
+        });
+        pump_until(
+            cx,
+            &shell_entity,
+            &bridge,
+            Duration::from_secs(10),
+            "PRD action preview ready",
+            |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::PrdAction { .. })),
+        )
+        .await;
+        cx.update(|app| {
+            shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+        });
+        pump_until(
+            cx,
+            &shell_entity,
+            &bridge,
+            Duration::from_secs(10),
+            "PRD action confirmed",
+            |s| s.cas_modal.is_none() && s.last_error.is_none(),
+        )
+        .await;
+    }
+
+    // Plan payments-v2
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.request_plan_preview(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "plan preview ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::Plan { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "payments-v2 planned T001 drafted",
+        |s| {
+            s.cas_modal.is_none()
+                && s.last_error.is_none()
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.task_id == "T001" && t.status == "drafted")
+        },
+    )
+    .await;
+
+    // Score payments-v2 deterministically -> queued 202 -> Succeeded
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_score_modal(cx);
+            shell.set_score_mode(false, None, cx);
+            shell.request_score_preview(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "score preview ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::Score { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(15),
+        "deterministic score job completed",
+        |s| {
+            s.cas_modal.is_none()
+                && s.last_error.is_none()
+                && s.active_score_job
+                    .as_ref()
+                    .is_some_and(|j| j.state == ScoreJobStateV2::Succeeded && j.scored_count >= 1)
+        },
+    )
+    .await;
+
+    // Promote Ready (review-tasks) on payments-v2
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.request_review_tasks_preview(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "promote ready preview ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::ReviewTasks { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "payments-v2 T001 promoted to ready",
+        |s| {
+            s.cas_modal.is_none()
+                && s.last_error.is_none()
+                && s.tasks_for_active_prd()
+                    .iter()
+                    .any(|t| t.task_id == "T001" && t.status == "ready")
+        },
+    )
+    .await;
+
+    // J11: Bundles lens Create Bundle B:001 on payments-v2 ready task T001 -> Checkpoint Bundle
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.switch_lens(ActiveLens::Bundles, cx);
+            shell.open_bundle_create_modal(cx);
+            shell.state.update(cx, |s, _| {
+                s.bundle_create_modal.bundle_id = "B:001".into();
+                s.bundle_create_modal.selected_task_ids.clear();
+                s.bundle_create_modal.selected_task_ids.insert("T001".into());
+            });
+            shell.request_bundle_create_preview(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "bundle create preview ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::BundleCreate { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "bundle B:001 created",
+        |s| {
+            s.cas_modal.is_none()
+                && s.last_error.is_none()
+                && s.bundles.as_ref().is_some_and(|b| {
+                    b.plans.iter().any(|p| {
+                        p.get("bundle_id")
+                            .or_else(|| p.get("id"))
+                            .and_then(|v| v.as_str())
+                            == Some("B:001")
+                    })
+                })
+        },
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_bundle_checkpoint_modal("B:001".into(), cx);
+            shell.state.update(cx, |s, _| {
+                s.bundle_checkpoint_modal.commit_sha = "abcdef123456".into();
+                s.bundle_checkpoint_modal.pr_url = "https://example.test/pr/1".into();
+            });
+            shell.request_bundle_checkpoint_preview(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "bundle checkpoint preview ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::BundleCheckpoint { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "bundle B:001 checkpointed",
+        |s| {
+            s.cas_modal.is_none()
+                && s.last_error.is_none()
+                && s.status_notice
+                    .as_deref()
+                    .is_some_and(|n| n.contains("Checkpointed bundle B:001"))
+        },
+    )
+    .await;
 
     bridge.send(RuntimeCommand::Shutdown);
 }

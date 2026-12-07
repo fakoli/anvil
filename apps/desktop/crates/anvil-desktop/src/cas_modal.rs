@@ -4,8 +4,8 @@ use crate::state::AppState;
 use crate::theme::ThemePalette;
 use crate::WorkbenchShell;
 use anvil_client::{
-    CloseResolution, ExecutionPreviewOperation, PrdActionKind, PreviewResolutionV2,
-    TaskActionKind,
+    CloseResolution, ExecutionPreviewOperation, LlmProviderNameV2, LlmReasoningEffortV2,
+    PrdActionKind, PreviewResolutionV2, TaskActionKind,
 };
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, ParentElement, Styled, div,
@@ -46,6 +46,54 @@ pub enum CasPreviewTarget {
         task_id: String,
         claim_id: Option<String>,
         lease_minutes: Option<u64>,
+    },
+    Score {
+        repository_id: String,
+        prd_id: Option<String>,
+        all_prds: bool,
+        task_id: Option<String>,
+        rescore: bool,
+        use_llm: bool,
+        provider: Option<LlmProviderNameV2>,
+        model: Option<String>,
+        reasoning_effort: Option<LlmReasoningEffortV2>,
+    },
+    Plan {
+        repository_id: String,
+        prd_id: Option<String>,
+        expected_prd_revision: Option<u64>,
+        expected_source_digest: Option<String>,
+        use_llm: bool,
+        provider: Option<LlmProviderNameV2>,
+        model: Option<String>,
+        reasoning_effort: Option<LlmReasoningEffortV2>,
+        propose_bundles: bool,
+    },
+    ReviewTasks {
+        repository_id: String,
+        prd_id: Option<String>,
+        all_prds: bool,
+        task_ids: Option<Vec<String>>,
+    },
+    PrdCreate {
+        repository_id: String,
+        prd_id: String,
+        title: Option<String>,
+        summary: Option<String>,
+        markdown: Option<String>,
+    },
+    BundleCreate {
+        repository_id: String,
+        bundle_id: String,
+        prd_id: String,
+        task_ids: Vec<String>,
+        coordinator: Option<String>,
+    },
+    BundleCheckpoint {
+        repository_id: String,
+        bundle_id: String,
+        commit_sha: Option<String>,
+        pr_url: Option<String>,
     },
 }
 

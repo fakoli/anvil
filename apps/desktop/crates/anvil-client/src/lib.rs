@@ -441,16 +441,18 @@ impl AnvilClient {
         after_bundle_id: Option<&str>,
     ) -> Result<BundlesResponseV2, AnvilClientError> {
         let repo = assert_valid_repo_id(repository_id)?;
-        let mut qs = url::form_urlencoded::Serializer::new(String::new());
-        if let Some(p) = prd_id {
-            assert_valid_prd_or_task_id("prd_id", p)?;
-            qs.append_pair("prd_id", p);
-        }
-        if let Some(b) = after_bundle_id {
-            assert_valid_bundle_id(b)?;
-            qs.append_pair("after_bundle_id", b);
-        }
-        let query = qs.finish();
+        let query = {
+            let mut qs = url::form_urlencoded::Serializer::new(String::new());
+            if let Some(p) = prd_id {
+                assert_valid_prd_or_task_id("prd_id", p)?;
+                qs.append_pair("prd_id", p);
+            }
+            if let Some(b) = after_bundle_id {
+                assert_valid_bundle_id(b)?;
+                qs.append_pair("after_bundle_id", b);
+            }
+            qs.finish()
+        };
         let path = if query.is_empty() {
             format!("/api/v2/repositories/{repo}/bundles")
         } else {
@@ -716,6 +718,183 @@ impl AnvilClient {
         let task = assert_valid_prd_or_task_id("task_id", task_id)?;
         self.post_json(
             &format!("/api/v2/repositories/{repo}/tasks/{prd}/{task}/claim/renew/confirm"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn get_score_jobs(
+        &self,
+        repository_id: &str,
+    ) -> Result<ScoreJobListResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.get_json(&format!("/api/v2/repositories/{repo}/score/jobs"))
+            .await
+    }
+
+    pub async fn get_score_job(
+        &self,
+        repository_id: &str,
+        job_id: &str,
+    ) -> Result<ScoreJobStatusV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let job = assert_valid_prd_or_task_id("job_id", job_id)?;
+        self.get_json(&format!("/api/v2/repositories/{repo}/score/jobs/{job}"))
+            .await
+    }
+
+    pub async fn preview_score(
+        &self,
+        repository_id: &str,
+        body: &ScorePreviewRequestV2,
+    ) -> Result<PreviewResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(&format!("/api/v2/repositories/{repo}/score/preview"), body)
+            .await
+    }
+
+    pub async fn confirm_score(
+        &self,
+        repository_id: &str,
+        body: &ScoreConfirmRequestV2,
+    ) -> Result<ScoreJobStatusV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(&format!("/api/v2/repositories/{repo}/score/confirm"), body)
+            .await
+    }
+
+    pub async fn preview_plan(
+        &self,
+        repository_id: &str,
+        body: &PlanPreviewRequestV2,
+    ) -> Result<PreviewResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(&format!("/api/v2/repositories/{repo}/plan/preview"), body)
+            .await
+    }
+
+    pub async fn confirm_plan(
+        &self,
+        repository_id: &str,
+        body: &PlanConfirmRequestV2,
+    ) -> Result<PlanOutcomeV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(&format!("/api/v2/repositories/{repo}/plan/confirm"), body)
+            .await
+    }
+
+    pub async fn preview_review_tasks(
+        &self,
+        repository_id: &str,
+        body: &ReviewTasksPreviewRequestV2,
+    ) -> Result<PreviewResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/review-tasks/preview"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn confirm_review_tasks(
+        &self,
+        repository_id: &str,
+        body: &ReviewTasksConfirmRequestV2,
+    ) -> Result<ReviewTasksOutcomeV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/review-tasks/confirm"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn preview_prd_create(
+        &self,
+        repository_id: &str,
+        body: &PrdCreatePreviewRequestV2,
+    ) -> Result<PreviewResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let prd = assert_valid_prd_or_task_id("prd_id", &body.prd_id)?;
+        if matches!(prd.to_ascii_lowercase().as_str(), "create" | "prd") {
+            return Err(AnvilClientError::InvalidIdentifier {
+                field: "prd_id",
+                value: body.prd_id.clone(),
+            });
+        }
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/prds/create/preview"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn confirm_prd_create(
+        &self,
+        repository_id: &str,
+        body: &PrdCreateConfirmRequestV2,
+    ) -> Result<PrdDocumentResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/prds/create/confirm"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn preview_bundle_create(
+        &self,
+        repository_id: &str,
+        body: &BundleCreatePreviewRequestV2,
+    ) -> Result<PreviewResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        assert_valid_bundle_id(&body.bundle_id)?;
+        assert_valid_prd_or_task_id("prd_id", &body.prd_id)?;
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/bundles/create/preview"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn confirm_bundle_create(
+        &self,
+        repository_id: &str,
+        body: &BundleCreateConfirmRequestV2,
+    ) -> Result<BundleCreateOutcomeV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/bundles/create/confirm"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn preview_bundle_checkpoint(
+        &self,
+        repository_id: &str,
+        bundle_id: &str,
+        body: &BundleCheckpointPreviewRequestV2,
+    ) -> Result<PreviewResponseV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let bundle = assert_valid_bundle_id(bundle_id)?.replace(':', "%3A");
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/bundles/{bundle}/checkpoint/preview"),
+            body,
+        )
+        .await
+    }
+
+    pub async fn confirm_bundle_checkpoint(
+        &self,
+        repository_id: &str,
+        bundle_id: &str,
+        body: &BundleCheckpointConfirmRequestV2,
+    ) -> Result<BundleCheckpointOutcomeV2, AnvilClientError> {
+        let repo = assert_valid_repo_id(repository_id)?;
+        let bundle = assert_valid_bundle_id(bundle_id)?.replace(':', "%3A");
+        self.post_json(
+            &format!("/api/v2/repositories/{repo}/bundles/{bundle}/checkpoint/confirm"),
             body,
         )
         .await
