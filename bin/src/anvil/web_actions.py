@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import io
 import json
 import os
 import sqlite3
 import sys
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
@@ -15,14 +17,18 @@ from typing import Any
 
 from anvil.cli._helpers import (
     _DEFAULT_PRD_IDS,
+    PrdAmbiguityError,
     PrdSourceIngestError,
     _lease_manager_kwargs,
     _load_config_optional,
     _open_backend,
     _reap_stale_claims,
     _resolve_state_dir,
+    _scores_complete,
+    canonical_prd_id,
     ingest_prd_source_for_id,
     replace_prd_source_for_id,
+    resolve_prd_id,
     selected_prd_source_path,
 )
 from anvil.clock import SystemClock
@@ -1987,6 +1993,1550 @@ def execute_prd_action(
     raise WebError("invalid_action", "Unknown PRD action.")
 
 
+def _load_effective_config(
+    state_dir: Path,
+    project_name: str,
+    project_id: str,
+    repository: Repository,
+) -> Any:
+    from anvil.config import (
+        Config,
+        _normalize_config_aliases,
+        _read_yaml_mapping,
+        global_config_path,
+        load_merged_config,
+    )
+
+    config_path = state_dir / "config.yaml"
+    if config_path.exists():
+        try:
+            return load_merged_config(config_path)
+        except Exception as exc:
+            raise WebError(
+                "invalid_config",
+                _sanitize_message(
+                    f"Invalid project configuration: {exc}",
+                    repository,
+                    state_dir,
+                    fallback="Invalid project configuration.",
+                ),
+            ) from None
+
+    base = Config(project_name=project_name, project_id=project_id)
+    gpath = global_config_path()
+    if not gpath.exists():
+        return base
+    try:
+        mapping = _normalize_config_aliases(_read_yaml_mapping(gpath))
+    except Exception as exc:
+        raise WebError(
+            "invalid_config",
+            _sanitize_message(
+                f"Invalid global configuration: {exc}",
+                repository,
+                state_dir,
+                fallback="Invalid global configuration.",
+            ),
+        ) from None
+
+    updates: dict[str, Any] = {}
+    for key in (
+        "llm_provider",
+        "llm_allow_api",
+        "llm_model",
+        "llm_tier",
+        "llm_reasoning_effort",
+        "auto_expand",
+        "auto_expand_threshold",
+        "score_ceiling",
+        "bedrock_region",
+        "bedrock_profile",
+        "custom_base_url",
+        "custom_api_key_env",
+    ):
+        if key in mapping and mapping[key] is not None:
+            updates[key] = mapping[key]
+    if "auto_expand" in updates and not isinstance(updates["auto_expand"], bool):
+        updates.pop("auto_expand")
+    if "llm_allow_api" in updates and not isinstance(updates["llm_allow_api"], bool):
+        raise WebError("invalid_config", "llm_allow_api in global config must be a boolean.")
+    try:
+        return dataclasses.replace(base, **updates)
+    except (TypeError, ValueError) as exc:
+        raise WebError(
+            "invalid_config",
+            _sanitize_message(
+                f"Invalid global configuration: {exc}",
+                repository,
+                state_dir,
+                fallback="Invalid global configuration.",
+            ),
+        ) from None
+
+
+def _resolve_overseer_provider(
+    config: Any,
+    *,
+    use_llm: bool,
+    provider_name: str | None,
+    model_name: str | None,
+    reasoning_effort: str | None,
+    repository: Repository,
+    state_dir: Path,
+) -> tuple[Any | None, str | None]:
+    if not use_llm:
+        return None, None
+    from anvil.planning.llm_planner import PlannerProviderUnavailable, resolve_planner_provider
+
+    effective = config
+    if provider_name is not None:
+        if provider_name != effective.llm_provider and model_name is None:
+            effective = dataclasses.replace(
+                effective,
+                llm_provider=provider_name,
+                llm_model=None,
+                llm_tier=None,
+            )
+        else:
+            effective = dataclasses.replace(effective, llm_provider=provider_name)
+    if reasoning_effort is not None:
+        effective = dataclasses.replace(effective, llm_reasoning_effort=reasoning_effort)
+    try:
+        return resolve_planner_provider(effective, model_override=model_name)
+    except PlannerProviderUnavailable as exc:
+        raise WebError(
+            "provider_unavailable",
+            _sanitize_message(
+                str(exc),
+                repository,
+                state_dir,
+                fallback="Selected LLM provider is unavailable.",
+            ),
+        ) from None
+
+
+def _resolve_scope_prd(
+    backend: SqliteBackend,
+    *,
+    prd_id: str | None,
+    all_prds: bool,
+    repository: Repository,
+    state_dir: Path,
+) -> str | None:
+    if all_prds:
+        return None
+    try:
+        resolved = canonical_prd_id(resolve_prd_id(backend, prd_id))
+    except PrdAmbiguityError as exc:
+        raise WebError(
+            "prd_ambiguous",
+            _sanitize_message(str(exc), repository, state_dir, fallback="Ambiguous PRD selection."),
+        ) from None
+    if backend.get_prd(resolved) is None:
+        raise WebError("prd_not_found", "Selected PRD was not found in state.")
+    return resolved
+
+
+def _lookup_scoped_task(
+    backend: SqliteBackend,
+    *,
+    scoped_prd_id: str | None,
+    task_id: str,
+) -> Task:
+    if ":" in task_id:
+        task = backend.get_task(task_id)
+        if task is None or (scoped_prd_id is not None and task.prd_id != scoped_prd_id):
+            raise WebError("task_not_found", "Task was not found in the selected PRD.")
+        return task
+    lookup_id = (
+        task_id
+        if scoped_prd_id is None or scoped_prd_id in _DEFAULT_PRD_IDS
+        else f"{scoped_prd_id}:{task_id}"
+    )
+    task = backend.get_task(lookup_id)
+    if task is None:
+        raise WebError("task_not_found", "Task was not found in the selected PRD.")
+    return task
+
+
+def preview_score_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    _ = actor
+    prd_id = request.get("prd_id")
+    all_prds = bool(request.get("all_prds", False))
+    task_id = request.get("task_id")
+    rescore = bool(request.get("rescore", False))
+    use_llm = bool(request.get("use_llm", False))
+    provider_name = request.get("provider")
+    model_name = request.get("model")
+    reasoning_effort = request.get("reasoning_effort")
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    with _read_backend(repository) as (backend, _, __):
+        project = backend.get_project()
+        assert project is not None
+        scoped_prd_id = _resolve_scope_prd(
+            backend,
+            prd_id=prd_id,
+            all_prds=all_prds,
+            repository=repository,
+            state_dir=state_dir,
+        )
+        config = _load_effective_config(state_dir, project.name, project.id, repository)
+        _, provider_slug = _resolve_overseer_provider(
+            config,
+            use_llm=use_llm,
+            provider_name=provider_name,
+            model_name=model_name,
+            reasoning_effort=reasoning_effort,
+            repository=repository,
+            state_dir=state_dir,
+        )
+        if task_id is not None:
+            task = _lookup_scoped_task(backend, scoped_prd_id=scoped_prd_id, task_id=str(task_id))
+            tasks_to_score = [task]
+            resolved_task_id: str | None = task.id
+        else:
+            all_tasks = backend.list_tasks(prd_id=scoped_prd_id)
+            tasks_to_score = [
+                t for t in all_tasks if rescore or not _scores_complete(t)
+            ]
+            resolved_task_id = None
+
+    scope_label = (
+        f"Task {resolved_task_id}"
+        if resolved_task_id is not None
+        else ("All PRDs" if all_prds else f"PRD {scoped_prd_id}")
+    )
+    mode_label = (
+        f"LLM-augmented ({provider_slug})"
+        if use_llm and provider_slug
+        else "Deterministic heuristic"
+    )
+    details = [
+        f"Scope: {scope_label}",
+        f"Tasks queued for scoring: {len(tasks_to_score)}",
+        f"Mode: {mode_label}",
+    ]
+    if model_name:
+        details.append(f"Model override: {model_name}")
+    if reasoning_effort:
+        details.append(f"Reasoning effort: {reasoning_effort}")
+    if not tasks_to_score:
+        details.append("All tasks in scope already have complete scores.")
+
+    return {
+        "title": "Score tasks",
+        "details": [item[:8192] for item in details],
+        "requires_reason": False,
+        "resolutions": [],
+        "requires_confirmation": True,
+        "binding": {
+            "kind": "score",
+            "prd_id": scoped_prd_id,
+            "all_prds": all_prds,
+            "task_id": resolved_task_id,
+            "rescore": rescore,
+            "use_llm": use_llm,
+            "provider": provider_name,
+            "model": model_name,
+            "reasoning_effort": reasoning_effort,
+        },
+    }
+
+
+def execute_score_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.config import DEFAULT_AUTO_EXPAND_THRESHOLD
+    from anvil.planning.scoring import (
+        IncompleteScoreError,
+        build_recursive_expansion_queue,
+        require_complete_score,
+        score_task,
+    )
+
+    binding = request["binding"]
+    scoped_prd_id: str | None = binding.get("prd_id")
+    all_prds = bool(binding.get("all_prds", False))
+    task_id: str | None = binding.get("task_id")
+    rescore = bool(binding.get("rescore", False))
+    use_llm = bool(binding.get("use_llm", False))
+    provider_name = binding.get("provider")
+    model_name = binding.get("model")
+    reasoning_effort = binding.get("reasoning_effort")
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    with _read_backend(repository) as (backend, _, __):
+        project = backend.get_project()
+        assert project is not None
+        if not all_prds and scoped_prd_id is not None and backend.get_prd(scoped_prd_id) is None:
+            raise WebError("prd_not_found", "Selected PRD was not found in state.")
+        config = _load_effective_config(state_dir, project.name, project.id, repository)
+        provider, provider_used = _resolve_overseer_provider(
+            config,
+            use_llm=use_llm,
+            provider_name=provider_name,
+            model_name=model_name,
+            reasoning_effort=reasoning_effort,
+            repository=repository,
+            state_dir=state_dir,
+        )
+        if task_id is not None:
+            task = _lookup_scoped_task(backend, scoped_prd_id=scoped_prd_id, task_id=task_id)
+            tasks_to_score = [task]
+        else:
+            all_tasks = backend.list_tasks(prd_id=scoped_prd_id)
+            tasks_to_score = [
+                t for t in all_tasks if rescore or not _scores_complete(t)
+            ]
+
+    auto_expand = config.auto_expand if config is not None else True
+    expand_threshold = (
+        config.auto_expand_threshold if config is not None else DEFAULT_AUTO_EXPAND_THRESHOLD
+    )
+
+    if not tasks_to_score:
+        with _read_backend(repository) as (backend, _, __):
+            queue = (
+                build_recursive_expansion_queue(
+                    backend.list_tasks(prd_id=scoped_prd_id), threshold=expand_threshold
+                )
+                if auto_expand
+                else []
+            )
+        return {
+            "prd_id": scoped_prd_id,
+            "all_prds": all_prds,
+            "count": 0,
+            "scored_task_ids": [],
+            "provider_used": provider_used,
+            "expansion_queue": [c._asdict() for c in queue],
+        }
+
+    # Compute LLM / deterministic scores outside SQLite lock so concurrent writes stay responsive.
+    scored_tasks: list[tuple[Task, Any]] = []
+    for task in tasks_to_score:
+        try:
+            computed = require_complete_score(score_task(task, provider=provider))
+        except IncompleteScoreError as exc:
+            raise WebError(
+                "score_incomplete",
+                _sanitize_message(
+                    str(exc), repository, state_dir, fallback="Incomplete task score."
+                ),
+            ) from None
+        scored_tasks.append((task, computed))
+
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            clock = SystemClock()
+            recorded_ids: list[str] = []
+            for task, computed_score in scored_tasks:
+                if backend.get_task(task.id) is None:
+                    raise WebError("task_not_found", f"Task '{task.id}' no longer exists.")
+                now = clock.now()
+                draft = EventDraft(
+                    timestamp=now,
+                    actor=actor,
+                    action="task.scored",
+                    target_kind="task",
+                    target_id=task.id,
+                    payload_json={
+                        "task_id": task.id,
+                        "scores": {
+                            "complexity": computed_score.complexity,
+                            "parallelizability": computed_score.parallelizability,
+                            "context_load": computed_score.context_load,
+                            "blast_radius": computed_score.blast_radius,
+                            "review_risk": computed_score.review_risk,
+                            "agent_suitability": computed_score.agent_suitability,
+                        },
+                        "explanation": computed_score.explanation,
+                    },
+                )
+                backend.append(draft)
+                recorded_ids.append(task.id)
+
+            expansion_queue = (
+                build_recursive_expansion_queue(
+                    backend.list_tasks(prd_id=scoped_prd_id), threshold=expand_threshold
+                )
+                if auto_expand
+                else []
+            )
+    finally:
+        backend.close()
+
+    return {
+        "prd_id": scoped_prd_id,
+        "all_prds": all_prds,
+        "count": len(recorded_ids),
+        "scored_task_ids": recorded_ids,
+        "provider_used": provider_used,
+        "expansion_queue": [c._asdict() for c in expansion_queue],
+    }
+
+
+def _collect_plan_warnings(parsed: Any) -> list[str]:
+    if not parsed.errors:
+        return []
+    from anvil.planning.diagnostics import format_parse_error, parse_diagnostic_report
+
+    report = parse_diagnostic_report(parsed.errors)
+    return [format_parse_error(err) for err in report.entries]
+
+
+def _unsafe_orphan_error(
+    backend: SqliteBackend,
+    classification: Any,
+    repository: Repository,
+    state_dir: Path,
+) -> WebError:
+    from anvil.planning._plan_helpers import orphan_prune_advice
+
+    advice = orphan_prune_advice(backend, classification, force_option="--prune-force")
+    active = {c.task_id: c for c in backend.list_active_claims()}
+    orphan_lines = [
+        f"{t.id} ({t.status.value}): {t.title}"
+        + (f" [claim {active[t.id].bundle_claim_id or active[t.id].id}]" if t.id in active else "")
+        for t in classification.unsafe_task_orphans
+    ]
+    message = (
+        f"{len(classification.unsafe_task_orphans)} orphan task(s) were removed from the PRD "
+        f"but have advanced past ready status: {'; '.join(orphan_lines)}. {advice}"
+    )
+    return WebError(
+        "unsafe_orphans",
+        _sanitize_message(
+            message, repository, state_dir, fallback="Unsafe orphan tasks block plan."
+        ),
+    )
+
+
+def preview_plan_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    _ = actor
+    from anvil.config import DEFAULT_BUNDLE_MAX_SERIAL_STAGES, DEFAULT_BUNDLE_MAX_TASKS
+    from anvil.planning._plan_helpers import classify_orphans, has_tasks_section
+    from anvil.planning.inference import (
+        BundlePlanningError,
+        PathIdentityError,
+        build_bundle_plan,
+        infer_conflict_groups,
+        infer_dependencies,
+    )
+    from anvil.planning.template import parse_prd
+    from anvil.state.models import TERMINAL_TASK_STATUSES
+
+    prd_id = request.get("prd_id")
+    expected_prd_revision = request.get("expected_prd_revision")
+    expected_source_digest = request.get("expected_source_digest")
+    use_llm = bool(request.get("use_llm", False))
+    no_llm = bool(request.get("no_llm", True))
+    provider_name = request.get("provider")
+    model_name = request.get("model")
+    reasoning_effort = request.get("reasoning_effort")
+    prune_force = bool(request.get("prune_force", False))
+    propose_bundles = bool(request.get("propose_bundles", False))
+    acknowledge_bundle_limits = bool(request.get("acknowledge_bundle_limits", False))
+    state_dir = _resolve_state_dir(Path(repository.root))
+    project_root = Path(repository.root)
+
+    with _read_backend(repository) as (backend, _, __):
+        project = backend.get_project()
+        assert project is not None
+        scope_prd_id = _resolve_scope_prd(
+            backend,
+            prd_id=prd_id,
+            all_prds=False,
+            repository=repository,
+            state_dir=state_dir,
+        )
+        assert scope_prd_id is not None
+        stored_prd = backend.get_prd(scope_prd_id)
+        assert stored_prd is not None
+        if expected_prd_revision is not None and stored_prd.revision != int(expected_prd_revision):
+            raise WebError("stale_preview", "PRD changed since last read. Refresh and try again.")
+        parse_prd_id = "prd" if scope_prd_id == "default" else scope_prd_id
+        try:
+            source = ingest_prd_source_for_id(state_dir, parse_prd_id)
+        except PrdSourceIngestError as exc:
+            raise WebError(
+                exc.code,
+                _sanitize_message(
+                    exc.message, repository, state_dir, fallback="PRD source unavailable."
+                ),
+            ) from None
+        if expected_source_digest is not None and source.source_sha256 != expected_source_digest:
+            raise WebError(
+                "stale_preview", "PRD source changed since last read. Refresh and try again."
+            )
+
+        config = _load_effective_config(state_dir, project.name, project.id, repository)
+        parsed = parse_prd(source.markdown, prd_id=parse_prd_id)
+        needs_backstop = (
+            len(parsed.tasks) == 0
+            and len(parsed.features) > 0
+            and not no_llm
+            and not has_tasks_section(source.markdown)
+        )
+        if no_llm and len(parsed.tasks) == 0 and len(parsed.features) > 0:
+            raise WebError(
+                "no_tasks",
+                "PRD has features but no tasks. "
+                "Author tasks under ## Tasks or enable LLM generation.",
+            )
+        _, provider_slug = _resolve_overseer_provider(
+            config,
+            use_llm=use_llm or needs_backstop,
+            provider_name=provider_name,
+            model_name=model_name,
+            reasoning_effort=reasoning_effort,
+            repository=repository,
+            state_dir=state_dir,
+        )
+
+        classification = classify_orphans(
+            backend.list_tasks(prd_id=scope_prd_id),
+            {t.id for t in parsed.tasks},
+            backend.list_features(prd_id=scope_prd_id),
+            {f.id for f in parsed.features},
+        )
+        if classification.unsafe_task_orphans and not prune_force:
+            raise _unsafe_orphan_error(backend, classification, repository, state_dir)
+
+        subset_ids = {t.id for t in parsed.tasks}
+        orphan_ids = {
+            t.id
+            for t in (classification.safe_task_orphans + classification.unsafe_task_orphans)
+        }
+        other_prd_tasks = [
+            t
+            for t in backend.list_tasks()
+            if (
+                t.id not in subset_ids
+                and t.id not in orphan_ids
+                and t.status not in TERMINAL_TASK_STATUSES
+            )
+        ]
+        try:
+            subset_with_deps = infer_dependencies(parsed.tasks, project_root=project_root)
+            _, conflict_groups = infer_conflict_groups(
+                subset_with_deps + other_prd_tasks,
+                project_root=project_root,
+            )
+            bundle_report = None
+            if propose_bundles:
+                bundle_report = build_bundle_plan(
+                    parsed.tasks,
+                    max_tasks=config.bundle_max_tasks if config else DEFAULT_BUNDLE_MAX_TASKS,
+                    max_serial_stages=(
+                        config.bundle_max_serial_stages
+                        if config
+                        else DEFAULT_BUNDLE_MAX_SERIAL_STAGES
+                    ),
+                    project_root=project_root,
+                )
+        except PathIdentityError as exc:
+            raise WebError(
+                "path_identity_error",
+                _sanitize_message(str(exc), repository, state_dir, fallback="Invalid task path."),
+            ) from None
+        except BundlePlanningError as exc:
+            raise WebError(
+                "invalid_bundle_graph",
+                _sanitize_message(
+                    str(exc), repository, state_dir, fallback="Invalid bundle graph."
+                ),
+            ) from None
+
+        if (
+            bundle_report is not None
+            and bundle_report.limit_breaches
+            and not acknowledge_bundle_limits
+        ):
+            raise WebError(
+                "bundle_limits_exceeded",
+                "Bundle execution wave exceeds configured throughput limits; "
+                "replan the graph or acknowledge bundle limits.",
+            )
+
+    details = [
+        f"Campaign: {scope_prd_id} (revision {stored_prd.revision})",
+        f"Parsed features: {len(parsed.features)}, tasks: {len(parsed.tasks)}",
+        f"Inferred conflict groups: {len(conflict_groups)}",
+    ]
+    if classification.safe_task_orphans or classification.unsafe_task_orphans:
+        details.append(
+            f"Orphan tasks to prune: "
+            f"{len(classification.safe_task_orphans) + len(classification.unsafe_task_orphans)}"
+        )
+    if bundle_report is not None:
+        details.append(f"Proposed bundles: {len(bundle_report.proposed_bundles)}")
+    if use_llm or needs_backstop:
+        details.append(f"LLM augmentation: {provider_slug or 'default'}")
+    warnings = _collect_plan_warnings(parsed)
+    if warnings:
+        details.append(f"Parse warnings: {len(warnings)}")
+
+    return {
+        "title": f"Plan PRD '{scope_prd_id}'",
+        "details": [item[:8192] for item in details],
+        "requires_reason": False,
+        "resolutions": [],
+        "requires_confirmation": True,
+        "binding": {
+            "kind": "plan",
+            "prd_id": scope_prd_id,
+            "parse_prd_id": parse_prd_id,
+            "expected_prd_revision": stored_prd.revision,
+            "expected_prd_source_sha256": stored_prd.source_sha256,
+            "expected_disk_source_sha256": source.source_sha256,
+            "use_llm": use_llm,
+            "no_llm": no_llm,
+            "provider": provider_name,
+            "model": model_name,
+            "reasoning_effort": reasoning_effort,
+            "prune_force": prune_force,
+            "propose_bundles": propose_bundles,
+            "acknowledge_bundle_limits": acknowledge_bundle_limits,
+        },
+    }
+
+
+def execute_plan_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.config import DEFAULT_BUNDLE_MAX_SERIAL_STAGES, DEFAULT_BUNDLE_MAX_TASKS
+    from anvil.planning._plan_helpers import (
+        build_prd_revision_draft,
+        build_prune_event_drafts,
+        classify_orphans,
+        emit_planning_batch,
+        has_tasks_section,
+        planning_refusal_text,
+    )
+    from anvil.planning.inference import (
+        BundlePlanningError,
+        InferenceResult,
+        PathIdentityError,
+        build_bundle_plan,
+        infer_conflict_groups,
+        infer_dependencies,
+    )
+    from anvil.planning.llm import LLMProviderError
+    from anvil.planning.llm_planner import TaskGenerationError, generate_tasks_markdown
+    from anvil.planning.scoring import preserve_unchanged_scores
+    from anvil.planning.template import parse_prd
+    from anvil.state.models import TERMINAL_TASK_STATUSES
+
+    binding = request["binding"]
+    scope_prd_id = str(binding["prd_id"])
+    parse_prd_id = str(binding["parse_prd_id"])
+    expected_prd_revision = int(binding["expected_prd_revision"])
+    expected_prd_source_sha256 = binding.get("expected_prd_source_sha256")
+    expected_disk_source_sha256 = str(binding["expected_disk_source_sha256"])
+    use_llm = bool(binding.get("use_llm", False))
+    no_llm = bool(binding.get("no_llm", True))
+    provider_name = binding.get("provider")
+    model_name = binding.get("model")
+    reasoning_effort = binding.get("reasoning_effort")
+    prune_force = bool(binding.get("prune_force", False))
+    propose_bundles = bool(binding.get("propose_bundles", False))
+    acknowledge_bundle_limits = bool(binding.get("acknowledge_bundle_limits", False))
+
+    state_dir = _resolve_state_dir(Path(repository.root))
+    project_root = Path(repository.root)
+
+    with _read_backend(repository) as (read_backend, _, __):
+        project = read_backend.get_project()
+        assert project is not None
+        stored_prd = read_backend.get_prd(scope_prd_id)
+        if (
+            stored_prd is None
+            or stored_prd.revision != expected_prd_revision
+            or stored_prd.source_sha256 != expected_prd_source_sha256
+        ):
+            raise WebError(
+                "stale_preview", "PRD changed since preview. Refresh and preview again."
+            )
+        try:
+            source = ingest_prd_source_for_id(state_dir, parse_prd_id)
+        except PrdSourceIngestError as exc:
+            raise WebError(
+                exc.code,
+                _sanitize_message(
+                    exc.message, repository, state_dir, fallback="PRD source unavailable."
+                ),
+            ) from None
+        if source.source_sha256 != expected_disk_source_sha256:
+            raise WebError(
+                "stale_preview", "PRD source changed since preview. Refresh and preview again."
+            )
+        config = _load_effective_config(state_dir, project.name, project.id, repository)
+
+    pre_parsed = parse_prd(source.markdown, prd_id=parse_prd_id)
+    needs_backstop = (
+        len(pre_parsed.tasks) == 0
+        and len(pre_parsed.features) > 0
+        and not no_llm
+        and not has_tasks_section(source.markdown)
+    )
+    if no_llm and len(pre_parsed.tasks) == 0 and len(pre_parsed.features) > 0:
+        raise WebError(
+            "no_tasks",
+            "PRD has features but no tasks. Author tasks under ## Tasks or enable LLM generation.",
+        )
+
+    provider, provider_used = _resolve_overseer_provider(
+        config,
+        use_llm=use_llm or needs_backstop,
+        provider_name=provider_name,
+        model_name=model_name,
+        reasoning_effort=reasoning_effort,
+        repository=repository,
+        state_dir=state_dir,
+    )
+
+    llm_generated_count = 0
+    if needs_backstop:
+        assert provider is not None
+        try:
+            gen_result = generate_tasks_markdown(
+                source.markdown,
+                pre_parsed.features,
+                provider=provider,
+                prd_id=parse_prd_id,
+            )
+        except (LLMProviderError, TaskGenerationError) as exc:
+            raise WebError(
+                "task_generation_failed",
+                _sanitize_message(
+                    str(exc), repository, state_dir, fallback="LLM task generation failed."
+                ),
+            ) from None
+        new_markdown = source.markdown.rstrip() + "\n\n" + gen_result.markdown.strip() + "\n"
+        prospective = parse_prd(new_markdown, prd_id=parse_prd_id, provider=provider)
+        try:
+            updated_source = replace_prd_source_for_id(
+                state_dir,
+                parse_prd_id,
+                expected_sha256=source.source_sha256,
+                markdown=new_markdown,
+            )
+        except PrdSourceIngestError as exc:
+            code = "stale_preview" if exc.code == "source_changed" else exc.code
+            raise WebError(
+                code,
+                _sanitize_message(
+                    exc.message, repository, state_dir, fallback="Could not update PRD source."
+                ),
+            ) from None
+        source = updated_source
+        parsed = prospective
+        llm_generated_count = len(parsed.tasks)
+        provider_used = gen_result.provider_used
+    else:
+        parsed = parse_prd(source.markdown, prd_id=parse_prd_id, provider=provider)
+
+    bundle_report = None
+    if propose_bundles:
+        try:
+            bundle_report = build_bundle_plan(
+                parsed.tasks,
+                max_tasks=config.bundle_max_tasks if config else DEFAULT_BUNDLE_MAX_TASKS,
+                max_serial_stages=(
+                    config.bundle_max_serial_stages
+                    if config
+                    else DEFAULT_BUNDLE_MAX_SERIAL_STAGES
+                ),
+                project_root=project_root,
+            )
+        except PathIdentityError as exc:
+            raise WebError(
+                "path_identity_error",
+                _sanitize_message(str(exc), repository, state_dir, fallback="Invalid task path."),
+            ) from None
+        except BundlePlanningError as exc:
+            raise WebError(
+                "invalid_bundle_graph",
+                _sanitize_message(
+                    str(exc), repository, state_dir, fallback="Invalid bundle graph."
+                ),
+            ) from None
+        if bundle_report.limit_breaches and not acknowledge_bundle_limits:
+            raise WebError(
+                "bundle_limits_exceeded",
+                "Bundle execution wave exceeds configured throughput limits; "
+                "replan the graph or acknowledge bundle limits.",
+            )
+
+    backend = _open_backend(state_dir, project_root=project_root)
+    try:
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            stored_prd = backend.get_prd(scope_prd_id)
+            if (
+                stored_prd is None
+                or stored_prd.revision != expected_prd_revision
+                or stored_prd.source_sha256 != expected_prd_source_sha256
+            ):
+                raise WebError(
+                    "stale_preview", "PRD changed since preview. Refresh and preview again."
+                )
+
+            clock = SystemClock()
+            classification = classify_orphans(
+                backend.list_tasks(prd_id=scope_prd_id),
+                {t.id for t in parsed.tasks},
+                backend.list_features(prd_id=scope_prd_id),
+                {f.id for f in parsed.features},
+            )
+            if classification.unsafe_task_orphans and not prune_force:
+                raise _unsafe_orphan_error(backend, classification, repository, state_dir)
+
+            try:
+                prd_revision_draft = build_prd_revision_draft(
+                    backend,
+                    parsed,
+                    source,
+                    actor=actor,
+                    clock=clock,
+                    project_root=project_root,
+                )
+            except ValueError:
+                raise WebError(
+                    "invalid_prd_revision",
+                    "Planning source could not be bound to the persisted PRD.",
+                ) from None
+
+            subset_ids = {t.id for t in parsed.tasks}
+            orphan_ids = {
+                t.id
+                for t in (classification.safe_task_orphans + classification.unsafe_task_orphans)
+            }
+            other_prd_tasks = [
+                t
+                for t in backend.list_tasks()
+                if (
+                    t.id not in subset_ids
+                    and t.id not in orphan_ids
+                    and t.status not in TERMINAL_TASK_STATUSES
+                )
+            ]
+            try:
+                subset_with_deps = infer_dependencies(parsed.tasks, project_root=project_root)
+                all_with_cgs, conflict_groups = infer_conflict_groups(
+                    subset_with_deps + other_prd_tasks,
+                    project_root=project_root,
+                )
+            except BundlePlanningError as exc:
+                raise WebError(
+                    "path_identity_error",
+                    _sanitize_message(
+                        str(exc), repository, state_dir, fallback="Invalid task path."
+                    ),
+                ) from None
+            cgs_by_id = {t.id: t for t in all_with_cgs}
+
+            if (
+                bundle_report is not None
+                and bundle_report.limit_breaches
+                and acknowledge_bundle_limits
+            ):
+                now = clock.now()
+                backend.append(
+                    EventDraft(
+                        timestamp=now,
+                        actor=actor,
+                        action="bundle.plan_acknowledged",
+                        target_kind="prd",
+                        target_id=scope_prd_id,
+                        payload_json={
+                            "prd_id": scope_prd_id,
+                            "breaches": list(bundle_report.limit_breaches),
+                            "acknowledged_by": actor,
+                            "created_at": now.isoformat(),
+                        },
+                    )
+                )
+
+            operations, prune_result = build_prune_event_drafts(
+                classification,
+                actor=actor,
+                clock=clock,
+                prune_force=prune_force,
+            )
+            if prd_revision_draft is not None:
+                operations.insert(0, prd_revision_draft)
+
+            def _with_prd_id(payload: dict[str, Any], model_prd_id: str) -> dict[str, Any]:
+                payload["prd_id"] = model_prd_id
+                return payload
+
+            for feature in parsed.features:
+                operations.append(
+                    EventDraft(
+                        timestamp=clock.now(),
+                        actor=actor,
+                        action="feature.created",
+                        target_kind="feature",
+                        target_id=feature.id,
+                        payload_json=_with_prd_id(feature.model_dump(mode="json"), feature.prd_id),
+                    )
+                )
+
+            promoted_to_drafted: list[str] = []
+            for base_task in subset_with_deps:
+                inferred_task = preserve_unchanged_scores(
+                    backend.get_task(base_task.id),
+                    cgs_by_id[base_task.id],
+                )
+                current = backend.get_task(inferred_task.id)
+                operations.append(
+                    EventDraft(
+                        timestamp=clock.now(),
+                        actor=actor,
+                        action="task.created",
+                        target_kind="task",
+                        target_id=inferred_task.id,
+                        payload_json=_with_prd_id(
+                            inferred_task.model_dump(mode="json", exclude={"revision"}),
+                            inferred_task.prd_id,
+                        ),
+                    )
+                )
+                if current is None or current.status.value == "proposed":
+                    operations.append(
+                        EventDraft(
+                            timestamp=clock.now(),
+                            actor=actor,
+                            action="task.status_changed",
+                            target_kind="task",
+                            target_id=inferred_task.id,
+                            payload_json={
+                                "task_id": inferred_task.id,
+                                "from": "proposed",
+                                "to": "drafted",
+                                "reason": "plan: initial draft after inference",
+                            },
+                        )
+                    )
+                    promoted_to_drafted.append(inferred_task.id)
+
+            for base_task in other_prd_tasks:
+                inferred_task = cgs_by_id[base_task.id]
+                if inferred_task.conflict_groups == base_task.conflict_groups:
+                    continue
+                operations.append(
+                    EventDraft(
+                        timestamp=clock.now(),
+                        actor=actor,
+                        action="task.created",
+                        target_kind="task",
+                        target_id=inferred_task.id,
+                        payload_json=_with_prd_id(
+                            inferred_task.model_dump(mode="json", exclude={"revision"}),
+                            inferred_task.prd_id,
+                        ),
+                    )
+                )
+
+            inference_result = InferenceResult(
+                tasks=[cgs_by_id[t.id] for t in subset_with_deps],
+                conflict_groups=conflict_groups,
+            )
+            for cg in inference_result.conflict_groups:
+                operations.append(
+                    EventDraft(
+                        timestamp=clock.now(),
+                        actor=actor,
+                        action="conflict_group.upserted",
+                        target_kind="conflict_group",
+                        target_id=cg.id,
+                        payload_json=cg.model_dump(mode="json"),
+                    )
+                )
+
+            try:
+                emit_planning_batch(
+                    backend,
+                    operations,
+                    actor=actor,
+                    clock=clock,
+                    prd_id=scope_prd_id,
+                    expected_prd_revision=stored_prd.revision,
+                    expected_prd_source_sha256=stored_prd.source_sha256,
+                )
+            except EventRejected as exc:
+                refusal = planning_refusal_text(exc)
+                raise WebError(
+                    "plan_refused",
+                    _sanitize_message(
+                        refusal, repository, state_dir, fallback="Planning batch refused."
+                    ),
+                ) from None
+    finally:
+        backend.close()
+
+    warnings = _collect_plan_warnings(parsed)
+    return {
+        "ok": True,
+        "prd_id": scope_prd_id,
+        "features": len(parsed.features),
+        "tasks": len(parsed.tasks),
+        "promoted_to_drafted": promoted_to_drafted,
+        "conflict_groups": len(inference_result.conflict_groups),
+        "pruned_task_ids": list(prune_result.pruned_task_ids),
+        "pruned_feature_ids": list(prune_result.pruned_feature_ids),
+        "warnings": warnings,
+        "warning_count": len(warnings),
+        "llm_generated": llm_generated_count,
+        "llm_provider_used": provider_used,
+        "bundle_plan": bundle_report.to_dict() if bundle_report is not None else None,
+    }
+
+
+def _review_tasks_digest(tasks: list[Task]) -> str:
+    rows = sorted(
+        (
+            t.id,
+            t.status.value,
+            t.revision,
+            t.updated_at.isoformat(),
+            list(t.acceptance_criteria),
+            list(t.verification.commands),
+        )
+        for t in tasks
+    )
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _resolve_review_task_selection(
+    backend: SqliteBackend,
+    *,
+    scoped_prd_id: str | None,
+    requested_task_ids: list[str] | None,
+) -> list[Task]:
+    if requested_task_ids is None:
+        return backend.list_tasks(prd_id=scoped_prd_id)
+    selected: list[Task] = []
+    seen: set[str] = set()
+    for raw_id in requested_task_ids:
+        task = _lookup_scoped_task(backend, scoped_prd_id=scoped_prd_id, task_id=raw_id)
+        if task.id not in seen:
+            seen.add(task.id)
+            selected.append(task)
+    return selected
+
+
+def preview_review_tasks_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    _ = actor
+    from anvil.state.transitions import (
+        TransitionError,
+        task_drafted_to_reviewed,
+        task_reviewed_to_ready,
+    )
+
+    prd_id = request.get("prd_id")
+    all_prds = bool(request.get("all_prds", False))
+    requested_task_ids = request.get("task_ids")
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    with _read_backend(repository) as (backend, _, __):
+        scoped_prd_id = _resolve_scope_prd(
+            backend,
+            prd_id=prd_id,
+            all_prds=all_prds,
+            repository=repository,
+            state_dir=state_dir,
+        )
+        scoped_tasks = _resolve_review_task_selection(
+            backend,
+            scoped_prd_id=scoped_prd_id,
+            requested_task_ids=requested_task_ids,
+        )
+        now = SystemClock().now()
+        to_reviewed = 0
+        to_ready = 0
+        blocked_count = 0
+        for task in scoped_tasks:
+            if task.status == TaskStatus.drafted:
+                try:
+                    reviewed_copy = task_drafted_to_reviewed(task, now)
+                    to_reviewed += 1
+                    task_reviewed_to_ready(reviewed_copy, now)
+                    to_ready += 1
+                except TransitionError:
+                    blocked_count += 1
+            elif task.status == TaskStatus.reviewed:
+                try:
+                    task_reviewed_to_ready(task, now)
+                    to_ready += 1
+                except TransitionError:
+                    blocked_count += 1
+
+        digest = _review_tasks_digest(scoped_tasks)
+
+    scope_label = "All PRDs" if all_prds else f"PRD {scoped_prd_id}"
+    details = [
+        f"Scope: {scope_label}",
+        f"Drafted -> reviewed candidates: {to_reviewed}",
+        f"Reviewed -> ready candidates: {to_ready}",
+        f"Blocked by readiness gates: {blocked_count}",
+    ]
+    return {
+        "title": "Promote drafted tasks to ready",
+        "details": [item[:8192] for item in details],
+        "requires_reason": False,
+        "resolutions": [],
+        "requires_confirmation": True,
+        "binding": {
+            "kind": "review_tasks",
+            "prd_id": scoped_prd_id,
+            "all_prds": all_prds,
+            "task_ids": [t.id for t in scoped_tasks] if requested_task_ids is not None else None,
+            "state_digest": digest,
+        },
+    }
+
+
+def execute_review_tasks_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.cli.plan import confirm_task_risk_scores
+    from anvil.state.transitions import (
+        TransitionError,
+        task_drafted_to_reviewed,
+        task_reviewed_to_ready,
+    )
+
+    binding = request["binding"]
+    scoped_prd_id: str | None = binding.get("prd_id")
+    all_prds = bool(binding.get("all_prds", False))
+    requested_task_ids: list[str] | None = binding.get("task_ids")
+    expected_digest = str(binding["state_digest"])
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            if (
+                not all_prds
+                and scoped_prd_id is not None
+                and backend.get_prd(scoped_prd_id) is None
+            ):
+                raise WebError("prd_not_found", "Selected PRD was not found in state.")
+            scoped_tasks = _resolve_review_task_selection(
+                backend,
+                scoped_prd_id=scoped_prd_id,
+                requested_task_ids=requested_task_ids,
+            )
+            if _review_tasks_digest(scoped_tasks) != expected_digest:
+                raise WebError(
+                    "stale_preview", "Tasks changed since preview. Refresh and preview again."
+                )
+
+            clock = SystemClock()
+            scoped_prds = (
+                backend.list_prds()
+                if all_prds
+                else ([backend.get_prd(scoped_prd_id)] if scoped_prd_id is not None else [])
+            )
+            prd_status_hint = (
+                "draft"
+                if any(item is not None and item.status == PRDStatus.draft for item in scoped_prds)
+                else None
+            )
+
+            drafted_tasks = [t for t in scoped_tasks if t.status == TaskStatus.drafted]
+            reviewed_ids = {t.id for t in scoped_tasks if t.status == TaskStatus.reviewed}
+
+            promoted_to_reviewed: list[str] = []
+            promoted_to_ready: list[str] = []
+            blocked: list[dict[str, str]] = []
+
+            for task in drafted_tasks:
+                now = clock.now()
+                try:
+                    task_drafted_to_reviewed(task, now)
+                except TransitionError as exc:
+                    blocked.append({"task_id": task.id, "reason": exc.message})
+                    continue
+                backend.append(
+                    EventDraft(
+                        timestamp=now,
+                        actor=actor,
+                        action="task.status_changed",
+                        target_kind="task",
+                        target_id=task.id,
+                        payload_json={
+                            "task_id": task.id,
+                            "from": "drafted",
+                            "to": "reviewed",
+                            "reason": "review tasks: gate passed",
+                        },
+                    )
+                )
+                promoted_to_reviewed.append(task.id)
+
+            refreshed = _resolve_review_task_selection(
+                backend,
+                scoped_prd_id=scoped_prd_id,
+                requested_task_ids=requested_task_ids,
+            )
+            target_reviewed = set(promoted_to_reviewed) | reviewed_ids
+            for task in refreshed:
+                if task.status != TaskStatus.reviewed or task.id not in target_reviewed:
+                    continue
+                now = clock.now()
+                try:
+                    task_reviewed_to_ready(task, now)
+                except TransitionError as exc:
+                    blocked.append({"task_id": task.id, "reason": exc.message})
+                    continue
+                backend.append(
+                    EventDraft(
+                        timestamp=now,
+                        actor=actor,
+                        action="task.status_changed",
+                        target_kind="task",
+                        target_id=task.id,
+                        payload_json={
+                            "task_id": task.id,
+                            "from": "reviewed",
+                            "to": "ready",
+                            "reason": "review tasks: promoted to ready",
+                        },
+                    )
+                )
+                confirm_task_risk_scores(backend, task, now, actor)
+                promoted_to_ready.append(task.id)
+    finally:
+        backend.close()
+
+    return {
+        "ok": True,
+        "prd_id": scoped_prd_id,
+        "all_prds": all_prds,
+        "promoted_to_reviewed": promoted_to_reviewed,
+        "promoted_to_ready": promoted_to_ready,
+        "blocked": blocked,
+        "prd_status_hint": prd_status_hint,
+    }
+
+
+def _validate_bundle_create_inputs(
+    backend: SqliteBackend,
+    *,
+    bundle_id: str,
+    prd_id: str,
+    task_ids: list[str],
+    coordinator: str,
+) -> tuple[str, str, list[str]]:
+    from anvil.actors import ActorIdentityError, canonicalize_new_actor
+
+    resolved_prd_id = canonical_prd_id(prd_id)
+    if backend.get_prd(resolved_prd_id) is None:
+        raise WebError("prd_not_found", f"PRD '{resolved_prd_id}' was not found in state.")
+    if backend.get_bundle(bundle_id) is not None:
+        raise WebError("bundle_exists", f"Bundle '{bundle_id}' already exists.")
+
+    try:
+        canonical_coord = canonicalize_new_actor(coordinator)
+    except ActorIdentityError as exc:
+        raise WebError("invalid_actor", str(exc)) from None
+
+    existing = {claim.claimed_by for claim in backend.list_claims()}
+    existing.update(b.coordinator for b in backend.list_bundles())
+    for persisted in existing:
+        if unicodedata.normalize("NFC", persisted) == canonical_coord and not (
+            persisted == canonical_coord and coordinator == canonical_coord
+        ):
+            raise WebError(
+                "invalid_actor",
+                "Coordinator identity collides with an existing owner after NFC normalization.",
+            )
+
+    qualified_ids: list[str] = []
+    seen: set[str] = set()
+    active_bundles = backend.list_bundles()
+    active_bundle_members: dict[str, str] = {}
+    for b in active_bundles:
+        if b.status.value not in {"merged", "completed", "superseded", "withdrawn"}:
+            for tid in b.task_ids:
+                active_bundle_members[tid] = b.id
+    active_claims = {c.task_id: c for c in backend.list_active_claims()}
+
+    for raw_tid in task_ids:
+        q_tid = (
+            f"{resolved_prd_id}:{raw_tid}"
+            if resolved_prd_id != "default" and ":" not in raw_tid
+            else raw_tid
+        )
+        if q_tid in seen:
+            raise WebError("invalid_request", f"Duplicate member task '{q_tid}'.")
+        seen.add(q_tid)
+        task = backend.get_task(q_tid)
+        if task is None:
+            raise WebError("task_not_found", f"Member task '{q_tid}' not found.")
+        if task.prd_id != resolved_prd_id:
+            raise WebError(
+                "invalid_request",
+                f"Member task '{q_tid}' belongs to PRD '{task.prd_id}', not '{resolved_prd_id}'.",
+            )
+        if task.status == TaskStatus.closed:
+            raise WebError("bundle_refused", f"Closed task '{q_tid}' cannot enter a bundle.")
+        if q_tid in active_bundle_members:
+            raise WebError(
+                "bundle_refused",
+                f"Task '{q_tid}' already belongs to active bundle "
+                f"'{active_bundle_members[q_tid]}'.",
+            )
+        if q_tid in active_claims and (
+            active_claims[q_tid].claimed_by != canonical_coord
+            or active_claims[q_tid].bundle_claim_id is not None
+        ):
+            raise WebError(
+                "bundle_refused",
+                f"Task '{q_tid}' has an incompatible active claim.",
+            )
+        qualified_ids.append(q_tid)
+    return resolved_prd_id, canonical_coord, qualified_ids
+
+
+def preview_bundle_create_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    bundle_id = str(request["bundle_id"])
+    prd_id = str(request.get("prd_id") or "default")
+    task_ids = [str(item) for item in request["task_ids"]]
+    raw_coordinator = request.get("coordinator") or actor
+    max_tasks = int(request.get("max_tasks", 12))
+    max_serial_stages = int(request.get("max_serial_stages", 6))
+    max_reviews = int(request.get("max_reviews", 3))
+    max_rereviews = int(request.get("max_rereviews", 1))
+    required_angles = [str(item) for item in (request.get("required_angles") or [])]
+
+    with _read_backend(repository) as (backend, _, __):
+        resolved_prd_id, canonical_coord, qualified_ids = _validate_bundle_create_inputs(
+            backend,
+            bundle_id=bundle_id,
+            prd_id=prd_id,
+            task_ids=task_ids,
+            coordinator=str(raw_coordinator),
+        )
+
+    details = [
+        f"Bundle: {bundle_id}",
+        f"Campaign: {resolved_prd_id}",
+        f"Coordinator: {canonical_coord}",
+        f"Members ({len(qualified_ids)}): {', '.join(qualified_ids[:10])}",
+        f"Budget: max_tasks={max_tasks}, max_serial_stages={max_serial_stages}",
+    ]
+    return {
+        "title": f"Create execution bundle {bundle_id}",
+        "details": [item[:8192] for item in details],
+        "requires_reason": False,
+        "resolutions": [],
+        "requires_confirmation": True,
+        "binding": {
+            "kind": "bundle_create",
+            "bundle_id": bundle_id,
+            "prd_id": resolved_prd_id,
+            "task_ids": qualified_ids,
+            "coordinator": str(raw_coordinator),
+            "max_tasks": max_tasks,
+            "max_serial_stages": max_serial_stages,
+            "max_reviews": max_reviews,
+            "max_rereviews": max_rereviews,
+            "required_angles": required_angles,
+        },
+    }
+
+
+def execute_bundle_create_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.bundles.catalog import BundleCatalog, BundleCatalogError
+    from anvil.bundles.execution import build_bundle_execution_plan
+    from anvil.state.models import BundleReviewPolicy, BundleThroughputBudget
+
+    binding = request["binding"]
+    bundle_id = str(binding["bundle_id"])
+    prd_id = str(binding["prd_id"])
+    task_ids = [str(item) for item in binding["task_ids"]]
+    coordinator = str(binding["coordinator"])
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            _reap_stale_claims(backend)
+            try:
+                bundle = BundleCatalog(backend, SystemClock(), actor=actor).create(
+                    bundle_id,
+                    prd_id=prd_id,
+                    task_ids=task_ids,
+                    coordinator=coordinator,
+                    review_policy=BundleReviewPolicy(
+                        max_reviews=int(binding["max_reviews"]),
+                        max_rereviews=int(binding["max_rereviews"]),
+                        required_angles=list(binding["required_angles"]),
+                    ),
+                    throughput_budget=BundleThroughputBudget(
+                        max_tasks=int(binding["max_tasks"]),
+                        max_serial_stages=int(binding["max_serial_stages"]),
+                    ),
+                )
+            except (BundleCatalogError, ValueError) as exc:
+                raise WebError(
+                    "bundle_refused",
+                    _sanitize_message(
+                        str(exc), repository, state_dir, fallback="Bundle creation refused."
+                    ),
+                ) from None
+            execution_plan = build_bundle_execution_plan(backend, bundle.id)
+    finally:
+        backend.close()
+
+    return {
+        "ok": True,
+        "bundle": bundle.model_dump(mode="json"),
+        "execution_plan": execution_plan,
+    }
+
+
+def preview_bundle_checkpoint_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    bundle_id = str(request["bundle_id"])
+    commit_sha = request.get("commit_sha")
+    pr_url = request.get("pr_url")
+
+    with _read_backend(repository) as (backend, _, __):
+        bundle = backend.get_bundle(bundle_id)
+        if bundle is None:
+            raise WebError("bundle_not_found", f"Bundle '{bundle_id}' was not found.")
+        if actor != bundle.coordinator:
+            raise WebError("claim_not_owned", "Only the bundle coordinator may checkpoint.")
+
+    details = [
+        f"Bundle: {bundle.id} ({bundle.status.value})",
+        f"Coordinator: {actor}",
+    ]
+    if commit_sha:
+        details.append(f"Commit SHA: {commit_sha}")
+    if pr_url:
+        details.append(f"PR URL: {pr_url}")
+
+    return {
+        "title": f"Checkpoint bundle {bundle.id}",
+        "details": [item[:8192] for item in details],
+        "requires_reason": False,
+        "resolutions": [],
+        "requires_confirmation": True,
+        "binding": {
+            "kind": "bundle_checkpoint",
+            "bundle_id": bundle.id,
+            "creation_event_id": bundle.creation_event_id,
+            "commit_sha": commit_sha,
+            "pr_url": pr_url,
+        },
+    }
+
+
+def execute_bundle_checkpoint_action(
+    repository: Repository,
+    actor: str,
+    request: dict[str, Any],
+) -> dict[str, Any]:
+    from anvil.bundles.delivery import BundleDeliveryError, BundleDeliveryManager
+
+    binding = request["binding"]
+    bundle_id = str(binding["bundle_id"])
+    expected_creation_event_id = str(binding["creation_event_id"])
+    commit_sha = binding.get("commit_sha")
+    pr_url = binding.get("pr_url")
+    state_dir = _resolve_state_dir(Path(repository.root))
+
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
+    try:
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            bundle = backend.get_bundle(bundle_id)
+            if bundle is None:
+                raise WebError("bundle_not_found", f"Bundle '{bundle_id}' was not found.")
+            if bundle.creation_event_id != expected_creation_event_id:
+                raise WebError("stale_preview", "Bundle changed since preview.")
+            try:
+                checkpoint = BundleDeliveryManager(backend, SystemClock(), actor=actor).checkpoint(
+                    bundle_id,
+                    commit_sha=commit_sha,
+                    pr_url=pr_url,
+                )
+            except (BundleDeliveryError, ValueError) as exc:
+                msg = str(exc)
+                code = "claim_not_owned" if "coordinator" in msg.lower() else "bundle_refused"
+                raise WebError(
+                    code,
+                    _sanitize_message(
+                        msg, repository, state_dir, fallback="Bundle checkpoint refused."
+                    ),
+                ) from None
+            updated = backend.get_bundle(bundle_id)
+            assert updated is not None
+    finally:
+        backend.close()
+
+    return {
+        "ok": True,
+        "bundle_id": bundle_id,
+        "commit_sha": checkpoint.commit_sha,
+        "pr_url": checkpoint.pr_url,
+        "recorded_at": checkpoint.recorded_at.isoformat(),
+        "recorded_by": checkpoint.recorded_by,
+        "status": updated.status.value,
+    }
+
+
 _MAX_EVENT_RECOVERY_BYTES = 16 * 1024 * 1024
 
 
@@ -2080,6 +3630,26 @@ def main() -> None:
             result = preview_prd_create(repository, actor, request["request"])
         elif operation == "prd_create_execute":
             result = execute_prd_create(repository, actor, request["request"])
+        elif operation == "score_preview":
+            result = preview_score_action(repository, actor, request["request"])
+        elif operation == "score_execute":
+            result = execute_score_action(repository, actor, request["request"])
+        elif operation == "plan_preview":
+            result = preview_plan_action(repository, actor, request["request"])
+        elif operation == "plan_execute":
+            result = execute_plan_action(repository, actor, request["request"])
+        elif operation == "review_tasks_preview":
+            result = preview_review_tasks_action(repository, actor, request["request"])
+        elif operation == "review_tasks_execute":
+            result = execute_review_tasks_action(repository, actor, request["request"])
+        elif operation == "bundle_create_preview":
+            result = preview_bundle_create_action(repository, actor, request["request"])
+        elif operation == "bundle_create_execute":
+            result = execute_bundle_create_action(repository, actor, request["request"])
+        elif operation == "bundle_checkpoint_preview":
+            result = preview_bundle_checkpoint_action(repository, actor, request["request"])
+        elif operation == "bundle_checkpoint_execute":
+            result = execute_bundle_checkpoint_action(repository, actor, request["request"])
         elif operation.startswith("execution_") or operation in {
             "metadata_preview", "metadata_confirm",
         }:

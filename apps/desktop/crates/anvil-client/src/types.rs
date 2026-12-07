@@ -1046,3 +1046,316 @@ pub struct PrdCreateConfirmRequestV2 {
     pub preview_id: String,
     pub confirmed: bool,
 }
+
+fn default_prd_id() -> String {
+    "default".to_string()
+}
+
+fn default_max_tasks() -> u64 {
+    12
+}
+
+fn default_max_serial_stages() -> u64 {
+    6
+}
+
+fn default_max_reviews() -> u64 {
+    3
+}
+
+fn default_max_rereviews() -> u64 {
+    1
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScorePreviewRequestV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prd_id: Option<String>,
+    #[serde(default)]
+    pub all_prds: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub rescore: bool,
+    #[serde(default)]
+    pub use_llm: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<LlmProviderNameV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<LlmReasoningEffortV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreExpansionCandidateV2 {
+    pub task_id: String,
+    pub title: String,
+    pub complexity: u64,
+    pub suggested_subtasks: u64,
+    pub depth: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoreJobStateV2 {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreJobStatusV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub job_id: String,
+    pub repository_id: String,
+    pub state: ScoreJobStateV2,
+    #[serde(default)]
+    pub prd_id: Option<String>,
+    #[serde(default)]
+    pub all_prds: bool,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub rescore: bool,
+    #[serde(default)]
+    pub use_llm: bool,
+    #[serde(default)]
+    pub provider: Option<LlmProviderNameV2>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<LlmReasoningEffortV2>,
+    pub queued_at: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub scored_count: u64,
+    #[serde(default)]
+    pub scored_task_ids: Vec<String>,
+    #[serde(default)]
+    pub provider_used: Option<String>,
+    #[serde(default)]
+    pub expansion_queue: Vec<ScoreExpansionCandidateV2>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScoreJobListResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub repository_id: String,
+    #[serde(default)]
+    pub jobs: Vec<ScoreJobStatusV2>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanPreviewRequestV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prd_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_prd_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_source_digest: Option<String>,
+    #[serde(default)]
+    pub use_llm: bool,
+    #[serde(default = "default_true")]
+    pub no_llm: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<LlmProviderNameV2>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<LlmReasoningEffortV2>,
+    #[serde(default)]
+    pub prune_force: bool,
+    #[serde(default)]
+    pub propose_bundles: bool,
+    #[serde(default)]
+    pub acknowledge_bundle_limits: bool,
+}
+
+impl Default for PlanPreviewRequestV2 {
+    fn default() -> Self {
+        Self {
+            prd_id: None,
+            expected_prd_revision: None,
+            expected_source_digest: None,
+            use_llm: false,
+            no_llm: true,
+            provider: None,
+            model: None,
+            reasoning_effort: None,
+            prune_force: false,
+            propose_bundles: false,
+            acknowledge_bundle_limits: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    pub prd_id: String,
+    pub features: u64,
+    pub tasks: u64,
+    #[serde(default)]
+    pub promoted_to_drafted: Vec<String>,
+    pub conflict_groups: u64,
+    #[serde(default)]
+    pub pruned_task_ids: Vec<String>,
+    #[serde(default)]
+    pub pruned_feature_ids: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub warning_count: u64,
+    #[serde(default)]
+    pub llm_generated: u64,
+    #[serde(default)]
+    pub llm_provider_used: Option<String>,
+    #[serde(default)]
+    pub bundle_plan: Option<Map<String, Value>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewTasksPreviewRequestV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prd_id: Option<String>,
+    #[serde(default)]
+    pub all_prds: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewTasksConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewTaskBlockedItemV2 {
+    pub task_id: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewTasksOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    #[serde(default)]
+    pub prd_id: Option<String>,
+    #[serde(default)]
+    pub all_prds: bool,
+    #[serde(default)]
+    pub promoted_to_reviewed: Vec<String>,
+    #[serde(default)]
+    pub promoted_to_ready: Vec<String>,
+    #[serde(default)]
+    pub blocked: Vec<ReviewTaskBlockedItemV2>,
+    #[serde(default)]
+    pub prd_status_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleCreatePreviewRequestV2 {
+    pub bundle_id: String,
+    #[serde(default = "default_prd_id")]
+    pub prd_id: String,
+    pub task_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinator: Option<String>,
+    #[serde(default = "default_max_tasks")]
+    pub max_tasks: u64,
+    #[serde(default = "default_max_serial_stages")]
+    pub max_serial_stages: u64,
+    #[serde(default = "default_max_reviews")]
+    pub max_reviews: u64,
+    #[serde(default = "default_max_rereviews")]
+    pub max_rereviews: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_angles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleCreateConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleCreateOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    pub bundle: Map<String, Value>,
+    pub execution_plan: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleCheckpointPreviewRequestV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleCheckpointConfirmRequestV2 {
+    pub preview_id: String,
+    pub confirmed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleCheckpointOutcomeV2 {
+    #[serde(default = "default_true")]
+    pub ok: bool,
+    pub bundle_id: String,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    pub recorded_at: String,
+    pub recorded_by: String,
+    pub status: String,
+}

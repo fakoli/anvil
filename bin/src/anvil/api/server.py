@@ -18,7 +18,7 @@ from anvil.web import (
     load_config,
 )
 
-from .models import ApiV2Error
+from .models import ApiV2Error, ScoreJobListResponseV2
 from .reads import (
     build_bundles,
     build_catalog,
@@ -46,6 +46,8 @@ _MERGE_CHECK_RE = re.compile(
 _CONFLICTS_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/conflicts$")
 _PRD_DOC_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/prds/([^/]+)$")
 _BUNDLES_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/bundles$")
+_SCORE_JOBS_LIST_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/score/jobs$")
+_SCORE_JOB_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/score/jobs/([^/]+)$")
 _HEX_REPO_ID_RE = re.compile(r"^[0-9a-f]{24}$")
 
 
@@ -219,6 +221,7 @@ def dispatch_api_v2_get(
                     shutdown_event=server.shutdown_event,
                     repository_id=repo_id,
                     poll_interval=poll_interval,
+                    score_jobs=getattr(server, "score_jobs", None),
                 )
             finally:
                 server.sse_slots.release()
@@ -283,6 +286,27 @@ def dispatch_api_v2_get(
                 after_bundle_id=params.get("after_bundle_id"),
                 actor=actor or "viewer",
             ).model_dump_json().encode("utf-8")
+        elif (match := _SCORE_JOBS_LIST_RE.fullmatch(request_path)) is not None:
+            _reject_unexpected_query(query)
+            repository = _lookup_repository(config_path, match[1])
+            score_jobs = getattr(server, "score_jobs", None)
+            jobs = score_jobs.list_for_repo(repository.id) if score_jobs is not None else []
+            payload_bytes = (
+                ScoreJobListResponseV2(repository_id=repository.id, jobs=jobs)
+                .model_dump_json()
+                .encode("utf-8")
+            )
+        elif (match := _SCORE_JOB_RE.fullmatch(request_path)) is not None:
+            _reject_unexpected_query(query)
+            repository = _lookup_repository(config_path, match[1])
+            score_jobs = getattr(server, "score_jobs", None)
+            if score_jobs is None:
+                raise ApiV2Error("job_not_found", "Scoring job was not found.", status_code=404)
+            payload_bytes = (
+                score_jobs.get(repository.id, unquote(match[2]))
+                .model_dump_json()
+                .encode("utf-8")
+            )
         else:
             _send_v2_error(
                 handler,

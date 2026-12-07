@@ -26,9 +26,15 @@ fn openapi_contract_contains_all_typed_schemas() {
         "ActiveClaimSummaryV2",
         "ApiV2ErrorDetail",
         "ApiV2ErrorEnvelope",
+        "BundleCheckpointConfirmRequestV2",
+        "BundleCheckpointOutcomeV2",
+        "BundleCheckpointPreviewRequestV2",
         "BundleClaimConfirmRequestV2",
         "BundleClaimOutcomeV2",
         "BundleClaimPreviewRequestV2",
+        "BundleCreateConfirmRequestV2",
+        "BundleCreateOutcomeV2",
+        "BundleCreatePreviewRequestV2",
         "BundlesResponseV2",
         "CatalogResponseV2",
         "CatalogWorkflowV2",
@@ -66,6 +72,9 @@ fn openapi_contract_contains_all_typed_schemas() {
         "MergeCheckSiblingsV2",
         "MergeCheckSurfaceSkippedV2",
         "MetadataPreviewRequest",
+        "PlanConfirmRequestV2",
+        "PlanOutcomeV2",
+        "PlanPreviewRequestV2",
         "PrdActionConfirmRequestV2",
         "PrdActionPreviewRequestV2",
         "PrdCreateConfirmRequestV2",
@@ -77,6 +86,15 @@ fn openapi_contract_contains_all_typed_schemas() {
         "PreviewResponseV2",
         "RepositorySnapshotResponseV2",
         "RepositorySummaryV2",
+        "ReviewTaskBlockedItemV2",
+        "ReviewTasksConfirmRequestV2",
+        "ReviewTasksOutcomeV2",
+        "ReviewTasksPreviewRequestV2",
+        "ScoreConfirmRequestV2",
+        "ScoreExpansionCandidateV2",
+        "ScoreJobListResponseV2",
+        "ScoreJobStatusV2",
+        "ScorePreviewRequestV2",
         "SettingsConfirmRequestV2",
         "SettingsPreviewResponseV2",
         "SettingsUpdateOutcomeV2",
@@ -566,4 +584,109 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
         markdown: None,
     };
     assert_eq!(serde_json::to_value(&create_prev).unwrap()["prd_id"], "overseer-v3");
+
+    let score_prev = ScorePreviewRequestV2 {
+        prd_id: Some("default".into()),
+        use_llm: true,
+        provider: Some(LlmProviderNameV2::Agy),
+        model: Some("gemini-3-pro".into()),
+        reasoning_effort: Some(LlmReasoningEffortV2::High),
+        ..Default::default()
+    };
+    assert_eq!(serde_json::to_value(&score_prev).unwrap()["provider"], "agy");
+
+    let job_json = json!({
+        "api_version": "2.0",
+        "job_id": "a".repeat(32),
+        "repository_id": repo_id,
+        "state": "succeeded",
+        "prd_id": "default",
+        "all_prds": false,
+        "task_id": null,
+        "rescore": false,
+        "use_llm": true,
+        "provider": "agy",
+        "model": "gemini-3-pro",
+        "reasoning_effort": "high",
+        "queued_at": "2026-12-07T22:00:00Z",
+        "started_at": "2026-12-07T22:00:01Z",
+        "finished_at": "2026-12-07T22:00:05Z",
+        "scored_count": 1,
+        "scored_task_ids": ["T001"],
+        "provider_used": "agy",
+        "expansion_queue": [{
+            "task_id": "T001",
+            "title": "Big task",
+            "complexity": 4,
+            "suggested_subtasks": 3,
+            "depth": 0
+        }],
+        "error_code": null,
+        "error_message": null
+    });
+    let job: ScoreJobStatusV2 =
+        serde_json::from_value(job_json.clone()).expect("score job fixture");
+    assert_eq!(job.state, ScoreJobStateV2::Succeeded);
+    assert_eq!(job.expansion_queue.len(), 1);
+    let mut bad_job = job_json.clone();
+    bad_job["extra"] = json!(1);
+    assert!(serde_json::from_value::<ScoreJobStatusV2>(bad_job).is_err());
+
+    let jobs_list: ScoreJobListResponseV2 = serde_json::from_value(json!({
+        "api_version": "2.0",
+        "repository_id": repo_id,
+        "jobs": [job_json]
+    }))
+    .expect("score job list fixture");
+    assert_eq!(jobs_list.jobs.len(), 1);
+
+    let plan_out: PlanOutcomeV2 = serde_json::from_value(json!({
+        "ok": true,
+        "prd_id": "default",
+        "features": 1,
+        "tasks": 2,
+        "promoted_to_drafted": ["T001", "T002"],
+        "conflict_groups": 0,
+        "pruned_task_ids": [],
+        "pruned_feature_ids": [],
+        "warnings": [],
+        "warning_count": 0,
+        "llm_generated": 0,
+        "llm_provider_used": null,
+        "bundle_plan": null
+    }))
+    .expect("plan outcome fixture");
+    assert_eq!(plan_out.promoted_to_drafted.len(), 2);
+
+    let rt_out: ReviewTasksOutcomeV2 = serde_json::from_value(json!({
+        "ok": true,
+        "prd_id": "default",
+        "all_prds": false,
+        "promoted_to_reviewed": ["T001"],
+        "promoted_to_ready": ["T001"],
+        "blocked": [{"task_id": "T002", "reason": "Missing verification commands"}],
+        "prd_status_hint": "draft"
+    }))
+    .expect("review-tasks outcome fixture");
+    assert_eq!(rt_out.blocked.len(), 1);
+
+    let bc_out: BundleCreateOutcomeV2 = serde_json::from_value(json!({
+        "ok": true,
+        "bundle": {"id": "B001", "status": "planned"},
+        "execution_plan": {"bundle_id": "B001", "stages": []}
+    }))
+    .expect("bundle create outcome fixture");
+    assert_eq!(bc_out.bundle["id"], "B001");
+
+    let cp_out: BundleCheckpointOutcomeV2 = serde_json::from_value(json!({
+        "ok": true,
+        "bundle_id": "B001",
+        "commit_sha": "abcdef1",
+        "pr_url": "https://example.test/pr/1",
+        "recorded_at": "2026-12-07T22:00:00Z",
+        "recorded_by": "fakoli",
+        "status": "planned"
+    }))
+    .expect("bundle checkpoint outcome fixture");
+    assert_eq!(cp_out.bundle_id, "B001");
 }

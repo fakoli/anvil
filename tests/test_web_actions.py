@@ -416,3 +416,68 @@ def test_malformed_writer_result_is_unknown(action_catalog, monkeypatch, respons
     with pytest.raises(web.WebError) as failure:
         web._action_worker(repository, "human", "execute", {})
     assert failure.value.code == "outcome_unknown"
+
+
+def test_score_execute_with_llm_provider_override_preserves_scores_and_actor(
+    native_action_project,
+    monkeypatch,
+):
+    from anvil import web_actions
+    from anvil.planning import llm_planner
+
+    backend, _, repository = native_action_project
+    captured: dict[str, object] = {}
+
+    class _FakeProvider:
+        def generate(self, *, system: str, user: str, max_tokens: int = 4096, temperature: float = 0.0):
+            from anvil.planning.llm import LLMResponse
+
+            captured["prompt"] = user
+            return LLMResponse(
+                text="Trade-off: modest API surface.",
+                input_tokens=10,
+                cached_input_tokens=0,
+                output_tokens=8,
+                model="gemini-3-pro",
+                finish_reason="end_turn",
+            )
+
+    def _fake_resolve(config, *, model_override=None):
+        captured["llm_provider"] = config.llm_provider
+        captured["llm_reasoning_effort"] = config.llm_reasoning_effort
+        captured["model_override"] = model_override
+        return _FakeProvider(), "agy"
+
+    monkeypatch.setattr(llm_planner, "resolve_planner_provider", _fake_resolve)
+
+    preview = web_actions.preview_score_action(
+        repository,
+        "fakoli",
+        {
+            "prd_id": "default",
+            "task_id": "T002",
+            "use_llm": True,
+            "provider": "agy",
+            "model": "gemini-3-pro",
+            "reasoning_effort": "high",
+        },
+    )
+    assert preview["requires_confirmation"] is True
+    assert preview["binding"]["provider"] == "agy"
+
+    outcome = web_actions.execute_score_action(
+        repository,
+        "fakoli",
+        {"binding": preview["binding"]},
+    )
+    assert outcome["count"] == 1
+    assert outcome["scored_task_ids"] == ["T002"]
+    assert outcome["provider_used"] == "agy"
+    assert captured["llm_provider"] == "agy"
+    assert captured["llm_reasoning_effort"] == "high"
+    assert captured["model_override"] == "gemini-3-pro"
+
+    updated_task = backend.get_task("T002")
+    assert updated_task is not None
+    assert updated_task.scores.complexity is not None
+    assert "Trade-off: modest API surface." in (updated_task.scores.explanation or "")
