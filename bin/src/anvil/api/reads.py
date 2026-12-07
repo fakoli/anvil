@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import sqlite3
+import stat as stat_mod
 import subprocess
 import threading
 from collections.abc import Callable, Iterator
@@ -17,12 +18,11 @@ from typing import Any
 from pydantic import ValidationError
 
 from anvil.attempt_view import (
-    AttemptViewError,
     read_attempt_view,
     read_evidence_preflight,
 )
 from anvil.bundles.execution import build_bundle_execution_plan
-from anvil.cli._helpers import _resolve_state_dir
+from anvil.cli._helpers import _resolve_state_dir, prd_source_path
 from anvil.clock import SystemClock
 from anvil.planning.decisions import find_unresolved_decisions
 from anvil.planning.template import parse_prd
@@ -50,6 +50,7 @@ from anvil.web import (
     WebConfig,
     WebError,
     _native_writer,
+    _validate_snapshot,
     machine_identity,
     read_snapshot,
 )
@@ -121,11 +122,14 @@ def _sanitize_error_message(
 
 
 def _redact_nested(value: Any, *, forbidden_paths: tuple[str, ...] = ()) -> Any:
+    home = str(Path.home())
     if isinstance(value, str):
         out = redact_secrets(value)
         for path in forbidden_paths:
             if path:
                 out = out.replace(path, "[path]")
+        if home:
+            out = out.replace(home, "[home]")
         return out
     if isinstance(value, list):
         return [_redact_nested(item, forbidden_paths=forbidden_paths) for item in value]
@@ -196,7 +200,7 @@ def _open_read_backend(
                 backend._conn = None  # noqa: SLF001
     except ApiV2Error:
         raise
-    except (ProjectSnapshotError, AttemptViewError) as exc:
+    except ProjectSnapshotError as exc:
         raise ApiV2Error(
             getattr(exc.error.code, "value", str(exc.error.code))
             if hasattr(exc, "error")
@@ -287,12 +291,20 @@ def _repository_summary(
 
 
 def _read_prd_markdown_fallback(state_dir: Path, prd_id: str) -> str | None:
-    candidate = (
-        state_dir / "prd.md" if prd_id == "default" else state_dir / "prds" / f"{prd_id}.md"
-    )
-    if not candidate.exists() or candidate.is_symlink() or not candidate.is_file():
+    try:
+        candidate = prd_source_path(state_dir, prd_id)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(candidate, flags)
+    except (OSError, ValueError):
         return None
-    raw = candidate.read_bytes()
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat_mod.S_ISREG(st.st_mode) or st.st_size > MAX_PRD_FALLBACK_BYTES:
+                return None
+            raw = fh.read(MAX_PRD_FALLBACK_BYTES + 1)
+    except OSError:
+        return None
     if len(raw) > MAX_PRD_FALLBACK_BYTES:
         return None
     try:
@@ -326,7 +338,7 @@ def _collect_prd_projection(
         revision = content_resp.prd_revision
     except PrdContentRefusal as exc:
         code = exc.error.code.value
-        if code in {"prd_content_unavailable", "prd_source_unreadable"}:
+        if code == "content_unavailable":
             markdown = _read_prd_markdown_fallback(state_dir, prd_id)
             content_available = markdown is not None
         elif raise_on_content_error:
@@ -401,6 +413,21 @@ def _kill_git(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
+def _truncate_utf8_bytes(raw: bytes, max_bytes: int) -> tuple[str, bool]:
+    if len(raw) <= max_bytes:
+        try:
+            return raw.decode("utf-8"), False
+        except UnicodeDecodeError:
+            return raw.decode("utf-8", errors="replace"), False
+    clipped = raw[:max_bytes]
+    while clipped:
+        try:
+            return clipped.decode("utf-8"), True
+        except UnicodeDecodeError:
+            clipped = clipped[:-1]
+    return "", True
+
+
 def _run_readonly_git(repo_root: Path, argv: list[str]) -> tuple[int, str, bool]:
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -442,24 +469,25 @@ def _run_readonly_git(repo_root: Path, argv: list[str]) -> tuple[int, str, bool]
     reader = threading.Thread(target=_read_stdout, daemon=True)
     reader.start()
     try:
-        process.wait(timeout=_GIT_SUBPROCESS_TIMEOUT_SECONDS)
-    except subprocess.TimeoutExpired:
-        _kill_git(process)
-        process.wait(timeout=2)
+        try:
+            process.wait(timeout=_GIT_SUBPROCESS_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            _kill_git(process)
+            process.wait(timeout=2)
+            reader.join(timeout=1)
+            return 124, "", False
         reader.join(timeout=1)
-        return 124, "", False
+        if reader.is_alive():
+            _kill_git(process)
+            return 124, "", False
+        text, clipped = _truncate_utf8_bytes(bytes(output), MAX_GIT_DIFF_PATCH_BYTES)
+        return int(process.returncode or 0), text, bool(truncated or clipped)
     finally:
         if process.poll() is None:
             _kill_git(process)
-    reader.join(timeout=1)
-    if reader.is_alive():
-        _kill_git(process)
-        return 124, "", False
-    if process.stdout is not None:
-        process.stdout.close()
-    raw = bytes(output[:MAX_GIT_DIFF_PATCH_BYTES])
-    text = raw.decode("utf-8", errors="replace")
-    return int(process.returncode or 0), text, truncated
+        reader.join(timeout=1)
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 def _read_bounded_git_diff(
@@ -484,7 +512,11 @@ def _read_bounded_git_diff(
         )
         if _is_safe_git_ref(start_sha):
             base_ref = start_sha
-            if evidence and _is_safe_git_ref(evidence.commit_sha):
+            if (
+                evidence is not None
+                and evidence.claim_id == claim.id
+                and _is_safe_git_ref(evidence.commit_sha)
+            ):
                 candidate_heads.append(str(evidence.commit_sha))
             if _is_safe_git_ref(claim.branch):
                 candidate_heads.append(str(claim.branch))
@@ -496,34 +528,42 @@ def _read_bounded_git_diff(
             reason="No claim commit range recorded for this task.",
         )
 
-    base_rc, _, _ = _run_readonly_git(repo_root, ["rev-parse", "--verify", "--quiet", base_ref])
-    if base_rc != 0:
+    base_rc, base_sha_out, _ = _run_readonly_git(
+        repo_root, ["rev-parse", "--verify", "--quiet", base_ref]
+    )
+    resolved_base = base_sha_out.strip()
+    if base_rc != 0 or not _is_safe_git_ref(resolved_base):
         return GitDiffSummaryV2(
             available=False,
             base_ref=base_ref,
             reason="Recorded base commit is not present in this repository.",
         )
 
-    head_ref: str | None = None
+    resolved_head: str | None = None
     for candidate in candidate_heads:
-        code, _, _ = _run_readonly_git(repo_root, ["rev-parse", "--verify", "--quiet", candidate])
-        if code == 0:
-            head_ref = candidate
+        code, head_sha_out, _ = _run_readonly_git(
+            repo_root, ["rev-parse", "--verify", "--quiet", candidate]
+        )
+        candidate_sha = head_sha_out.strip()
+        if code == 0 and _is_safe_git_ref(candidate_sha):
+            resolved_head = candidate_sha
             break
-    if head_ref is None:
+    if resolved_head is None:
         return GitDiffSummaryV2(
             available=False,
-            base_ref=base_ref,
+            base_ref=resolved_base,
             reason="Recorded claim branch or commit is not present in this repository.",
         )
 
-    rev_range = f"{base_ref}..{head_ref}"
-    stat_rc, stat_out, _ = _run_readonly_git(repo_root, ["diff", "--numstat", rev_range, "--"])
-    if stat_rc not in (0,):
+    rev_range = f"{resolved_base}..{resolved_head}"
+    stat_rc, stat_out, stat_truncated = _run_readonly_git(
+        repo_root, ["diff", "--numstat", rev_range, "--"]
+    )
+    if stat_rc not in (0,) and not stat_truncated:
         return GitDiffSummaryV2(
             available=False,
-            base_ref=base_ref,
-            head_ref=head_ref,
+            base_ref=resolved_base,
+            head_ref=resolved_head,
             reason="Unable to compute git diff for the recorded claim range.",
         )
 
@@ -535,8 +575,15 @@ def _read_bounded_git_diff(
             continue
         raw_add, raw_del, raw_path = parts
         is_binary = raw_add == "-" or raw_del == "-"
-        additions = None if is_binary else int(raw_add)
-        deletions = None if is_binary else int(raw_del)
+        if is_binary:
+            additions: int | None = None
+            deletions: int | None = None
+        else:
+            try:
+                additions = int(raw_add)
+                deletions = int(raw_del)
+            except ValueError:
+                continue
         all_files.append(
             GitDiffFileStatV2(
                 path=_sanitize_error_message(
@@ -550,14 +597,21 @@ def _read_bounded_git_diff(
             )
         )
 
-    files_truncated = len(all_files) > MAX_GIT_DIFF_FILES
+    files_truncated = stat_truncated or len(all_files) > MAX_GIT_DIFF_FILES
     files = all_files[:MAX_GIT_DIFF_FILES]
     patch_rc, patch_out, patch_truncated = _run_readonly_git(
         repo_root,
         ["diff", "--patch", "--no-ext-diff", "--no-textconv", rev_range, "--"],
     )
     if patch_rc not in (0,) and not patch_truncated:
-        patch_out = ""
+        return GitDiffSummaryV2(
+            available=False,
+            base_ref=resolved_base,
+            head_ref=resolved_head,
+            files_changed_count=len(all_files),
+            files=files,
+            reason="Unable to compute git diff patch for the recorded claim range.",
+        )
     safe_patch = redact_secrets(patch_out)
     for path in forbidden:
         if path:
@@ -565,14 +619,17 @@ def _read_bounded_git_diff(
     home = str(Path.home())
     if home:
         safe_patch = safe_patch.replace(home, "[home]")
+    safe_patch, clamp_truncated = _truncate_utf8_bytes(
+        safe_patch.encode("utf-8"), MAX_GIT_DIFF_PATCH_BYTES
+    )
     return GitDiffSummaryV2(
         available=True,
-        base_ref=base_ref,
-        head_ref=head_ref,
+        base_ref=resolved_base,
+        head_ref=resolved_head,
         files_changed_count=len(all_files),
         files=files,
         patch=safe_patch,
-        truncated=bool(patch_truncated or files_truncated),
+        truncated=bool(patch_truncated or files_truncated or clamp_truncated),
         reason=None,
     )
 
@@ -612,6 +669,11 @@ def build_inbox(
             with _open_read_backend(repo) as (backend, _, __, state_dir):
                 for task in backend.list_tasks(status=TaskStatus.needs_review):
                     latest = backend.get_latest_evidence(task.id)
+                    repo_actions = (
+                        _formatted_task_actions(backend, task, actor)
+                        if (actor and _native_writer(repo))
+                        else []
+                    )
                     tasks.append(
                         InboxTaskItemV2(
                             repository_id=repo.id,
@@ -625,7 +687,7 @@ def build_inbox(
                             updated_at=task.updated_at.isoformat(),
                             revision=task.revision,
                             has_evidence=latest is not None,
-                            actions=_formatted_task_actions(backend, task, actor) if actor else [],
+                            actions=repo_actions,
                         )
                     )
                 prd_inputs = [
@@ -712,7 +774,9 @@ def build_repository_snapshot(
         if shared_reader is not None:
             if allow_writes and native:
                 inspected = shared_reader(repository, "snapshot", None)
-                snapshot = inspected["snapshot"]
+                snapshot = _validate_snapshot(
+                    repository, {"ok": True, "data": inspected["snapshot"]}
+                )
                 workflow = dict(inspected["workflow"])
             else:
                 snapshot = shared_reader(repository, "snapshot", None)["snapshot"]
@@ -756,15 +820,36 @@ def build_repository_snapshot(
                 key = _task_key(task)
                 task_revisions[key] = task.revision
                 editable, reason = _task_editability(backend, task)
-                task_editability[key] = TaskEditabilityV2(editable=editable, reason=reason)
+                can_edit = editable and allow_writes and native
+                task_editability[key] = TaskEditabilityV2(
+                    editable=can_edit,
+                    reason=(
+                        reason
+                        if not editable
+                        else (None if can_edit else "Read-only session or external reader.")
+                    ),
+                )
     except ApiV2Error:
         # Custom non-native readers (or uninitialized mocks) may not have a live local .anvil;
-        # fall back to default revision=1 for snapshot tasks cleanly.
+        # extract canonical TaskRecordV1 keys cleanly with default revision=1.
         for item in snapshot.get("payload", {}).get("tasks", []):
-            prd_id = item.get("prd_id", "default")
-            tid = item.get("id")
-            if isinstance(tid, str):
-                key = f"{prd_id}:{_local_entity_id(tid, prd_id)}"
+            if not isinstance(item, dict):
+                continue
+            ref = item.get("ref")
+            prd_ref = item.get("prd_ref")
+            prd_id = (
+                item.get("prd_id")
+                or (prd_ref.get("prd_id") if isinstance(prd_ref, dict) else None)
+                or (ref.get("prd_id") if isinstance(ref, dict) else None)
+                or "default"
+            )
+            tid = (
+                item.get("local_id")
+                or (ref.get("task_id") if isinstance(ref, dict) else None)
+                or item.get("id")
+            )
+            if isinstance(prd_id, str) and isinstance(tid, str) and ":" not in tid:
+                key = f"{prd_id}:{tid}"
                 task_revisions.setdefault(key, 1)
                 task_editability.setdefault(
                     key,
@@ -792,9 +877,23 @@ def build_task_inspection(
     actor: str | None = None,
 ) -> TaskInspectionResponseV2:
     prd_id = validate_identifier(prd_id, field="prd_id")
+    if ":" in prd_id:
+        raise ApiV2Error(
+            "invalid_identifier",
+            "Invalid prd_id identifier.",
+            status_code=400,
+        )
     task_id = validate_identifier(task_id, field="task_id")
     stored_id = _stored_task_id(prd_id, task_id)
-    local_id = _local_entity_id(stored_id, prd_id)
+    try:
+        local_id = _local_entity_id(stored_id, prd_id)
+    except ProjectSnapshotError as exc:
+        raise ApiV2Error(
+            "invalid_identifier",
+            "Invalid task_id identifier.",
+            status_code=400,
+        ) from exc
+    native = _native_writer(repository)
     effective_actor = actor if allow_writes and actor else "human"
 
     with _open_read_backend(repository) as (backend, _, __, state_dir):
@@ -808,12 +907,16 @@ def build_task_inspection(
         claims, _bundle_owned = backend.task_action_context(task.id)
         latest_evidence = backend.get_latest_evidence(task.id)
         editable, edit_reason = _task_editability(backend, task)
-        actions = _formatted_task_actions(backend, task, effective_actor) if allow_writes else []
+        actions = (
+            _formatted_task_actions(backend, task, effective_actor)
+            if (allow_writes and native)
+            else []
+        )
         active_claims = [c for c in claims if c.status == ClaimStatus.active]
         execution = {
             "run": bool(
                 allow_writes
-                and _native_writer(repository)
+                and native
                 and (
                     task.status == TaskStatus.ready
                     or (
@@ -830,9 +933,14 @@ def build_task_inspection(
     try:
         attempt_view = read_attempt_view(state_dir, local_id, prd_id=prd_id)
         preflight = read_evidence_preflight(state_dir, local_id, prd_id=prd_id)
-    except AttemptViewError as exc:
+    except ProjectSnapshotError as exc:
+        code = (
+            getattr(exc.error.code, "value", str(exc.error.code))
+            if hasattr(exc, "error")
+            else "attempt_view_refused"
+        )
         raise ApiV2Error(
-            exc.error.code.value,
+            code,
             "Unable to assemble task attempt view.",
             status_code=502,
         ) from exc

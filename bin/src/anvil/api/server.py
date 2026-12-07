@@ -157,7 +157,7 @@ def dispatch_api_v2_get(
             _reject_unexpected_query(query)
             payload_bytes = build_inbox(
                 load_config(config_path),
-                actor=actor or "",
+                actor=(actor or "") if allow_writes else "",
             ).model_dump_json().encode("utf-8")
         elif request_path == "/api/v2/events":
             params = _parse_query_params(
@@ -262,6 +262,6 @@ def dispatch_api_v2_get(
         _send_v2_error(
             handler,
             code=exc.code,
-            message="Repository snapshot request failed.",
+            message="Repository request failed.",
             status=status,
         )

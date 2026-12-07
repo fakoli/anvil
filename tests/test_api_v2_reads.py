@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import http.client
 import json
 import shutil
 import socket
+import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -17,22 +21,29 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+import anvil.api.reads as api_reads
+import anvil.api.sse as api_sse
 import anvil.web as web
 from anvil.claims.manager import ClaimManager
 from anvil.cli import app
-from anvil.cli._helpers import _resolve_state_dir
+from anvil.cli._helpers import _resolve_state_dir, prd_source_path
 from anvil.clock import FrozenClock
+from anvil.project_snapshot import ProjectSnapshotError
+from anvil.read_contracts import ReadErrorCode, ReadErrorV1
+from anvil.state.hashing import domain_separated_sha256
 from anvil.state.models import (
     BundleStatus,
+    ClaimCommandEvidenceCore,
     ClaimGitMetadata,
     EventDraft,
     TaskPriority,
+    claim_command_semantic_projection,
 )
 from anvil.state.schema import get_schema_version
 from anvil.state.sqlite import SqliteBackend
 from anvil.task_actions import revise_task
 from tests.test_bundle_state import _bundle_payload
-from tests.test_project_snapshot import _event
+from tests.test_project_snapshot import _event, _prd_payload
 from tests.test_sqlite import _make_evidence_payload
 
 
@@ -280,7 +291,7 @@ def multi_repo_v2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
     _git(repo_a, "checkout", "main")
 
     # Claim T002 with git metadata, reject once for review history, re-claim & submit
-    manager_a = ClaimManager(backend_a, clock, actor="human")
+    manager_a = ClaimManager(backend_a, clock, actor="human", project_root=repo_a)
     claim_r1 = manager_a.claim(
         "T002",
         branch="agent/t002-branch",
@@ -332,7 +343,7 @@ def multi_repo_v2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
     )
     assert reject_res.exit_code == 0, reject_res.output
     backend_a = _new_backend(state_a, repo_a, clock)
-    manager_a = ClaimManager(backend_a, clock, actor="human")
+    manager_a = ClaimManager(backend_a, clock, actor="human", project_root=repo_a)
     _promote_task_ready(backend_a, "T002")
     claim_r2 = manager_a.claim(
         "T002",
@@ -353,8 +364,54 @@ def multi_repo_v2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[s
     ev2 = _make_evidence_payload(evidence_id="EV_R2", claim_id=claim_r2.claim.id)
     ev2["task_id"] = "T002"
     ev2["submitted_by"] = "human"
+    ev2["commands_run"] = ["pytest -q"]
     ev2["commit_sha"] = t2_sha
-    ev2["output_excerpt"] = "bearer secret-bearer-token-999999999 clean rerun"
+    ev2["output_excerpt"] = f"bearer secret-bearer-token-999999999 clean rerun home={Path.home()}"
+    proof_output = b"2 passed in 0.12s (Bearer sk-proof-secret-abcdef123456)\n"
+    proof_out_sha = hashlib.sha256(proof_output).hexdigest()
+    ctx2 = claim_r2.claim.attestation_context
+    assert ctx2 is not None
+    clock.advance(seconds=1)
+    proof_core = {
+        "schema_version": 1,
+        "project_id": "proj-a",
+        "claim_id": claim_r2.claim.id,
+        "generation": claim_r2.claim.generation,
+        "claimed_by": "human",
+        "task_id": "T002",
+        "task_revision": ctx2.task_revision,
+        "prd_id": "default",
+        "prd_revision": ctx2.prd_revision,
+        "repository_id": ctx2.repository_id,
+        "claim_start_sha": ctx2.claim_start_sha,
+        "cwd_relative": ".",
+        "cwd_identity": "1" * 64,
+        "command_base64": base64.b64encode(b"pytest -q").decode("ascii"),
+        "started_at": claim_r2.claim.created_at.isoformat().replace("+00:00", "Z"),
+        "ended_at": clock.now().isoformat().replace("+00:00", "Z"),
+        "exit_code": 0,
+        "output_base64": base64.b64encode(proof_output).decode("ascii"),
+        "output_sha256": proof_out_sha,
+    }
+    ev2["proofs"] = [
+        {
+            "kind": "claim_command",
+            "command": "pytest -q",
+            "exit_code": 0,
+            "output_sha256": proof_out_sha,
+            "captured_at": clock.now().isoformat().replace("+00:00", "Z"),
+            "semantic_digest": domain_separated_sha256(
+                b"anvil.command-proof.v1\0",
+                claim_command_semantic_projection(
+                    ClaimCommandEvidenceCore.model_validate(proof_core)
+                ),
+            ),
+            "trust_mode": "claim_owner_self_attested",
+            "issuer_id": None,
+            "evidence_core": proof_core,
+            "issuer": None,
+        }
+    ]
     backend_a.append(
         EventDraft(
             timestamp=clock.now(),
@@ -517,6 +574,11 @@ def test_v2_snapshot_inspection_prd_and_bundles(multi_repo_v2_env: dict[str, Any
         assert insp["editable"] is False
         assert insp["evidence"]["id"] == "EV_R2"
         assert "secret-bearer-token-999999999" not in json.dumps(insp["evidence"])
+        assert str(Path.home()) not in json.dumps(insp["evidence"])
+        assert len(insp["evidence"]["proofs"]) == 1
+        assert insp["evidence"]["proofs"][0]["kind"] == "claim_command"
+        assert insp["evidence"]["proofs"][0]["command"] == "pytest -q"
+        assert len(insp["attempt_view"]["current"]["evidence"]["proofs"]) == 1
         assert len(insp["reviews"]) >= 1
         assert "super-secret-token-xyz" not in json.dumps(insp["reviews"])
         assert insp["attempt_view"]["identity"]["task_id"] == "T002"
@@ -530,7 +592,7 @@ def test_v2_snapshot_inspection_prd_and_bundles(multi_repo_v2_env: dict[str, Any
         assert "[REDACTED" in diff["patch"] or "VALUE = 42" in diff["patch"]
         assert tmp_path not in json.dumps(insp)
 
-        # Refusals never leak filesystem paths
+        # Refusals never leak filesystem paths or secrets (including colon identifiers)
         status, missing_task = _http_get(
             server, f"/api/v2/repositories/{repo_a.id}/tasks/default/T999/inspection"
         )
@@ -538,11 +600,15 @@ def test_v2_snapshot_inspection_prd_and_bundles(multi_repo_v2_env: dict[str, Any
         assert missing_task["error"]["code"] == "task_not_found"
         assert tmp_path not in json.dumps(missing_task)
 
-        status, bad_id = _http_get(
-            server, f"/api/v2/repositories/{repo_a.id}/tasks/default/bad..id/inspection"
-        )
-        assert status == 400
-        assert bad_id["error"]["code"] == "invalid_identifier"
+        for invalid_path in (
+            f"/api/v2/repositories/{repo_a.id}/tasks/default/bad..id/inspection",
+            f"/api/v2/repositories/{repo_a.id}/tasks/default/other:T001/inspection",
+            f"/api/v2/repositories/{repo_a.id}/tasks/ui:other/T001/inspection",
+        ):
+            status, bad_id = _http_get(server, invalid_path)
+            assert status == 400
+            assert bad_id["error"]["code"] == "invalid_identifier"
+            assert tmp_path not in json.dumps(bad_id)
 
         # PRD document endpoint
         status, prd_doc = _http_get(server, f"/api/v2/repositories/{repo_a.id}/prds/ui")
@@ -641,6 +707,65 @@ def test_v2_git_diff_truncates_large_patches(tmp_path: Path, monkeypatch: pytest
         assert diff["available"] is True
         assert diff["truncated"] is True
         assert len(diff["patch"].encode("utf-8")) <= 65_536
+
+    # Also prove MAX_GIT_DIFF_FILES (50) bound truncates file stats when > 50 files change
+    repo_many = tmp_path / "repo-many-files"
+    many_base = _init_git_repo(repo_many)
+    many_state = _resolve_state_dir(repo_many)
+    many_state.mkdir(parents=True, exist_ok=True)
+    backend_many = _new_backend(many_state, repo_many, clock)
+    _seed_project(backend_many, "proj-many", "Repo Many")
+    backend_many.close()
+    _ingest_prd(
+        repo_many,
+        many_state,
+        prd_id="default",
+        title="Many Files PRD",
+        markdown=(
+            "# Many Files PRD\n\n## Summary\nMany files test.\n\n## Goals\n- File cap.\n\n"
+            "## Requirements\n- R001: Cap.\n\n## Open Questions\nNone identified.\n\n"
+            "## Features\n\n### F001: Many\n**Requirements:** R001\nMany.\n\n"
+            "## Tasks\n\n### T001: Many files task\n**Feature:** F001\nFiles.\n\n"
+            "**Acceptance criteria:**\n- Capped\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    backend_many = _new_backend(many_state, repo_many, clock)
+    _promote_task_ready(backend_many, "T001")
+    _git(repo_many, "checkout", "-b", "agent/t001-many")
+    (repo_many / "many").mkdir()
+    for i in range(55):
+        (repo_many / "many" / f"f_{i:02d}.txt").write_text(f"{i}\n", encoding="utf-8")
+    _git(repo_many, "add", "many")
+    _git(repo_many, "commit", "-m", "feat: 55 files")
+    _git(repo_many, "checkout", "main")
+    ClaimManager(backend_many, clock, actor="human").claim(
+        "T001",
+        branch="agent/t001-many",
+        worktree_path=str(repo_many),
+        git_metadata=ClaimGitMetadata(
+            mode="isolated",
+            canonical_root=str(repo_many),
+            selected_default_base_ref="main",
+            selected_default_base_sha=many_base,
+            claim_start_ref="main",
+            claim_start_sha=many_base,
+            branch="agent/t001-many",
+            target_path=str(repo_many),
+            worktree_path=str(repo_many),
+        ),
+    )
+    backend_many.close()
+    many_entry = web.enroll_repository(tmp_path / "web-many.json", repo_many)
+    with _running_v2_server(tmp_path / "web-many.json") as server:
+        status, insp = _http_get(
+            server, f"/api/v2/repositories/{many_entry.id}/tasks/default/T001/inspection"
+        )
+        assert status == 200, insp
+        assert insp["git_diff"]["available"] is True
+        assert insp["git_diff"]["files_changed_count"] == 55
+        assert len(insp["git_diff"]["files"]) == 50
+        assert insp["git_diff"]["truncated"] is True
 
 
 def test_v2_sse_origin_host_frontier_and_capacity(multi_repo_v2_env: dict[str, Any]) -> None:
@@ -773,3 +898,148 @@ def test_v2_sse_origin_host_frontier_and_capacity(multi_repo_v2_env: dict[str, A
                 s.close()
             # Keep open_sockets[-1] until right after _running_v2_server shutdown; close on teardown
             threading.Timer(0.2, open_sockets[-1].close).start()
+
+
+def test_v2_refusal_sanitization_legacy_prd_custom_reader_and_sse_cache(
+    multi_repo_v2_env: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_a = multi_repo_v2_env["repo_a"]
+    state_a = multi_repo_v2_env["state_a"]
+    home_dir = str(Path.home())
+
+    # 1. Legacy-unbound PRD (content_unavailable) falls back via prd_source_path (uppercase ID -> Base32)
+    backend_a = _new_backend(state_a, multi_repo_v2_env["repo_a_dir"], FrozenClock(datetime(2026, 12, 7, 12, 0, tzinfo=UTC)))
+    backend_a.append(
+        EventDraft(
+            timestamp=datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
+            actor="human",
+            action="prd.parsed",
+            target_kind="prd",
+            target_id="LegacyUI",
+            payload_json={
+                **_prd_payload("LegacyUI", title="Legacy UI PRD", source=None),
+                "project_id": "proj-a",
+            },
+        )
+    )
+    backend_a.close()
+    legacy_path = prd_source_path(state_a, "LegacyUI")
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(
+        "# Legacy UI PRD\n\n## Summary\n"
+        "Legacy fallback uses [NEEDS DECISION: Keep legacy Base32 source?].\n\n"
+        "## Goals\n- Preserve legacy fallbacks.\n\n## Requirements\n- R001: Compat.\n",
+        encoding="utf-8",
+    )
+
+    with _running_v2_server(multi_repo_v2_env["config_path"]) as server:
+        status_legacy, doc_legacy = _http_get(
+            server, f"/api/v2/repositories/{repo_a.id}/prds/LegacyUI"
+        )
+        assert status_legacy == 200, doc_legacy
+        assert doc_legacy["content_available"] is True
+        assert doc_legacy["counts_by_kind"]["needs_decision"] == 1
+        assert "Keep legacy Base32 source?" in (doc_legacy["markdown"] or "")
+
+        status_inbox, inbox = _http_get(server, "/api/v2/inbox")
+        assert status_inbox == 200
+        assert any(
+            d["prd_id"] == "LegacyUI" and "Keep legacy Base32 source?" in d["text"]
+            for d in inbox["decisions"]
+        )
+
+        # 2. ProjectSnapshotError & sqlite3.Error containing secret + home/root path scrub on refusal
+        secret_leak = "sk-proj-refusal-secret-1234567890abcdef"
+        path_leak = f"{home_dir}/private-dir/secrets.db"
+
+        def _boom_attempt(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise ProjectSnapshotError(
+                ReadErrorV1(code=ReadErrorCode.projection_not_converged, field="projection")
+            )
+
+        monkeypatch.setattr(api_reads, "read_attempt_view", _boom_attempt)
+        status_refusal, err_refusal = _http_get(
+            server, f"/api/v2/repositories/{repo_a.id}/tasks/default/T002/inspection"
+        )
+        assert status_refusal == 502
+        assert err_refusal["error"]["code"] == "projection_not_converged"
+        assert home_dir not in json.dumps(err_refusal)
+
+        def _boom_open(*_args: Any, **_kwargs: Any):
+            raise sqlite3.OperationalError(f"failed opening {path_leak} token={secret_leak}")
+
+        monkeypatch.setattr(api_reads, "query_only_transaction", _boom_open)
+        status_err_inbox, inbox_err = _http_get(server, "/api/v2/inbox")
+        assert status_err_inbox == 200
+        dumped_err = json.dumps(inbox_err)
+        assert secret_leak not in dumped_err
+        assert home_dir not in dumped_err
+
+    # 3. Custom non-native reader snapshot fallback hydrates TaskRecordV1 keys & hides actions
+    custom_root = tmp_path / "custom-reader-repo"
+    custom_root.mkdir()
+    snapshot_doc = {
+        "ok": True,
+        "data": {
+            "operation_id": "state.project.snapshot",
+            "operation_version": 1,
+            "output_schema_id": "anvil.state.project-snapshot.v1",
+            "api_version": "1",
+            "schema_version": get_schema_version(),
+            "digest_algorithm": "sha256",
+            "truncated": False,
+            "snapshot_digest": "a" * 64,
+            "event_cursor": {"event_count": 0, "event_frontier_sha256": "0" * 64},
+            "applied_limits": {},
+            "payload": {
+                "project": {"project_id": "proj-custom", "name": "Custom"},
+                "tasks": [
+                    {
+                        "prd_ref": {"prd_id": "ui"},
+                        "ref": {"prd_id": "ui", "task_id": "T010"},
+                        "local_id": "T010",
+                    }
+                ],
+            },
+        },
+    }
+    reader_script = custom_root / "custom_reader.py"
+    reader_script.write_text(
+        f"import json; print(json.dumps({snapshot_doc!r}))\n", encoding="utf-8"
+    )
+    custom_repo = web.Repository(
+        id="c" * 24,
+        label="Custom",
+        root=str(custom_root),
+        project_id="proj-custom",
+        reader_argv=[sys.executable, str(reader_script)],
+        reader_label="Custom",
+        expected_schema_version=get_schema_version(),
+    )
+    snap_v2 = api_reads.build_repository_snapshot(
+        custom_repo,
+        allow_writes=True,
+        actor="human",
+        shared_reader=lambda _repo, _op, _req: {"snapshot": snapshot_doc["data"]},
+    )
+    assert snap_v2.task_revisions["ui:T010"] == 1
+    assert snap_v2.task_editability["ui:T010"].editable is False
+
+    # 4. FrontierTracker caches events_path across polls without repeated _resolve_state_dir calls
+    resolve_calls = 0
+    orig_resolve = api_sse._resolve_state_dir
+
+    def _counting_resolve(path: Path) -> Path:
+        nonlocal resolve_calls
+        resolve_calls += 1
+        return orig_resolve(path)
+
+    monkeypatch.setattr(api_sse, "_resolve_state_dir", _counting_resolve)
+    tracker = api_sse.FrontierTracker(multi_repo_v2_env["config_path"], repository_id=repo_a.id)
+    tracker.snapshot()
+    first_calls = resolve_calls
+    assert tracker.poll() is None
+    assert tracker.poll() is None
+    assert resolve_calls == first_calls
