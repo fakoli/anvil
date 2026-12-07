@@ -1,0 +1,101 @@
+/* Generated from contracts/design-tokens.json — do not edit manually. */
+
+:root {
+  --layout-rail-width: 224px;
+  --layout-left-pane-default-percent: 47%;
+  --layout-left-pane-min-width: 320px;
+  --layout-right-pane-min-width: 360px;
+  --layout-titlebar-height: 42px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 20px;
+  --space-2xl: 24px;
+  --text-xs: 12px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+}
+
+:root[data-theme="forge_dark"] {
+  color-scheme: dark;
+  --radius: 6px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+  --font-heading: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.65);
+  --bg-app: #0c0e12;
+  --bg-rail: #101318;
+  --bg-pane: #13171d;
+  --bg-card: #181d25;
+  --bg-elevated: #1e242e;
+  --bg-hover: #232a36;
+  --bg-input: #0f1217;
+  --border-subtle: #252c38;
+  --border-strong: #374151;
+  --ink-primary: #eef2f6;
+  --ink-secondary: #b4becb;
+  --ink-muted: #8893a4;
+  --accent: #e5853b;
+  --accent-fg: #140b03;
+  --accent-soft: rgba(229, 133, 59, 0.14);
+  --status-pass: #34d399;
+  --status-pass-bg: rgba(52, 211, 153, 0.13);
+  --status-pass-fg: #0b0d11;
+  --status-warn: #fbbf24;
+  --status-warn-bg: rgba(251, 191, 36, 0.13);
+  --status-danger: #f87171;
+  --status-danger-bg: rgba(248, 113, 113, 0.14);
+  --status-review: #a78bfa;
+  --status-review-bg: rgba(167, 139, 250, 0.14);
+  --status-active: #60a5fa;
+  --status-active-bg: rgba(96, 165, 250, 0.14);
+  --diff-add-bg: rgba(52, 211, 153, 0.11);
+  --diff-add-ink: #6ee7b7;
+  --diff-del-bg: rgba(248, 113, 113, 0.11);
+  --diff-del-ink: #fca5a5;
+}
+
+:root[data-theme="drafting_table"] {
+  color-scheme: light;
+  --radius: 7px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  --font-heading: Georgia, "Iowan Old Style", "New York", serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --shadow-card: 0 1px 2px rgba(23, 51, 45, 0.06);
+  --shadow-modal: 0 24px 60px rgba(23, 51, 45, 0.24);
+  --bg-app: #efede5;
+  --bg-rail: #e7e4d9;
+  --bg-pane: #f7f5ee;
+  --bg-card: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover: #eae6da;
+  --bg-input: #fcfbf7;
+  --border-subtle: #d3cec0;
+  --border-strong: #9fb0a8;
+  --ink-primary: #17332d;
+  --ink-secondary: #34524a;
+  --ink-muted: #4d655e;
+  --accent: #a63a1c;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(166, 58, 28, 0.12);
+  --status-pass: #1b6b50;
+  --status-pass-bg: rgba(27, 107, 80, 0.12);
+  --status-pass-fg: #f7f5ee;
+  --status-warn: #8b5004;
+  --status-warn-bg: rgba(139, 80, 4, 0.12);
+  --status-danger: #a62c22;
+  --status-danger-bg: rgba(166, 44, 34, 0.12);
+  --status-review: #634696;
+  --status-review-bg: rgba(99, 70, 150, 0.12);
+  --status-active: #275d8c;
+  --status-active-bg: rgba(39, 93, 140, 0.12);
+  --diff-add-bg: rgba(27, 107, 80, 0.1);
+  --diff-add-ink: #14533d;
+  --diff-del-bg: rgba(166, 44, 34, 0.1);
+  --diff-del-ink: #8a1f17;
+}

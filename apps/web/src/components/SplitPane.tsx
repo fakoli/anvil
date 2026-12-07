@@ -1,0 +1,148 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from "react";
+
+const SPLIT_STORAGE_KEY = "anvil.ui.split_percent.v2";
+const DEFAULT_PERCENT = 47;
+const LEFT_MIN_PX = 320;
+const RIGHT_MIN_PX = 360;
+
+function readInitialSplitPercent(): number {
+  if (typeof window === "undefined") {
+    return DEFAULT_PERCENT;
+  }
+  try {
+    const raw = window.localStorage.getItem(SPLIT_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 20 && parsed <= 80) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore denied storage cleanly.
+  }
+  return DEFAULT_PERCENT;
+}
+
+export interface SplitPaneProps {
+  left: ReactNode;
+  right: ReactNode;
+  leftMinPx?: number;
+  rightMinPx?: number;
+}
+
+export function SplitPane({
+  left,
+  right,
+  leftMinPx = LEFT_MIN_PX,
+  rightMinPx = RIGHT_MIN_PX,
+}: SplitPaneProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [leftPercent, setLeftPercent] = useState<number>(() => readInitialSplitPercent());
+  const [dragging, setDragging] = useState(false);
+
+  const clampPercent = useCallback(
+    (candidatePercent: number): number => {
+      const width = containerRef.current?.getBoundingClientRect().width ?? 0;
+      if (width <= leftMinPx + rightMinPx) {
+        return Math.min(75, Math.max(25, candidatePercent));
+      }
+      const minPct = (leftMinPx / width) * 100;
+      const maxPct = ((width - rightMinPx) / width) * 100;
+      return Math.min(maxPct, Math.max(minPct, candidatePercent));
+    },
+    [leftMinPx, rightMinPx],
+  );
+
+  const updatePercent = useCallback(
+    (next: number) => {
+      const clamped = Math.round(clampPercent(next) * 10) / 10;
+      setLeftPercent(clamped);
+      try {
+        window.localStorage.setItem(SPLIT_STORAGE_KEY, String(clamped));
+      } catch {
+        // Ignore storage errors cleanly.
+      }
+    },
+    [clampPercent],
+  );
+
+  useEffect(() => {
+    if (!dragging) {
+      return;
+    }
+    const handleMove = (event: PointerEvent) => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect || rect.width <= 0) {
+        return;
+      }
+      const nextPercent = ((event.clientX - rect.left) / rect.width) * 100;
+      updatePercent(nextPercent);
+    };
+    const stopDragging = () => setDragging(false);
+
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", stopDragging);
+    window.addEventListener("pointercancel", stopDragging);
+    return () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", stopDragging);
+      window.removeEventListener("pointercancel", stopDragging);
+    };
+  }, [dragging, updatePercent]);
+
+  const handlePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    setDragging(true);
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      updatePercent(leftPercent - 2);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      updatePercent(leftPercent + 2);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      updatePercent(20);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      updatePercent(80);
+    } else if (event.key === "Enter" || event.key === "0") {
+      event.preventDefault();
+      updatePercent(DEFAULT_PERCENT);
+    }
+  };
+
+  return (
+    <div ref={containerRef} className="split-container">
+      <section
+        className="split-pane"
+        aria-label="Workbench left pane"
+        style={{ flexBasis: `${leftPercent}%`, flexGrow: 0, flexShrink: 0 }}
+      >
+        {left}
+      </section>
+      <button
+        type="button"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize workspace panes"
+        aria-valuemin={20}
+        aria-valuemax={80}
+        aria-valuenow={Math.round(leftPercent)}
+        className={`split-handle ${dragging ? "is-dragging" : ""}`}
+        onPointerDown={handlePointerDown}
+        onKeyDown={handleKeyDown}
+      />
+      <section
+        className="split-pane"
+        aria-label="Workbench right pane"
+        style={{ flex: "1 1 0%" }}
+      >
+        {right}
+      </section>
+    </div>
+  );
+}

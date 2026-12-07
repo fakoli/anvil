@@ -1,0 +1,30 @@
+{
+  "name": "@anvil/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate:tokens": "node scripts/generate-tokens.mjs",
+    "generate:types": "node scripts/generate-types.mjs",
+    "generate": "npm run generate:tokens && npm run generate:types",
+    "generate:check": "node scripts/generate-tokens.mjs --check && node scripts/generate-types.mjs --check",
+    "dev": "npm run generate && vite --host 127.0.0.1 --port 5173",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run generate:check && vite build",
+    "test": "vitest"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.0",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "jsdom": "^26.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.1",
+    "vitest": "^3.0.7"
+  }
+}
