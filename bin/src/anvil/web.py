@@ -720,7 +720,13 @@ class WebHTTPServer(ThreadingHTTPServer):
         self.sse_slots = threading.BoundedSemaphore(4)
         self.shutdown_event = threading.Event()
         self.sse_poll_interval: float = 0.25
+        self._request_slot_state = threading.local()
         super().__init__(*args, **kwargs)
+
+    def release_request_slot_for_sse(self) -> None:
+        if getattr(self._request_slot_state, "held", False):
+            self._request_slot_state.held = False
+            self.request_slots.release()
 
     def shutdown(self) -> None:
         self.shutdown_event.set()
@@ -747,10 +753,13 @@ class WebHTTPServer(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
+        self._request_slot_state.held = True
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.request_slots.release()
+            if getattr(self._request_slot_state, "held", False):
+                self._request_slot_state.held = False
+                self.request_slots.release()
 
     def get_request(self) -> tuple[Any, Any]:
         connection, address = super().get_request()

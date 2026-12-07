@@ -889,7 +889,16 @@ def test_v2_sse_origin_host_frontier_and_capacity(multi_repo_v2_env: dict[str, A
             assert status5 == 503
             assert err5["error"]["code"] == "too_many_connections"
 
-            # Normal REST requests are not starved
+            # Normal REST requests are not starved and SSE does not consume HTTP request_slots
+            acquired_slots = 0
+            try:
+                for _ in range(8):
+                    assert server.request_slots.acquire(timeout=2)
+                    acquired_slots += 1
+            finally:
+                for _ in range(acquired_slots):
+                    server.request_slots.release()
+
             status_cat, _ = _http_get(server, "/api/v2/catalog")
             assert status_cat == 200
         finally:

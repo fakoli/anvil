@@ -183,6 +183,10 @@ def dispatch_api_v2_get(
                     status_code=503,
                 )
             try:
+                handler.close_connection = True
+                release_fn = getattr(server, "release_request_slot_for_sse", None)
+                if callable(release_fn):
+                    release_fn()
                 poll_interval = float(
                     getattr(server, "sse_poll_interval", DEFAULT_POLL_INTERVAL_SECONDS)
                 )
