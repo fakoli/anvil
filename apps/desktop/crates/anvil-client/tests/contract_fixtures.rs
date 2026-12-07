@@ -411,4 +411,22 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
     let mut bad_harnesses = harnesses_json;
     bad_harnesses["harnesses"][0]["api_key"] = json!("secret");
     assert!(serde_json::from_value::<HarnessesResponseV2>(bad_harnesses).is_err());
+
+    let prev_req = SettingsUpdatePreviewRequestV2 {
+        llm_provider: Some(LlmProviderNameV2::Agy),
+        llm_model: Some("gemini-3-pro".to_string()),
+        clear_fields: vec![ClearableSettingFieldV2::ScoreCeiling],
+        expected_config_digest: Some("e".repeat(64)),
+        ..Default::default()
+    };
+    let prev_req_val = serde_json::to_value(&prev_req).expect("serialize settings preview req");
+    assert_eq!(prev_req_val["llm_provider"], "agy");
+    assert_eq!(prev_req_val["clear_fields"], json!(["score_ceiling"]));
+
+    let conf_req = SettingsConfirmRequestV2 {
+        preview_id: "s".repeat(43),
+        confirmed: true,
+    };
+    let conf_req_val = serde_json::to_value(&conf_req).expect("serialize settings confirm req");
+    assert_eq!(conf_req_val["confirmed"], true);
 }

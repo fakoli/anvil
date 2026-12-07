@@ -1129,3 +1129,52 @@ def test_v2_settings_and_harnesses_read_probes(
         st_sym, err_sym = _http_get(rw_server, "/api/v2/settings")
         assert st_sym == 502
         assert err_sym["error"]["code"] == "unsafe_config_path"
+
+        # Refuse path traversal in ANVIL_GLOBAL_CONFIG
+        monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(tmp_path / "nested" / ".." / "cfg.yaml"))
+        st_trav, err_trav = _http_get(rw_server, "/api/v2/settings")
+        assert st_trav == 502
+        assert err_trav["error"]["code"] == "unsafe_config_path"
+
+        # Refuse ancestor symlink (~/.config -> symlink)
+        monkeypatch.delenv("ANVIL_GLOBAL_CONFIG", raising=False)
+        sym_home = tmp_path / "sym-ancestor-home"
+        sym_home.mkdir()
+        real_dot_config = tmp_path / "real-dot-config"
+        (real_dot_config / "anvil").mkdir(parents=True)
+        (real_dot_config / "anvil" / "config.yaml").write_text(
+            "llm_provider: codex\n", encoding="utf-8"
+        )
+        (sym_home / ".config").symlink_to(real_dot_config)
+        monkeypatch.setenv("HOME", str(sym_home))
+        st_anc, err_anc = _http_get(rw_server, "/api/v2/settings")
+        assert st_anc == 502
+        assert err_anc["error"]["code"] == "unsafe_config_path"
+
+        # Coerce string booleans strictly and scrub hand-edited secret strings on read
+        safe_home = tmp_path / "scrub-home"
+        scrub_cfg = safe_home / ".config" / "anvil" / "config.yaml"
+        scrub_cfg.parent.mkdir(parents=True, mode=0o700)
+        scrub_cfg.write_text(
+            "\n".join(
+                [
+                    "llm_provider: agy",
+                    'llm_allow_api: "false"',
+                    "auto_expand: null",
+                    "llm_model: sk-ant-hand-edited-secret-1234",
+                    "bedrock_profile: AKIAIOSFODNN7EXAMPLE",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HOME", str(safe_home))
+        st_scrub, scrubbed = _http_get(rw_server, "/api/v2/settings")
+        assert st_scrub == 200
+        assert scrubbed["llm_allow_api"] is False
+        assert scrubbed["auto_expand"] is True
+        assert scrubbed["llm_model"] is None
+        assert scrubbed["bedrock_profile"] is None
+        dumped_scrub = json.dumps(scrubbed)
+        assert "sk-ant-hand-edited-secret-1234" not in dumped_scrub
+        assert "AKIAIOSFODNN7EXAMPLE" not in dumped_scrub

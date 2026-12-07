@@ -1881,7 +1881,7 @@ def test_v2_global_settings_preview_confirm_security_and_cas(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    env = _seed_workspace(tmp_path, monkeypatch)
+    _seed_workspace(tmp_path, monkeypatch)
     fake_home = tmp_path / "home"
     monkeypatch.delenv("ANVIL_GLOBAL_CONFIG", raising=False)
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
@@ -1932,12 +1932,19 @@ def test_v2_global_settings_preview_confirm_security_and_cas(
         )
         assert st_nocsrf == 403
 
-        # Reject unknown fields, literal API keys, unsafe URLs, and scheme models
+        # Reject unknown fields, literal API keys, unsafe URLs, query secrets, and scheme models
         for bad_payload in (
             {"secret_api_key": "sk-123"},
+            {"llm_model": "sk-ant-secret-literal-1234"},
             {"custom_api_key_env": "sk-live-secret-key"},
+            {"custom_api_key_env": "AKIAIOSFODNN7EXAMPLE"},
             {"custom_base_url": "http://example.test/v1"},
             {"custom_base_url": "https://user:pass@example.test/v1"},
+            {"custom_base_url": "https://:@example.test/v1"},
+            {"custom_base_url": "https://example.test/v1?api_key=secret123"},
+            {"custom_base_url": "https://example.test/v1#fragment"},
+            {"default_actor": "ghp_1234567890abcdefghijklmnopqrstuvwxyz"},
+            {"bedrock_profile": "glpat-1234567890abcdefghij"},
             {"llm_model": "gemini-api://attacker.invalid/models/x"},
             {"auto_expand_threshold": 9},
             {"llm_provider": "agy", "clear_fields": ["llm_provider"]},
@@ -1945,6 +1952,9 @@ def test_v2_global_settings_preview_confirm_security_and_cas(
         ):
             st_bad, _ = _post_v2(server, "/api/v2/settings/preview", bad_payload, token=csrf)
             assert st_bad == 400, f"Expected 400 for {bad_payload}"
+
+        # Preserve existing parent directory permissions while enforcing 0600 on config file
+        global_cfg.parent.chmod(0o755)
 
         # Valid preview -> confirm updates settings atomically with 0600 mode and preserves jev
         st_prev, prev = _post_v2(
@@ -1978,6 +1988,7 @@ def test_v2_global_settings_preview_confirm_security_and_cas(
         assert outcome["settings"]["llm_provider"] == "agy"
         assert outcome["settings"]["llm_model"] == "gemini-3-pro"
         assert (global_cfg.stat().st_mode & 0o777) == 0o600
+        assert (global_cfg.parent.stat().st_mode & 0o777) == 0o755
         assert "jev-1.13.0" in global_cfg.read_text(encoding="utf-8")
 
         # Replaying single-use preview returns 409 preview_expired
@@ -2023,6 +2034,36 @@ def test_v2_global_settings_preview_confirm_security_and_cas(
         )
         assert st_race == 409
         assert err_race["error"]["code"] == "settings_conflict"
+
+        # Atomic write OSError surfaces 502 config_write_error and cleans up temp file
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/v2/settings")
+        latest_settings = json.loads(conn.getresponse().read().decode("utf-8"))
+        conn.close()
+        st_prev3, prev3 = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "llm_provider": "codex",
+                "expected_config_digest": latest_settings["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_prev3 == 200
+        with monkeypatch.context() as mp:
+            def _fail_replace(src: Any, dst: Any) -> None:
+                raise OSError("simulated replace failure")
+
+            mp.setattr("anvil.api.writes.os.replace", _fail_replace)
+            st_ioerr, err_io = _post_v2(
+                server,
+                "/api/v2/settings/confirm",
+                {"preview_id": prev3["preview_id"], "confirmed": True},
+                token=csrf,
+            )
+        assert st_ioerr == 502
+        assert err_io["error"]["code"] == "config_write_error"
+        assert not list(global_cfg.parent.glob("*.tmp"))
     finally:
         server.shutdown()
         thread.join(timeout=3)

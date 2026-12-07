@@ -615,6 +615,46 @@ def test_runtime_payloads_conform_to_openapi_schemas(tmp_path: Path, monkeypatch
             path="ExecutionStatusResponseV2",
         )
 
+        # 7. Live /api/v2/settings, /api/v2/harnesses, and /api/v2/settings/{preview,confirm}
+        contract_global_cfg = tmp_path / "contract-global.yaml"
+        monkeypatch.setenv("ANVIL_GLOBAL_CONFIG", str(contract_global_cfg))
+        st, settings_get = _http_request(server, "GET", "/api/v2/settings")
+        assert st == 200, settings_get
+        _validate_against_schema(
+            settings_get, schemas["GlobalSettingsResponseV2"], schemas, path="SettingsGET"
+        )
+        st, harnesses_get = _http_request(server, "GET", "/api/v2/harnesses")
+        assert st == 200, harnesses_get
+        _validate_against_schema(
+            harnesses_get, schemas["HarnessesResponseV2"], schemas, path="HarnessesGET"
+        )
+        st, prev_set = _http_request(
+            server,
+            "POST",
+            "/api/v2/settings/preview",
+            body={
+                "llm_provider": "agy",
+                "llm_model": "gemini-3-pro",
+                "expected_config_digest": settings_get["config_digest"],
+            },
+            csrf_token=csrf_token,
+        )
+        assert st == 200, prev_set
+        _validate_against_schema(
+            prev_set, schemas["SettingsPreviewResponseV2"], schemas, path="SettingsPreview"
+        )
+        st, out_set = _http_request(
+            server,
+            "POST",
+            "/api/v2/settings/confirm",
+            body={"preview_id": prev_set["preview_id"], "confirmed": True},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, out_set
+        _validate_against_schema(
+            out_set, schemas["SettingsUpdateOutcomeV2"], schemas, path="SettingsOutcome"
+        )
+
     # Confirm strict additionalProperties enforcement catches schema drift immediately.
     try:
         _validate_against_schema(

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import unquote, urlparse
 
 import yaml
@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from anvil.actors import ActorIdentityError, canonicalize_new_actor
 from anvil.config import _ExactDumper, parse_bounded_yaml
 from anvil.execution import sync_directory
+from anvil.redaction import redact_secrets
 from anvil.web import (
     MAX_OUTPUT_BYTES,
     MAX_REVISION_BYTES,
@@ -45,6 +46,7 @@ from .models import (
     SettingsUpdateOutcomeV2,
 )
 from .reads import (
+    _MAX_GLOBAL_CONFIG_BYTES,
     _read_global_config_state,
     _sanitize_error_message,
     build_global_settings,
@@ -77,6 +79,7 @@ _SETTINGS_ACTION_RE = re.compile(r"^/api/v2/settings/(preview|confirm)$")
 
 _SAFE_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
+_AWS_KEY_ID_RE = re.compile(r"(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}")
 _FORBIDDEN_MODEL_PREFIXES = (
     "gemini-api:",
     "blade:",
@@ -86,6 +89,15 @@ _FORBIDDEN_MODEL_PREFIXES = (
     "https:",
 )
 _SETTINGS_WRITE_LOCK = threading.Lock()
+
+
+def _reject_secret_literal(value: str, field_name: str) -> None:
+    if (
+        redact_secrets(value) != value
+        or "PRIVATE KEY-----" in value
+        or _AWS_KEY_ID_RE.search(value) is not None
+    ):
+        raise ValueError(f"{field_name} cannot contain a secret or credential value.")
 
 _NOT_FOUND_CODES = frozenset(
     {
@@ -262,6 +274,7 @@ class SettingsUpdatePreviewRequestV2(BaseModel):
             or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned)
         ):
             raise ValueError("Invalid llm_model identifier.")
+        _reject_secret_literal(cleaned, "llm_model")
         return cleaned
 
     @field_validator("custom_api_key_env")
@@ -272,6 +285,7 @@ class SettingsUpdatePreviewRequestV2(BaseModel):
         _check_no_control_chars(value, "custom_api_key_env")
         if _ENV_VAR_NAME_RE.fullmatch(value) is None:
             raise ValueError("custom_api_key_env must be an uppercase environment variable name.")
+        _reject_secret_literal(value, "custom_api_key_env")
         return value
 
     @field_validator("custom_base_url")
@@ -282,9 +296,12 @@ class SettingsUpdatePreviewRequestV2(BaseModel):
         _check_no_control_chars(value, "custom_base_url")
         if any(ch.isspace() for ch in value):
             raise ValueError("custom_base_url cannot contain whitespace.")
+        _reject_secret_literal(value, "custom_base_url")
         parsed = urlparse(value)
-        if parsed.username or parsed.password:
+        if parsed.username or parsed.password or "@" in parsed.netloc:
             raise ValueError("custom_base_url cannot include userinfo credentials.")
+        if parsed.query or parsed.fragment:
+            raise ValueError("custom_base_url cannot include query parameters or fragments.")
         if parsed.scheme == "https" and parsed.hostname:
             return value
         if parsed.scheme == "http" and parsed.hostname == "127.0.0.1":
@@ -297,9 +314,11 @@ class SettingsUpdatePreviewRequestV2(BaseModel):
         if value is None:
             return None
         try:
-            return canonicalize_new_actor(value)
+            canonical = canonicalize_new_actor(value)
         except ActorIdentityError as exc:
             raise ValueError(str(exc)) from exc
+        _reject_secret_literal(canonical, "default_actor")
+        return canonical
 
     @field_validator("bedrock_region", "bedrock_profile")
     @classmethod
@@ -309,6 +328,7 @@ class SettingsUpdatePreviewRequestV2(BaseModel):
         cleaned = _check_no_control_chars(value, "bedrock field").strip()
         if not cleaned or any(ch.isspace() for ch in cleaned):
             raise ValueError("Bedrock setting cannot be blank or contain whitespace.")
+        _reject_secret_literal(cleaned, "bedrock field")
         return cleaned
 
     @model_validator(mode="after")
@@ -455,7 +475,7 @@ def dispatch_api_v2_post(
     config_path: Path,
     actor: str,
     action_worker: Callable[[Repository, str, str, Any], dict[str, Any]],
-    previews: dict[str, tuple[float, Repository, dict[str, Any]]],
+    previews: dict[str, tuple[float, Repository | None, dict[str, Any]]],
     preview_lock: threading.Lock,
     retain_inspection: Callable[[Repository, dict[str, Any]], str],
     inspection_binding: Callable[[Repository, str], dict[str, Any]],
@@ -500,23 +520,23 @@ def dispatch_api_v2_post(
         if _SETTINGS_ACTION_RE.fullmatch(request_path) is not None:
             phase = request_path.rsplit("/", 1)[-1]
             if phase == "preview":
-                req = SettingsUpdatePreviewRequestV2.model_validate_json(raw_body)
+                settings_req = SettingsUpdatePreviewRequestV2.model_validate_json(raw_body)
                 with _SETTINGS_WRITE_LOCK:
                     _, _, _, current_digest, _ = _read_global_config_state()
                 if (
-                    req.expected_config_digest is not None
-                    and req.expected_config_digest != current_digest
+                    settings_req.expected_config_digest is not None
+                    and settings_req.expected_config_digest != current_digest
                 ):
                     raise ApiV2Error(
                         "settings_conflict",
                         "Global settings changed on disk. Refresh and preview again.",
                         status_code=409,
                     )
-                updates = req.model_dump(
+                updates = settings_req.model_dump(
                     exclude_none=True,
                     exclude={"clear_fields", "expected_config_digest"},
                 )
-                clear_list = list(dict.fromkeys(req.clear_fields))
+                clear_list = list(dict.fromkeys(settings_req.clear_fields))
                 diff_keys = sorted([*updates.keys(), *clear_list])
                 binding = {
                     "kind": "global_settings_update",
@@ -557,8 +577,8 @@ def dispatch_api_v2_post(
                     repository=None,
                     expected_kinds={"global_settings_update"},
                 )
-                updates = dict(binding["updates"])
-                clear_fields = list(binding["clear_fields"])
+                updates = dict(cast(dict[str, Any], binding["updates"]))
+                clear_fields = list(cast(list[str], binding["clear_fields"]))
                 expected_digest = str(binding["expected_config_digest"])
                 with _SETTINGS_WRITE_LOCK:
                     cfg_path, _, _, current_digest, existing = _read_global_config_state()
@@ -573,20 +593,36 @@ def dispatch_api_v2_post(
                         next_mapping[key] = value
                     for key in clear_fields:
                         next_mapping.pop(key, None)
-                    rendered = yaml.dump(
-                        next_mapping,
-                        Dumper=_ExactDumper,
-                        sort_keys=False,
-                        allow_unicode=False,
-                    )
+                    try:
+                        rendered = yaml.dump(
+                            next_mapping,
+                            Dumper=_ExactDumper,
+                            sort_keys=False,
+                            allow_unicode=False,
+                        )
+                    except (yaml.YAMLError, ValueError) as exc:
+                        raise ApiV2Error(
+                            "config_write_error",
+                            "Could not serialize global configuration.",
+                            status_code=502,
+                        ) from exc
                     encoded = rendered.encode("utf-8")
-                    if len(encoded) > 1024 * 1024:
+                    if len(encoded) > _MAX_GLOBAL_CONFIG_BYTES:
                         raise ApiV2Error(
                             "config_too_large",
                             "Updated global configuration exceeds size limit.",
                             status_code=400,
                         )
-                    reparsed = parse_bounded_yaml(rendered)
+                    try:
+                        reparsed = parse_bounded_yaml(
+                            rendered, read_limit=_MAX_GLOBAL_CONFIG_BYTES
+                        )
+                    except (yaml.YAMLError, ValueError) as exc:
+                        raise ApiV2Error(
+                            "config_write_error",
+                            "Refused invalid serialized global configuration.",
+                            status_code=502,
+                        ) from exc
                     if reparsed is None:
                         reparsed = {}
                     if not isinstance(reparsed, dict):
@@ -595,30 +631,47 @@ def dispatch_api_v2_post(
                             "Refused non-mapping global configuration output.",
                             status_code=502,
                         )
-                    cfg_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    if os.name == "posix":
-                        os.chmod(cfg_path.parent, 0o700)
                     tmp_path = cfg_path.with_name(f".{cfg_path.name}.{uuid.uuid4().hex}.tmp")
-                    fd = os.open(
-                        tmp_path,
-                        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
-                        0o600,
-                    )
+                    fd: int | None = None
                     try:
+                        if not cfg_path.parent.exists():
+                            cfg_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                            if os.name == "posix":
+                                os.chmod(cfg_path.parent, 0o700)
+                        fd = os.open(
+                            tmp_path,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                            0o600,
+                        )
                         view = memoryview(encoded)
                         written = 0
                         while written < len(encoded):
-                            written += os.write(fd, view[written:])
-                        os.chmod(tmp_path, 0o600)
+                            chunk = os.write(fd, view[written:])
+                            if chunk <= 0:
+                                raise OSError("Short write to global config temporary file")
+                            written += chunk
+                        if hasattr(os, "fchmod"):
+                            os.fchmod(fd, 0o600)
+                        else:
+                            os.chmod(tmp_path, 0o600)
                         os.fsync(fd)
-                    except BaseException:
                         os.close(fd)
+                        fd = None
+                        os.replace(tmp_path, cfg_path)
+                        sync_directory(cfg_path.parent)
+                    except OSError as exc:
+                        if fd is not None:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
                         tmp_path.unlink(missing_ok=True)
-                        raise
-                    os.close(fd)
-                    os.replace(tmp_path, cfg_path)
-                    sync_directory(cfg_path.parent)
-                updated_settings = build_global_settings(allow_writes=True)
+                        raise ApiV2Error(
+                            "config_write_error",
+                            "Could not persist global configuration.",
+                            status_code=502,
+                        ) from exc
+                    updated_settings = build_global_settings(allow_writes=True)
                 updated_keys = sorted([*updates.keys(), *clear_fields])
                 response_bytes = (
                     SettingsUpdateOutcomeV2(

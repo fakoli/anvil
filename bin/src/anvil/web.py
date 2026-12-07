@@ -801,7 +801,7 @@ def make_server(
             raise WebError("invalid_actor", str(error)) from error
     page = files("anvil").joinpath("_data/web/index.html").read_bytes()
     csrf_token = secrets.token_urlsafe(32)
-    previews: dict[str, tuple[float, Repository, dict[str, Any]]] = {}
+    previews: dict[str, tuple[float, Repository | None, dict[str, Any]]] = {}
     # ponytail: 128 retained handles per server; persistent handles need a native API.
     inspections: dict[str, tuple[Repository, dict[str, Any]]] = {}
     preview_lock = threading.Lock()

@@ -30,6 +30,8 @@ from anvil.config import (
     _GLOBAL_CONFIG_ENV,
     _GLOBAL_CONFIG_SUBPATH,
     _XDG_CONFIG_HOME_ENV,
+    _expand_home_path,
+    _home_dir,
     _normalize_config_aliases,
     parse_bounded_yaml,
 )
@@ -1106,6 +1108,7 @@ def build_bundles(
 
 _MAX_GLOBAL_CONFIG_BYTES = 1024 * 1024
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
+_AWS_KEY_ID_RE = re.compile(r"(?:AKIA|ASIA|AROA|AIDA)[A-Z0-9]{16}")
 _VALID_LLM_PROVIDERS_V2 = frozenset(
     {"agent-sdk", "codex", "agy", "harness", "openai", "anthropic", "bedrock", "custom"}
 )
@@ -1113,37 +1116,109 @@ _VALID_LLM_TIERS_V2 = frozenset({"opus", "sonnet", "haiku"})
 _VALID_EFFORTS_V2 = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
-def _resolve_global_config_paths() -> tuple[Path, Path]:
-    """Return un-resolved (raw) and resolved global config paths without creating files."""
+def _resolve_global_config_paths() -> tuple[Path, Path, tuple[Path, ...]]:
+    """Return raw, resolved, and owned-ancestor paths without creating files."""
+    candidates: list[Path] = []
+    home_dir = _home_dir().absolute()
+    env_home = os.environ.get("HOME")
+    if env_home is not None and env_home.strip() != "":
+        env_home_path = Path(env_home.strip()).expanduser()
+        if ".." not in env_home_path.parts:
+            candidates.append(env_home_path.absolute())
+
     override = os.environ.get(_GLOBAL_CONFIG_ENV)
     if override is not None and override.strip() != "":
-        raw = Path(os.path.expanduser(override.strip()))
+        raw = _expand_home_path(override.strip())
+        if ".." in raw.parts:
+            raise ApiV2Error(
+                "unsafe_config_path",
+                "Global configuration path cannot traverse parent directories.",
+                status_code=502,
+            )
+        raw_abs = raw.absolute()
+        candidates.extend([raw_abs.parent, raw_abs])
+        try:
+            rel_home = raw_abs.relative_to(home_dir)
+        except ValueError:
+            rel_home = None
+        if rel_home is not None:
+            cur = home_dir
+            candidates.append(cur)
+            for part in rel_home.parts:
+                cur = cur / part
+                candidates.append(cur)
     else:
         xdg = os.environ.get(_XDG_CONFIG_HOME_ENV)
         if xdg is not None and xdg.strip() != "":
-            raw = Path(os.path.expanduser(xdg.strip())) / _GLOBAL_CONFIG_SUBPATH
+            xdg_base = _expand_home_path(xdg.strip())
+            if ".." in xdg_base.parts:
+                raise ApiV2Error(
+                    "unsafe_config_path",
+                    "Global configuration path cannot traverse parent directories.",
+                    status_code=502,
+                )
+            xdg_abs = xdg_base.absolute()
+            raw = xdg_base / _GLOBAL_CONFIG_SUBPATH
+            raw_abs = raw.absolute()
+            candidates.extend([xdg_abs, xdg_abs / "anvil", raw_abs])
         else:
-            raw = Path.home() / ".config" / _GLOBAL_CONFIG_SUBPATH
-    raw_abs = raw.absolute()
-    return raw_abs, raw_abs.resolve()
+            raw = home_dir / ".config" / _GLOBAL_CONFIG_SUBPATH
+            raw_abs = raw.absolute()
+            candidates.extend(
+                [home_dir, home_dir / ".config", home_dir / ".config" / "anvil", raw_abs]
+            )
 
-
-def _assert_non_symlink_global_config(raw_abs: Path) -> None:
-    if raw_abs.is_symlink() or raw_abs.parent.is_symlink():
+    if ".." in raw_abs.parts:
         raise ApiV2Error(
             "unsafe_config_path",
-            "Global configuration cannot use symbolic links.",
+            "Global configuration path cannot traverse parent directories.",
             status_code=502,
         )
+    try:
+        resolved = raw_abs.resolve()
+    except OSError as exc:
+        raise ApiV2Error(
+            "unsafe_config_path",
+            "Global configuration path could not be validated safely.",
+            status_code=502,
+        ) from exc
+    deduped = tuple(dict.fromkeys(candidates))
+    return raw_abs, resolved, deduped
+
+
+def _assert_non_symlink_global_config(check_ancestors: tuple[Path, ...]) -> None:
+    try:
+        for candidate in check_ancestors:
+            if candidate.is_symlink():
+                raise ApiV2Error(
+                    "unsafe_config_path",
+                    "Global configuration cannot use symbolic links.",
+                    status_code=502,
+                )
+    except OSError as exc:
+        raise ApiV2Error(
+            "unsafe_config_path",
+            "Global configuration path could not be validated safely.",
+            status_code=502,
+        ) from exc
 
 
 def _read_global_config_state() -> tuple[Path, bool, bytes, str, dict[str, Any]]:
-    raw_abs, resolved = _resolve_global_config_paths()
-    _assert_non_symlink_global_config(raw_abs)
-    if not raw_abs.exists():
+    raw_abs, resolved, check_ancestors = _resolve_global_config_paths()
+    _assert_non_symlink_global_config(check_ancestors)
+    try:
+        exists = raw_abs.exists()
+        is_dir = exists and raw_abs.is_dir()
+    except OSError as exc:
+        raise ApiV2Error(
+            "config_read_error",
+            "Could not inspect global configuration.",
+            status_code=502,
+        ) from exc
+    if not exists:
         empty_digest = hashlib.sha256(b"").hexdigest()
         return raw_abs, False, b"", empty_digest, {}
-    if raw_abs.is_dir():
+    if is_dir:
         raise ApiV2Error(
             "unsafe_config_path",
             "Global configuration path points to a directory.",
@@ -1196,7 +1271,7 @@ def _read_global_config_state() -> tuple[Path, bool, bytes, str, dict[str, Any]]
         if text.strip() == "":
             mapping: dict[str, Any] = {}
         else:
-            loaded = parse_bounded_yaml(text)
+            loaded = parse_bounded_yaml(text, read_limit=_MAX_GLOBAL_CONFIG_BYTES)
             if loaded is None:
                 mapping = {}
             elif not isinstance(loaded, dict):
@@ -1223,6 +1298,19 @@ def _opt_str(value: Any) -> str | None:
     return text or None
 
 
+def _opt_safe_str(value: Any) -> str | None:
+    text = _opt_str(value)
+    if text is None:
+        return None
+    if (
+        redact_secrets(text) != text
+        or "PRIVATE KEY-----" in text
+        or _AWS_KEY_ID_RE.search(text) is not None
+    ):
+        return None
+    return text
+
+
 def build_global_settings(*, allow_writes: bool) -> GlobalSettingsResponseV2:
     _, exists, _, digest, mapping = _read_global_config_state()
     raw_provider = _opt_str(mapping.get("llm_provider"))
@@ -1242,7 +1330,12 @@ def build_global_settings(*, allow_writes: bool) -> GlobalSettingsResponseV2:
     score_ceiling = (
         raw_ceiling if type(raw_ceiling) is int and 1 <= raw_ceiling <= 5 else None
     )
-    raw_api_key_env = _opt_str(mapping.get("custom_api_key_env"))
+    raw_allow_api = mapping.get("llm_allow_api", False)
+    llm_allow_api = raw_allow_api if isinstance(raw_allow_api, bool) else False
+    raw_auto_expand = mapping.get("auto_expand", True)
+    auto_expand = raw_auto_expand if isinstance(raw_auto_expand, bool) else True
+
+    raw_api_key_env = _opt_safe_str(mapping.get("custom_api_key_env"))
     if raw_api_key_env and _ENV_VAR_NAME_RE.fullmatch(raw_api_key_env) is None:
         raw_api_key_env = None
 
@@ -1250,17 +1343,17 @@ def build_global_settings(*, allow_writes: bool) -> GlobalSettingsResponseV2:
         exists=exists,
         writable=allow_writes,
         llm_provider=llm_provider,  # type: ignore[arg-type]
-        llm_allow_api=bool(mapping.get("llm_allow_api", False)),
-        llm_model=_opt_str(mapping.get("llm_model")),
+        llm_allow_api=llm_allow_api,
+        llm_model=_opt_safe_str(mapping.get("llm_model")),
         llm_tier=llm_tier,  # type: ignore[arg-type]
         llm_reasoning_effort=llm_reasoning_effort,  # type: ignore[arg-type]
-        auto_expand=bool(mapping.get("auto_expand", True)),
+        auto_expand=auto_expand,
         auto_expand_threshold=auto_expand_threshold,
         score_ceiling=score_ceiling,
-        default_actor=_opt_str(mapping.get("default_actor")),
-        bedrock_region=_opt_str(mapping.get("bedrock_region")),
-        bedrock_profile=_opt_str(mapping.get("bedrock_profile")),
-        custom_base_url=_opt_str(mapping.get("custom_base_url")),
+        default_actor=_opt_safe_str(mapping.get("default_actor")),
+        bedrock_region=_opt_safe_str(mapping.get("bedrock_region")),
+        bedrock_profile=_opt_safe_str(mapping.get("bedrock_profile")),
+        custom_base_url=_opt_safe_str(mapping.get("custom_base_url")),
         custom_api_key_env=raw_api_key_env,
         config_digest=digest,
     )
