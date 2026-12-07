@@ -7,7 +7,11 @@ import type {
   BundleClaimPreviewRequestV2,
   BundlesResponseV2,
   CatalogResponseV2,
+  ClaimRenewConfirmRequestV2,
+  ClaimRenewOutcomeV2,
+  ClaimRenewPreviewRequestV2,
   ConfirmTaskActionOutcomeV2,
+  ConflictsResponseV2,
   ExecutionConfirmation,
   ExecutionPreviewRequest,
   ExecutionPreviewResponseV2,
@@ -15,6 +19,7 @@ import type {
   GlobalSettingsResponseV2,
   HarnessesResponseV2,
   InboxResponseV2,
+  MergeCheckResponseV2,
   MetadataPreviewRequest,
   PrdActionConfirmRequestV2,
   PrdActionPreviewRequestV2,
@@ -256,6 +261,76 @@ export class AnvilApiClient {
       ? `/api/v2/repositories/${repo}/bundles?${qs}`
       : `/api/v2/repositories/${repo}/bundles`;
     return this.requestJson<BundlesResponseV2>("GET", path, undefined, options);
+  }
+
+  async getConflicts(
+    repositoryId: string,
+    params?: { prd_id?: string },
+    options?: RequestOptions,
+  ): Promise<ConflictsResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const search = new URLSearchParams();
+    if (params?.prd_id !== undefined) {
+      search.set("prd_id", assertValidPrdOrTaskId(params.prd_id, "prd_id"));
+    }
+    const qs = search.toString();
+    const path = qs
+      ? `/api/v2/repositories/${repo}/conflicts?${qs}`
+      : `/api/v2/repositories/${repo}/conflicts`;
+    return this.requestJson<ConflictsResponseV2>("GET", path, undefined, options);
+  }
+
+  async getMergeCheck(
+    repositoryId: string,
+    prdId: string,
+    taskId: string,
+    options?: RequestOptions,
+  ): Promise<MergeCheckResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const prd = encodeURIComponent(assertValidPrdOrTaskId(prdId, "prd_id"));
+    const task = encodeURIComponent(assertValidPrdOrTaskId(taskId, "task_id"));
+    return this.requestJson<MergeCheckResponseV2>(
+      "GET",
+      `/api/v2/repositories/${repo}/tasks/${prd}/${task}/merge-check`,
+      undefined,
+      options,
+    );
+  }
+
+  async previewClaimRenew(
+    repositoryId: string,
+    prdId: string,
+    taskId: string,
+    body: ClaimRenewPreviewRequestV2 = {},
+    options?: RequestOptions,
+  ): Promise<PreviewResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const prd = encodeURIComponent(assertValidPrdOrTaskId(prdId, "prd_id"));
+    const task = encodeURIComponent(assertValidPrdOrTaskId(taskId, "task_id"));
+    return this.requestJson<PreviewResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/tasks/${prd}/${task}/claim/renew/preview`,
+      body,
+      options,
+    );
+  }
+
+  async confirmClaimRenew(
+    repositoryId: string,
+    prdId: string,
+    taskId: string,
+    body: ClaimRenewConfirmRequestV2,
+    options?: RequestOptions,
+  ): Promise<ClaimRenewOutcomeV2> {
+    const repo = assertValidRepoId(repositoryId);
+    const prd = encodeURIComponent(assertValidPrdOrTaskId(prdId, "prd_id"));
+    const task = encodeURIComponent(assertValidPrdOrTaskId(taskId, "task_id"));
+    return this.requestJson<ClaimRenewOutcomeV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/tasks/${prd}/${task}/claim/renew/confirm`,
+      body,
+      options,
+    );
   }
 
   async reviseTask(

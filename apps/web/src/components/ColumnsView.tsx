@@ -1,15 +1,18 @@
 import { useMemo, useState } from "react";
 import type { DragEvent } from "react";
+import type { ClaimTelemetryV2 } from "../api/schema.generated";
 import { KANBAN_COLUMNS, statusToColumn } from "../api/snapshotTypes";
 import type {
   KanbanColumnId,
   TaskEntry,
   WorkflowActionEntry,
 } from "../api/snapshotTypes";
+import { ClaimTelemetryStrip } from "./ClaimTelemetryStrip";
 
 export interface ColumnsViewProps {
   tasks: TaskEntry[];
   taskRevisions: Record<string, number>;
+  claimTelemetry?: Record<string, ClaimTelemetryV2>;
   selectedTaskKey: string | null;
   workflowEnabled: boolean;
   actionsByTask: Record<string, WorkflowActionEntry[]>;
@@ -40,6 +43,7 @@ function pickActionForColumn(
 export function ColumnsView({
   tasks,
   taskRevisions,
+  claimTelemetry = {},
   selectedTaskKey,
   workflowEnabled,
   actionsByTask,
@@ -148,6 +152,7 @@ export function ColumnsView({
                 const actions = actionsByTask[task.key] ?? [];
                 const rev = taskRevisions[task.key] ?? 1;
                 const taskVersion = versions[task.key];
+                const telemetry = claimTelemetry[task.key];
 
                 return (
                   <div
@@ -172,6 +177,7 @@ export function ColumnsView({
                         <span className={`priority-pill is-${task.priority}`}>{task.priority}</span>
                       </span>
                       <span className="kanban-card-title">{task.title}</span>
+                      {telemetry && <ClaimTelemetryStrip telemetry={telemetry} variant="board" />}
                       <span className="kanban-card-footer">
                         <span>{task.status}</span>
                         <span className="rev-pill">v{rev}</span>

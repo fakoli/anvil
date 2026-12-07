@@ -3,7 +3,7 @@ import type { RepositorySummaryV2 } from "../api/schema.generated";
 import type { HostProfile } from "../state/hosts";
 import type { ThemeId } from "../theme/useTheme";
 
-export type WorkbenchLens = "workbench" | "inbox" | "bundles" | "events";
+export type WorkbenchLens = "workbench" | "inbox" | "claims" | "bundles" | "events";
 
 export interface NavigationRailProps {
   hosts?: HostProfile[];
@@ -26,6 +26,7 @@ export interface NavigationRailProps {
 
 const LENS_ITEMS: Array<{ id: WorkbenchLens; label: string }> = [
   { id: "workbench", label: "Workspace" },
+  { id: "claims", label: "Claims & Conflicts" },
   { id: "bundles", label: "Bundles" },
   { id: "events", label: "Event Frontier" },
 ];

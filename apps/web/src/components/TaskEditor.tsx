@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
+  ClaimTelemetryV2,
   ExecutionOptions,
   ExecutionStatusResponseV2,
+  MergeCheckResponseV2,
   TaskInspectionResponseV2,
   TaskReviseRequestV2,
 } from "../api/schema.generated";
 import { buildTaskDraftKey, useLocalDraft } from "../hooks/useLocalDraft";
 import { AgenticStrip } from "./AgenticStrip";
+import { ClaimTelemetryStrip } from "./ClaimTelemetryStrip";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { ReviewCockpit } from "./ReviewCockpit";
 
@@ -31,12 +34,18 @@ export interface TaskEditorProps {
   shortcutDisabled?: boolean;
   executionStatus: ExecutionStatusResponseV2 | null;
   capabilitiesStatus?: ExecutionStatusResponseV2 | null;
+  snapshotClaimTelemetry?: ClaimTelemetryV2 | null;
+  mergeCheck?: MergeCheckResponseV2 | null;
+  mergeCheckLoading?: boolean;
+  mergeCheckError?: string | null;
   onSaveRevision: (
     request: TaskReviseRequestV2,
     onSaved: (updated: TaskInspectionResponseV2) => void,
     localSummary: string,
   ) => void;
   onRequestAction: (actionId: string) => void;
+  onRenewClaim?: (claimId?: string) => void;
+  onCheckMerge?: () => void;
   onPreviewRun: (options: ExecutionOptions, wallSeconds: number) => void;
   onPreviewContinue: (
     priorInspectionId: string,
@@ -164,8 +173,14 @@ export function TaskEditor({
   shortcutDisabled = false,
   executionStatus,
   capabilitiesStatus = null,
+  snapshotClaimTelemetry = null,
+  mergeCheck = null,
+  mergeCheckLoading = false,
+  mergeCheckError = null,
   onSaveRevision,
   onRequestAction,
+  onRenewClaim,
+  onCheckMerge,
   onPreviewRun,
   onPreviewContinue,
   onPreviewCapabilities,
@@ -244,6 +259,26 @@ export function TaskEditor({
     ? attemptHistory.events.map(asRecord).filter((r): r is Record<string, unknown> => r !== null)
     : [];
 
+  const effectiveClaimTelemetry = useMemo(() => {
+    const fromInspection = inspection.claim_telemetry ?? null;
+    if (!fromInspection) {
+      return snapshotClaimTelemetry ?? null;
+    }
+    if (
+      snapshotClaimTelemetry &&
+      snapshotClaimTelemetry.claim_id === fromInspection.claim_id &&
+      (snapshotClaimTelemetry.renewal_count > fromInspection.renewal_count ||
+        Date.parse(snapshotClaimTelemetry.last_heartbeat_at) >
+          Date.parse(fromInspection.last_heartbeat_at))
+    ) {
+      return snapshotClaimTelemetry;
+    }
+    return fromInspection;
+  }, [inspection.claim_telemetry, snapshotClaimTelemetry]);
+
+  const canReleaseClaim =
+    workflowEnabled && inspection.actions.some((action) => asString(action.id) === "release");
+
   return (
     <div className="right-editor-shell">
       <div className="right-editor-header">
@@ -277,6 +312,16 @@ export function TaskEditor({
           ))}
         </div>
       </div>
+
+      {effectiveClaimTelemetry && (
+        <ClaimTelemetryStrip
+          telemetry={effectiveClaimTelemetry}
+          variant="detail"
+          workflowEnabled={workflowEnabled}
+          onRenew={onRenewClaim ? () => onRenewClaim(effectiveClaimTelemetry.claim_id) : undefined}
+          onRelease={canReleaseClaim ? () => onRequestAction("release") : undefined}
+        />
+      )}
 
       {!canEdit && (
         <div className="notice-banner" role="status">
@@ -482,12 +527,23 @@ export function TaskEditor({
           <ReviewCockpit
             reviews={inspection.reviews}
             attemptView={inspection.attempt_view}
+            claimTelemetry={effectiveClaimTelemetry}
+            mergeCheck={mergeCheck}
+            mergeCheckLoading={mergeCheckLoading}
+            mergeCheckError={mergeCheckError}
             evidence={inspection.evidence}
             evidencePreflight={inspection.evidence_preflight}
             gitDiff={inspection.git_diff}
             workflowEnabled={workflowEnabled}
             actions={inspection.actions}
             onRequestAction={onRequestAction}
+            onCheckMerge={onCheckMerge}
+            onRenewClaim={
+              onRenewClaim && effectiveClaimTelemetry
+                ? () => onRenewClaim(effectiveClaimTelemetry.claim_id)
+                : undefined
+            }
+            onReleaseClaim={canReleaseClaim ? () => onRequestAction("release") : undefined}
           />
         )}
 
@@ -505,12 +561,21 @@ export function TaskEditor({
                 <div>
                   <strong>Updated:</strong> {asString(inspection.task.updated_at, "unknown")}
                 </div>
-                {activeClaim && (
+                {effectiveClaimTelemetry ? (
                   <div>
                     <strong>Active Claim:</strong>{" "}
-                    <code>{asString(activeClaim.id, "claimed")}</code> by{" "}
-                    {asString(activeClaim.claimed_by, "operator")}
+                    <code>{effectiveClaimTelemetry.claim_id}</code> by{" "}
+                    {effectiveClaimTelemetry.claimed_by} ({effectiveClaimTelemetry.renewal_count}x
+                    renewed)
                   </div>
+                ) : (
+                  activeClaim && (
+                    <div>
+                      <strong>Active Claim:</strong>{" "}
+                      <code>{asString(activeClaim.id, "claimed")}</code> by{" "}
+                      {asString(activeClaim.claimed_by, "operator")}
+                    </div>
+                  )
                 )}
               </div>
             </section>

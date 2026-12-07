@@ -1610,3 +1610,131 @@ textarea {
   gap: var(--space-xs);
   flex-shrink: 0;
 }
+
+.task-row-content {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+
+.task-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: 100%;
+  min-width: 0;
+}
+
+.claim-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.claim-strip-board {
+  width: 100%;
+}
+
+.claim-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-pane);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.claim-chip-actor {
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.claim-chip-harness {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.claim-chip-ttl.is-expiring {
+  color: var(--status-warn);
+  border-color: var(--status-warn);
+  background: var(--status-warn-bg);
+}
+
+.claim-chip-ttl.is-expired {
+  color: var(--status-danger);
+  border-color: var(--status-danger);
+  background: var(--status-danger-bg);
+}
+
+.claim-chip-renewed {
+  color: var(--status-pass);
+  border-color: var(--status-pass);
+}
+
+.claim-chip-phase {
+  color: var(--ink-muted);
+}
+
+.claim-detail-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  background: var(--bg-pane);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+
+.claim-detail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  flex-wrap: wrap;
+}
+
+.claim-detail-badges {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.claim-detail-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  flex-wrap: wrap;
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.merge-check-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  padding-top: var(--space-xs);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.rev-pill.is-alert {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}

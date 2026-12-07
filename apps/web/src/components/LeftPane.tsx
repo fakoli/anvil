@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ClaimTelemetryV2 } from "../api/schema.generated";
 import type { ParsedSnapshot, TaskEntry, WorkflowActionEntry } from "../api/snapshotTypes";
 import { ColumnsView } from "./ColumnsView";
 import { DependencyGraph } from "./DependencyGraph";
@@ -11,6 +12,7 @@ export interface LeftPaneProps {
   repositoryLabel: string;
   parsedSnapshot: ParsedSnapshot | null;
   taskRevisions: Record<string, number>;
+  claimTelemetry?: Record<string, ClaimTelemetryV2>;
   loading: boolean;
   selectedPrdId: string | null;
   selectedTaskKey: string | null;
@@ -33,6 +35,7 @@ export function LeftPane({
   repositoryLabel,
   parsedSnapshot,
   taskRevisions,
+  claimTelemetry = {},
   loading,
   selectedPrdId,
   selectedTaskKey,
@@ -174,6 +177,7 @@ export function LeftPane({
           <StagesView
             tasks={visibleTasks}
             taskRevisions={taskRevisions}
+            claimTelemetry={claimTelemetry}
             selectedTaskKey={selectedTaskKey}
             onSelectTask={onSelectTask}
           />
@@ -181,6 +185,7 @@ export function LeftPane({
           <ColumnsView
             tasks={visibleTasks}
             taskRevisions={taskRevisions}
+            claimTelemetry={claimTelemetry}
             selectedTaskKey={selectedTaskKey}
             workflowEnabled={parsedSnapshot.workflowEnabled}
             actionsByTask={parsedSnapshot.actionsByTask}

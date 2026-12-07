@@ -4,12 +4,14 @@ import type {
   ActionConfirmation,
   BundlesResponseV2,
   CatalogResponseV2,
+  ConflictsResponseV2,
   ExecutionOptions,
   ExecutionPreviewResponseV2,
   ExecutionStatusResponseV2,
   FrontierEventV2,
   GlobalSettingsResponseV2,
   InboxResponseV2,
+  MergeCheckResponseV2,
   PrdActionPreviewRequestV2,
   PrdDocumentResponseV2,
   PrdReviseRequestV2,
@@ -26,6 +28,7 @@ import type { ConfirmModalPreview } from "./components/ActionConfirmModal";
 import { BundlesLens } from "./components/BundlesLens";
 import { CasConfirmModal } from "./components/CasConfirmModal";
 import type { CasConflictState } from "./components/CasConfirmModal";
+import { ClaimsLens } from "./components/ClaimsLens";
 import { CommandPalette } from "./components/CommandPalette";
 import type { CommandPaletteItem } from "./components/CommandPalette";
 import { EventFrontierLens } from "./components/EventFrontierLens";
@@ -70,6 +73,13 @@ type PendingModal =
       preview: ConfirmModalPreview;
     }
   | { kind: "bundle"; repoId: string; bundleId: string; preview: ConfirmModalPreview }
+  | {
+      kind: "claim_renew";
+      repoId: string;
+      prdId: string;
+      taskId: string;
+      preview: ConfirmModalPreview;
+    }
   | {
       kind: "execution";
       repoId: string;
@@ -133,11 +143,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [taskInspection, setTaskInspection] = useState<TaskInspectionResponseV2 | null>(null);
   const [prdDocument, setPrdDocument] = useState<PrdDocumentResponseV2 | null>(null);
   const [bundles, setBundles] = useState<BundlesResponseV2 | null>(null);
+  const [conflicts, setConflicts] = useState<ConflictsResponseV2 | null>(null);
   const [frontierLog, setFrontierLog] = useState<FrontierEventV2[]>([]);
 
   const [loading, setLoading] = useState<boolean>(true);
   const [snapshotLoading, setSnapshotLoading] = useState<boolean>(false);
   const [bundlesLoading, setBundlesLoading] = useState<boolean>(false);
+  const [conflictsLoading, setConflictsLoading] = useState<boolean>(false);
   const [rightLoading, setRightLoading] = useState<boolean>(false);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
 
@@ -156,6 +168,15 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [executionMetadataByRepoId, setExecutionMetadataByRepoId] = useState<
     Record<string, ExecutionStatusResponseV2>
   >({});
+  const [mergeCheckByTaskKey, setMergeCheckByTaskKey] = useState<
+    Record<string, MergeCheckResponseV2>
+  >({});
+  const [mergeCheckLoadingByTaskKey, setMergeCheckLoadingByTaskKey] = useState<
+    Record<string, boolean>
+  >({});
+  const [mergeCheckErrorByTaskKey, setMergeCheckErrorByTaskKey] = useState<
+    Record<string, string>
+  >({});
 
   const [errors, setErrors] = useState<{
     catalog?: string;
@@ -163,6 +184,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     snapshot?: string;
     right?: string;
     bundles?: string;
+    conflicts?: string;
   }>({});
   const [refreshTick, setRefreshTick] = useState(0);
   const [bundlesAfterCursor, setBundlesAfterCursor] = useState<string | undefined>(undefined);
@@ -173,6 +195,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const settingsSeqRef = useRef(0);
   const rightSeqRef = useRef(0);
   const bundlesSeqRef = useRef(0);
+  const conflictsSeqRef = useRef(0);
+  const mergeCheckSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
   const saveSeqRef = useRef(0);
   const casEpochRef = useRef(0);
@@ -490,6 +514,43 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     return () => controller.abort();
   }, [client, activeLens, selectedRepoId, bundlesAfterCursor, refreshTick]);
 
+  // Claims & Conflicts lens fetch
+  useEffect(() => {
+    if (activeLens !== "claims" || !selectedRepoId) {
+      return;
+    }
+    const seq = ++conflictsSeqRef.current;
+    const controller = new AbortController();
+    setConflictsLoading(true);
+    void client
+      .getConflicts(
+        selectedRepoId,
+        selectedPrdId ? { prd_id: selectedPrdId } : undefined,
+        { signal: controller.signal },
+      )
+      .then((nextConflicts) => {
+        if (controller.signal.aborted || seq !== conflictsSeqRef.current) {
+          return;
+        }
+        setConflicts(nextConflicts);
+        setConflictsLoading(false);
+        setErrors((prev) =>
+          prev.conflicts === undefined ? prev : { ...prev, conflicts: undefined },
+        );
+      })
+      .catch((err) => {
+        if (controller.signal.aborted || seq !== conflictsSeqRef.current) {
+          return;
+        }
+        setConflictsLoading(false);
+        setErrors((prev) => ({
+          ...prev,
+          conflicts: formatError(err, "Failed to load active claims and conflicts."),
+        }));
+      });
+    return () => controller.abort();
+  }, [client, activeLens, selectedRepoId, selectedPrdId, refreshTick]);
+
   const eventsUrl = useMemo(() => client.getEventsUrl(), [client]);
   const frontier = useFrontierEvents({
     eventsUrl,
@@ -517,6 +578,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     settingsSeqRef.current += 1;
     rightSeqRef.current += 1;
     bundlesSeqRef.current += 1;
+    conflictsSeqRef.current += 1;
+    mergeCheckSeqRef.current += 1;
     previewSeqRef.current += 1;
     saveSeqRef.current += 1;
     casEpochRef.current += 1;
@@ -540,10 +603,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     setTaskInspection(null);
     setPrdDocument(null);
     setBundles(null);
+    setConflicts(null);
     setBundlesAfterCursor(undefined);
     setFrontierLog([]);
     setExecutionByTaskKey({});
     setExecutionMetadataByRepoId({});
+    setMergeCheckByTaskKey({});
+    setMergeCheckLoadingByTaskKey({});
+    setMergeCheckErrorByTaskKey({});
     setErrors({});
     setNoticeBanner(null);
     setPendingModal(null);
@@ -558,6 +625,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     setLoading(true);
     setSnapshotLoading(false);
     setBundlesLoading(false);
+    setConflictsLoading(false);
     setRightLoading(false);
     setRefreshTick(0);
     setHostSwitchEpoch((epoch) => epoch + 1);
@@ -649,6 +717,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       pendingJumpRef.current = jump;
       rightSeqRef.current += 1;
       bundlesSeqRef.current += 1;
+      conflictsSeqRef.current += 1;
+      mergeCheckSeqRef.current += 1;
       previewSeqRef.current += 1;
       modalEpochRef.current += 1;
       loadedSnapshotRepoIdRef.current = null;
@@ -666,6 +736,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setRightLoading(false);
       setBundles(null);
       setBundlesLoading(false);
+      setConflicts(null);
+      setConflictsLoading(false);
+      setMergeCheckByTaskKey({});
+      setMergeCheckLoadingByTaskKey({});
+      setMergeCheckErrorByTaskKey({});
       setBundlesAfterCursor(undefined);
       setPendingModal(null);
       setModalBusy(false);
@@ -682,6 +757,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         snapshot: undefined,
         right: undefined,
         bundles: undefined,
+        conflicts: undefined,
       }));
       setSelectedRepoId(nextRepoId);
     },
@@ -863,6 +939,83 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     [client, selectedRepoId],
   );
 
+  const handleRequestClaimRenew = useCallback(
+    async (prdId: string, taskId: string, claimId?: string) => {
+      const repoId = selectedRepoId;
+      if (!repoId || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewClaimRenew(
+          repoId,
+          prdId,
+          taskId,
+          claimId ? { claim_id: claimId } : {},
+        );
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "claim_renew",
+          repoId,
+          prdId,
+          taskId,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview claim renewal."));
+      }
+    },
+    [client, selectedRepoId],
+  );
+
+  const handleRunMergeCheck = useCallback(
+    async (prdId: string, taskId: string) => {
+      const repoId = selectedRepoId;
+      if (!repoId) {
+        return;
+      }
+      const scopedKey = `${repoId}:${prdId}:${taskId}`;
+      const contextEpoch = mergeCheckSeqRef.current;
+      setMergeCheckLoadingByTaskKey((prev) => ({ ...prev, [scopedKey]: true }));
+      setMergeCheckErrorByTaskKey((prev) => {
+        if (!(scopedKey in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[scopedKey];
+        return next;
+      });
+      try {
+        const res = await client.getMergeCheck(repoId, prdId, taskId);
+        if (contextEpoch !== mergeCheckSeqRef.current) {
+          return;
+        }
+        setMergeCheckByTaskKey((prev) => ({ ...prev, [scopedKey]: res }));
+      } catch (err) {
+        if (contextEpoch !== mergeCheckSeqRef.current) {
+          return;
+        }
+        setMergeCheckErrorByTaskKey((prev) => ({
+          ...prev,
+          [scopedKey]: formatError(err, "Failed to run merge check."),
+        }));
+      } finally {
+        if (contextEpoch === mergeCheckSeqRef.current) {
+          setMergeCheckLoadingByTaskKey((prev) => ({ ...prev, [scopedKey]: false }));
+        }
+      }
+    },
+    [client, selectedRepoId],
+  );
+
   const handleConfirmModal = useCallback(
     async (payload: {
       preview_id: string;
@@ -910,6 +1063,83 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             preview_id: payload.preview_id,
             confirmed: true,
           });
+        } else if (pendingModal.kind === "claim_renew") {
+          const renewOutcome = await client.confirmClaimRenew(
+            pendingModal.repoId,
+            pendingModal.prdId,
+            pendingModal.taskId,
+            {
+              preview_id: payload.preview_id,
+              confirmed: true,
+            },
+          );
+          if (confirmEpoch === modalEpochRef.current) {
+            const taskKey = `${pendingModal.prdId}:${pendingModal.taskId}`;
+            const updatedLastRenewed =
+              renewOutcome.last_renewed_at ?? renewOutcome.last_heartbeat_at;
+            setSnapshot((prev) => {
+              if (!prev || prev.repository.id !== pendingModal.repoId) {
+                return prev;
+              }
+              const existing = prev.claim_telemetry?.[taskKey];
+              if (!existing) {
+                return prev;
+              }
+              return {
+                ...prev,
+                claim_telemetry: {
+                  ...prev.claim_telemetry,
+                  [taskKey]: {
+                    ...existing,
+                    lease_expires_at: renewOutcome.lease_expires_at,
+                    last_heartbeat_at: renewOutcome.last_heartbeat_at,
+                    last_renewed_at: updatedLastRenewed,
+                    renewal_count: renewOutcome.renewal_count,
+                  },
+                },
+              };
+            });
+            setTaskInspection((prev) => {
+              if (
+                !prev ||
+                prev.repository_id !== pendingModal.repoId ||
+                prev.prd_id !== pendingModal.prdId ||
+                prev.task_id !== pendingModal.taskId ||
+                !prev.claim_telemetry
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                claim_telemetry: {
+                  ...prev.claim_telemetry,
+                  lease_expires_at: renewOutcome.lease_expires_at,
+                  last_heartbeat_at: renewOutcome.last_heartbeat_at,
+                  last_renewed_at: updatedLastRenewed,
+                  renewal_count: renewOutcome.renewal_count,
+                },
+              };
+            });
+            setConflicts((prev) => {
+              if (!prev || prev.repository_id !== pendingModal.repoId || !prev.active_claims) {
+                return prev;
+              }
+              return {
+                ...prev,
+                active_claims: prev.active_claims.map((claim) =>
+                  claim.claim_id === renewOutcome.claim_id
+                    ? {
+                        ...claim,
+                        lease_expires_at: renewOutcome.lease_expires_at,
+                        last_heartbeat_at: renewOutcome.last_heartbeat_at,
+                        last_renewed_at: updatedLastRenewed,
+                        renewal_count: renewOutcome.renewal_count,
+                      }
+                    : claim,
+                ),
+              };
+            });
+          }
         } else if (pendingModal.kind === "execution") {
           const execRes = await client.confirmExecution(pendingModal.repoId, {
             preview_id: payload.preview_id,
@@ -1297,12 +1527,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     }
   }, [casConflict, handleSaveTaskRevision, handleSavePrdRevision]);
 
-  const handleTaskActionById = useCallback(
-    (actionId: string) => {
-      if (!taskInspection || !parsedSnapshot) {
+  const handleTaskActionForTarget = useCallback(
+    (prdId: string, taskId: string, actionId: string) => {
+      if (!parsedSnapshot) {
         return;
       }
-      const key = `${taskInspection.prd_id}:${taskInspection.task_id}`;
+      const key = `${prdId}:${taskId}`;
       const taskEntry = parsedSnapshot.tasks.find((t) => t.key === key);
       const actions = parsedSnapshot.actionsByTask[key] ?? [];
       const matched = actions.find((a) => a.id === actionId);
@@ -1313,7 +1543,17 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       }
       void handleRequestTransition(taskEntry, matched, version);
     },
-    [taskInspection, parsedSnapshot, handleRequestTransition],
+    [parsedSnapshot, handleRequestTransition],
+  );
+
+  const handleTaskActionById = useCallback(
+    (actionId: string) => {
+      if (!taskInspection) {
+        return;
+      }
+      handleTaskActionForTarget(taskInspection.prd_id, taskInspection.task_id, actionId);
+    },
+    [taskInspection, handleTaskActionForTarget],
   );
 
   const handleCancelModal = useCallback(() => {
@@ -1425,6 +1665,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSelect: () => setActiveLens("inbox"),
       },
       {
+        id: "lens-claims",
+        label: "Open Active Claims & Conflicts",
+        category: "Lens",
+        onSelect: () => setActiveLens("claims"),
+      },
+      {
         id: "lens-bundles",
         label: "Open Execution Bundles",
         category: "Lens",
@@ -1512,6 +1758,16 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     handleSelectTask,
   ]);
 
+  const releasableTaskKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const [taskKey, actions] of Object.entries(parsedSnapshot?.actionsByTask ?? {})) {
+      if (actions.some((action) => action.id === "release")) {
+        keys.add(taskKey);
+      }
+    }
+    return keys;
+  }, [parsedSnapshot]);
+
   const leftPane =
     activeLens === "inbox" ? (
       <ReviewInbox
@@ -1522,6 +1778,33 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         }}
         onOpenTask={handleInboxOpenTask}
         onOpenDecision={handleInboxOpenDecision}
+      />
+    ) : activeLens === "claims" ? (
+      <ClaimsLens
+        repositoryId={selectedRepoId}
+        selectedPrdId={selectedPrdId}
+        conflicts={conflicts}
+        loading={conflictsLoading}
+        workflowEnabled={parsedSnapshot?.workflowEnabled ?? false}
+        releasableTaskKeys={releasableTaskKeys}
+        mergeCheckByTaskKey={mergeCheckByTaskKey}
+        mergeCheckLoadingByTaskKey={mergeCheckLoadingByTaskKey}
+        mergeCheckErrorByTaskKey={mergeCheckErrorByTaskKey}
+        onRefresh={() => setRefreshTick((t) => t + 1)}
+        onOpenTask={(prdId, taskId) => {
+          setSelectedPrdId(prdId);
+          setRightMode({ kind: "task", prdId, taskId });
+          setActiveLens("workbench");
+        }}
+        onRenewClaim={(prdId, taskId, claimId) => {
+          void handleRequestClaimRenew(prdId, taskId, claimId);
+        }}
+        onReleaseClaim={(prdId, taskId) => {
+          handleTaskActionForTarget(prdId, taskId, "release");
+        }}
+        onCheckMerge={(prdId, taskId) => {
+          void handleRunMergeCheck(prdId, taskId);
+        }}
       />
     ) : activeLens === "bundles" ? (
       <BundlesLens
@@ -1549,6 +1832,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         repositoryLabel={selectedRepo?.label ?? "Repository"}
         parsedSnapshot={parsedSnapshot}
         taskRevisions={snapshot?.task_revisions ?? {}}
+        claimTelemetry={snapshot?.claim_telemetry ?? {}}
         loading={loading || snapshotLoading}
         selectedPrdId={selectedPrdId}
         selectedTaskKey={selectedTaskKey}
@@ -1624,10 +1908,30 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           shortcutDisabled={anyModalOpen}
           executionStatus={currentExecutionKey ? (executionByTaskKey[currentExecutionKey] ?? null) : null}
           capabilitiesStatus={executionMetadataByRepoId[selectedRepoId] ?? null}
+          snapshotClaimTelemetry={
+            snapshot?.claim_telemetry?.[
+              `${taskInspection.prd_id}:${taskInspection.task_id}`
+            ] ?? null
+          }
+          mergeCheck={
+            currentExecutionKey ? (mergeCheckByTaskKey[currentExecutionKey] ?? null) : null
+          }
+          mergeCheckLoading={
+            currentExecutionKey ? Boolean(mergeCheckLoadingByTaskKey[currentExecutionKey]) : false
+          }
+          mergeCheckError={
+            currentExecutionKey ? (mergeCheckErrorByTaskKey[currentExecutionKey] ?? null) : null
+          }
           onSaveRevision={(req, onSaved, summary) => {
             void handleSaveTaskRevision(req, onSaved, summary);
           }}
           onRequestAction={handleTaskActionById}
+          onRenewClaim={(claimId) => {
+            void handleRequestClaimRenew(taskInspection.prd_id, taskInspection.task_id, claimId);
+          }}
+          onCheckMerge={() => {
+            void handleRunMergeCheck(taskInspection.prd_id, taskInspection.task_id);
+          }}
           onPreviewRun={(opts, wall) => {
             void handleRequestExecution("run", opts, wall);
           }}
