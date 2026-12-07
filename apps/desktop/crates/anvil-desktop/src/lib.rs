@@ -216,10 +216,18 @@ impl WorkbenchShell {
 
     pub fn select_prd(&mut self, prd_id: String, cx: &mut Context<Self>) {
         let repo = self.state.update(cx, |s, cx| {
+            if s.selected_prd_id != prd_id {
+                s.active_prd = None;
+                s.bundles = None;
+            }
             s.selected_prd_id = prd_id.clone();
             s.editing_prd = false;
             let tasks = s.tasks_for_active_prd();
-            s.selected_task_id = tasks.first().map(|t| t.task_id.clone());
+            let preferred = s.ordered_visible_task_ids();
+            s.selected_task_id = preferred
+                .into_iter()
+                .next()
+                .or_else(|| tasks.first().map(|t| t.task_id.clone()));
             cx.notify();
             s.selected_repo_id.clone()
         });
@@ -254,6 +262,9 @@ impl WorkbenchShell {
                 s.snapshot = None;
                 s.active_prd = None;
                 s.bundles = None;
+            } else if s.selected_prd_id != prd_id {
+                s.active_prd = None;
+                s.bundles = None;
             }
             s.selected_repo_id = Some(repository_id.clone());
             s.selected_prd_id = prd_id.clone();
@@ -280,6 +291,10 @@ impl WorkbenchShell {
         self.state.update(cx, |s, cx| {
             if s.selected_repo_id.as_deref() != Some(repository_id.as_str()) {
                 s.snapshot = None;
+                s.active_prd = None;
+                s.bundles = None;
+                s.selected_task_id = None;
+            } else if s.selected_prd_id != prd_id {
                 s.active_prd = None;
                 s.bundles = None;
             }
@@ -538,6 +553,7 @@ impl Render for WorkbenchShell {
         let divider = div()
             .id("workbench-split-divider")
             .w(px(5.0))
+            .flex_shrink_0()
             .h_full()
             .bg(palette.border_subtle)
             .cursor_col_resize()
@@ -567,7 +583,10 @@ impl Render for WorkbenchShell {
                 });
             })
             .on_mouse_up_all(move |ev, phase, _hitbox, _window, app| {
-                if phase == DispatchPhase::Capture && ev.button == MouseButton::Left {
+                if phase == DispatchPhase::Capture
+                    && ev.button == MouseButton::Left
+                    && shell_up.read(app).state.read(app).is_dragging_split
+                {
                     shell_up.update(app, |shell, cx| {
                         shell.state.update(cx, |s, _| s.is_dragging_split = false);
                     });
@@ -577,7 +596,7 @@ impl Render for WorkbenchShell {
         split_container = split_container
             .child(div().w(px(left_width)).flex_shrink_0().h_full().child(left_elem))
             .child(divider)
-            .child(div().flex_1().h_full().overflow_hidden().child(right_elem));
+            .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(right_elem));
 
         let key_ctx = if state.palette_open {
             PALETTE_KEY_CONTEXT
@@ -623,13 +642,19 @@ impl Render for WorkbenchShell {
                 shell.close_palette(cx);
             }))
             .on_action(cx.listener(|shell, _: &PaletteUp, _, cx| {
-                shell.move_palette(-1, cx);
+                if shell.state.read(cx).palette_open {
+                    shell.move_palette(-1, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &PaletteDown, _, cx| {
-                shell.move_palette(1, cx);
+                if shell.state.read(cx).palette_open {
+                    shell.move_palette(1, cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &PaletteConfirm, _, cx| {
-                shell.confirm_palette(cx);
+                if shell.state.read(cx).palette_open {
+                    shell.confirm_palette(cx);
+                }
             }))
             .on_action(cx.listener(|shell, _: &ToggleTheme, _, cx| {
                 shell.toggle_theme(cx);

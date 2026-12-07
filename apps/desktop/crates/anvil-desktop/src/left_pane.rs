@@ -394,7 +394,7 @@ fn render_graph_view(
                 format!("<- {}", task.depends_on.join(", "))
             };
             let task_id = task.task_id.clone();
-            let selected = state.selected_task_id.as_deref() == Some(task_id.as_str());
+            let selected = !state.editing_prd && state.selected_task_id.as_deref() == Some(task_id.as_str());
             cards = cards.child(
                 div()
                     .id(("graph-node", layer.depth * 1000 + idx))

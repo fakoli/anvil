@@ -806,14 +806,28 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
     cx.dispatch_action(window, ClosePalette);
     cx.run_until_parked();
 
-    // Open palette, select Columns (index 1), confirm via PaletteConfirm
+    // Simulate keystrokes inside open command palette (type "c o l u m n s z", backspace -> "columns", Enter)
     cx.dispatch_action(window, TogglePalette);
-    cx.dispatch_action(window, PaletteDown);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "c o l u m n s z backspace");
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.palette_open);
+        assert_eq!(s.palette_query, "columns");
+    });
     cx.dispatch_action(window, PaletteConfirm);
     cx.run_until_parked();
 
+    // Switching PRD clears stale active_prd and re-selects visible task
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.select_prd("other-prd".into(), cx);
+        });
+    });
     cx.read(|app| {
         let state = shell_entity.read(app).state.read(app);
+        assert_eq!(state.selected_prd_id, "other-prd");
+        assert!(state.active_prd.is_none());
         assert_eq!(state.theme, ThemeId::DraftingTable);
         assert_eq!(state.left_view, LeftViewMode::Columns);
         assert!(state.rail_collapsed);

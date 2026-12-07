@@ -301,6 +301,14 @@ async fn handle_command(
                     *g = Some(repo.clone());
                 }
                 fetch_repo_bundle(client, events_tx, &repo, &prd_id, active_prd, shutdown).await;
+                match client.get_inbox().await {
+                    Ok(inbox) => {
+                        let _ = send_event(events_tx, RuntimeEvent::InboxLoaded(inbox), shutdown).await;
+                    }
+                    Err(err) => {
+                        let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
+                    }
+                }
             } else {
                 bootstrap_initial(client, events_tx, active_repo, active_prd, shutdown).await;
             }
