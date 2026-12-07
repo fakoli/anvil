@@ -274,4 +274,62 @@ describe("AnvilApiClient", () => {
       code: "invalid_identifier",
     });
   });
+
+  it("supports overseer score, plan, review-tasks, prd create, and bundle create/checkpoint endpoints", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse({ ok: true }));
+    const client = new AnvilApiClient({
+      baseUrl: "http://127.0.0.1:8780",
+      fetchImpl: fetchMock,
+      csrfToken: "tok-overseer",
+    });
+
+    await client.previewPrdCreate(REPO_ID, { prd_id: "campaign-x", title: "Campaign X" });
+    await client.confirmPrdCreate(REPO_ID, { preview_id: "p".repeat(43), confirmed: true });
+    await client.previewScore(REPO_ID, { prd_id: "default", use_llm: false });
+    await client.confirmScore(REPO_ID, { preview_id: "s".repeat(43), confirmed: true });
+    await client.listScoreJobs(REPO_ID);
+    await client.getScoreJob(REPO_ID, "job123");
+    await client.previewPlan(REPO_ID, { prd_id: "default", use_llm: false });
+    await client.confirmPlan(REPO_ID, { preview_id: "l".repeat(43), confirmed: true });
+    await client.previewReviewTasks(REPO_ID, { prd_id: "default" });
+    await client.confirmReviewTasks(REPO_ID, { preview_id: "r".repeat(43), confirmed: true });
+    await client.previewBundleCreate(REPO_ID, {
+      bundle_id: "B001",
+      prd_id: "default",
+      task_ids: ["T001", "T002"],
+    });
+    await client.confirmBundleCreate(REPO_ID, { preview_id: "b".repeat(43), confirmed: true });
+    await client.previewBundleCheckpoint(REPO_ID, "B001", {
+      commit_sha: "abc1234",
+      pr_url: "https://example.test/pull/1",
+    });
+    await client.confirmBundleCheckpoint(REPO_ID, "B001", {
+      preview_id: "k".repeat(43),
+      confirmed: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(14);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/prds/create/preview`,
+    );
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/score/confirm`,
+    );
+    expect(fetchMock.mock.calls[5]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/score/jobs/job123`,
+    );
+    expect(fetchMock.mock.calls[12]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/bundles/B001/checkpoint/preview`,
+    );
+
+    await expect(
+      client.previewPrdCreate(REPO_ID, { prd_id: "create", title: "Bad" }),
+    ).rejects.toMatchObject({ code: "invalid_identifier" });
+    await expect(
+      client.previewBundleCheckpoint(REPO_ID, "B001", { pr_url: "javascript:alert(1)" }),
+    ).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(client.getScoreJob(REPO_ID, "bad..job")).rejects.toMatchObject({
+      code: "invalid_identifier",
+    });
+  });
 });

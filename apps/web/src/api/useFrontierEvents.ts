@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { FrontierEventV2 } from "./schema.generated";
+import type { FrontierEventV2, ScoreJobStatusV2 } from "./schema.generated";
 
 export type FrontierConnectionStatus =
   | "idle"
@@ -21,6 +21,7 @@ export interface UseFrontierEventsOptions {
   eventsUrl: string;
   enabled?: boolean;
   onFrontier?: (event: FrontierEventV2) => void;
+  onScoreJob?: (job: ScoreJobStatusV2) => void;
   createEventSource?: (url: string) => FrontierEventSourceLike;
   baseBackoffMs?: number;
   maxBackoffMs?: number;
@@ -37,6 +38,7 @@ export function useFrontierEvents({
   eventsUrl,
   enabled = true,
   onFrontier,
+  onScoreJob,
   createEventSource,
   baseBackoffMs = 1000,
   maxBackoffMs = 15000,
@@ -50,6 +52,9 @@ export function useFrontierEvents({
 
   const onFrontierRef = useRef(onFrontier);
   onFrontierRef.current = onFrontier;
+
+  const onScoreJobRef = useRef(onScoreJob);
+  onScoreJobRef.current = onScoreJob;
 
   const factoryRef = useRef(createEventSource);
   factoryRef.current = createEventSource;
@@ -111,6 +116,24 @@ export function useFrontierEvents({
         }
       };
 
+      const onNamedScoreJob: EventListener = (evt) => {
+        if (disposed || activeSource !== source) {
+          return;
+        }
+        const messageEvent = evt as MessageEvent<string>;
+        if (typeof messageEvent.data !== "string" || !messageEvent.data) {
+          return;
+        }
+        try {
+          const parsed = JSON.parse(messageEvent.data) as ScoreJobStatusV2;
+          if (typeof parsed?.job_id === "string" && typeof parsed?.state === "string") {
+            onScoreJobRef.current?.(parsed);
+          }
+        } catch {
+          // Ignore malformed score_job frames safely.
+        }
+      };
+
       let cleaned = false;
       const detachSource = (target: FrontierEventSourceLike) => {
         if (cleaned) {
@@ -118,6 +141,7 @@ export function useFrontierEvents({
         }
         cleaned = true;
         target.removeEventListener("frontier", onNamedFrontier);
+        target.removeEventListener("score_job", onNamedScoreJob);
         target.onopen = null;
         target.onmessage = null;
         target.onerror = null;
@@ -125,6 +149,7 @@ export function useFrontierEvents({
       };
 
       source.addEventListener("frontier", onNamedFrontier);
+      source.addEventListener("score_job", onNamedScoreJob);
 
       source.onopen = () => {
         if (disposed || activeSource !== source) {

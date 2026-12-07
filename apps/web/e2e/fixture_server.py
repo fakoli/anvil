@@ -200,6 +200,11 @@ Update README usage guide for all math helpers.
     # Return to main & claim T002 -> claimed / in_progress lane
     _run(["git", "checkout", "main"], cwd=alpha, env=env)
     _run([*anvil_cmd, "claim", "T002", "--actor", "e2e-operator"], cwd=alpha, env=env)
+    _run(
+        [*anvil_cmd, "hook", "record-file-change", "--file", "src/math_ops.py", "--tool", "Edit", "--actor", "e2e-operator"],
+        cwd=alpha,
+        env=env,
+    )
 
     # Named PRD mobile-companion with unresolved question
     prds_dir = alpha_state_dir / "prds"

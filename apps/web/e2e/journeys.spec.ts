@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 
 test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", () => {
-  test("J01–J10 full workbench workflows over live schema-28 fixture", async ({
+  test("J01–J11 full workbench and overseer workflows over live schema-28 fixture", async ({
     browser,
     page,
   }) => {
+    test.setTimeout(60_000);
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     const unexpectedApiErrors: string[] = [];
@@ -181,7 +182,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
 
     const initialTheme = await page.locator(".workbench-shell").getAttribute("data-theme");
     const nextTheme = initialTheme === "forge_dark" ? "drafting_table" : "forge_dark";
-    await page.locator(".theme-toggle").click();
+    await page.getByRole("button", { name: /Switch theme/i }).click();
     await expect(page.locator(".workbench-shell")).toHaveAttribute("data-theme", nextTheme);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.locator(".workbench-shell")).toHaveAttribute("data-theme", nextTheme);
@@ -201,6 +202,92 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     } finally {
       await page2.close();
     }
+
+    // J11: Swarm Overseer Loop — Score Tasks, Promote Ready, Claims & Renew & Merge-Check, Create PRD, Plan, Bundle Create/Claim/Checkpoint
+    await page.getByRole("button", { name: "Score", exact: true }).click();
+    const scoreModal = page.getByRole("dialog", { name: "Score Tasks" });
+    await expect(scoreModal).toBeVisible();
+    await scoreModal.getByRole("button", { name: "Preview Score" }).click();
+    const scoreConfirm = page.getByRole("dialog");
+    await expect(scoreConfirm).toBeVisible();
+    await scoreConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(scoreConfirm).toBeHidden();
+    await expect(page.getByTestId("score-job-banner")).toContainText("Score: succeeded");
+
+    await page.getByRole("button", { name: "Promote Ready", exact: true }).click();
+    const promoteConfirm = page.getByRole("dialog");
+    await expect(promoteConfirm).toBeVisible();
+    await promoteConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(promoteConfirm).toBeHidden();
+    await expect(page.locator(".notice-banner")).toContainText(/Promoted [1-9]\d* task\(s\) to ready/);
+
+    // Claims & Conflicts lens -> Renew lease & Check Merge on T002
+    await page.getByRole("button", { name: "Claims & Conflicts" }).click();
+    const claimsRegion = page.getByRole("region", { name: "Active Claims and Conflicts" });
+    await expect(claimsRegion).toBeVisible();
+    await expect(claimsRegion.getByText("default:T002")).toBeVisible();
+    await claimsRegion.getByRole("button", { name: "Renew claim lease" }).click();
+    const renewConfirm = page.getByRole("dialog");
+    await expect(renewConfirm).toBeVisible();
+    await renewConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(renewConfirm).toBeHidden();
+    await expect(claimsRegion.getByText("1x renewed")).toBeVisible();
+
+    await claimsRegion.getByRole("button", { name: "Check Merge" }).click();
+    await expect(claimsRegion.getByTestId("merge-check-panel")).toContainText(
+      /MERGE READY|CONFLICTS|NOT READY/,
+    );
+
+    // Return to Workspace -> Create named PRD -> Plan default PRD
+    await page.getByRole("button", { name: "Workspace" }).click();
+    await page.getByRole("button", { name: "Create PRD" }).click();
+    const createPrdDialog = page.getByRole("dialog", { name: "Create New PRD" });
+    await expect(createPrdDialog).toBeVisible();
+    await createPrdDialog.getByLabel("PRD ID").fill("e2e-campaign");
+    await createPrdDialog.getByLabel("Title").fill("E2E Campaign");
+    await createPrdDialog.getByRole("button", { name: "Preview Create PRD" }).click();
+    const createPrdConfirm = page.getByRole("dialog");
+    await expect(createPrdConfirm).toBeVisible();
+    await createPrdConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(createPrdConfirm).toBeHidden();
+    await expect(page.locator(".right-preview-header")).toContainText("PRD: e2e-campaign");
+
+    await page.locator("#prd-selector").selectOption("default");
+    await page.getByRole("button", { name: "Plan", exact: true }).click();
+    const planConfirm = page.getByRole("dialog");
+    await expect(planConfirm).toBeVisible();
+    await planConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(planConfirm).toBeHidden();
+    await expect(page.locator(".notice-banner")).toContainText("Planned");
+
+    // Bundles lens -> Create Bundle -> Claim Bundle -> Checkpoint Bundle
+    await page.getByRole("button", { name: "Bundles" }).click();
+    const bundlesRegion = page.getByRole("region", { name: "Execution Bundles" });
+    await expect(bundlesRegion).toBeVisible();
+    await bundlesRegion.getByRole("button", { name: "Create Bundle" }).click();
+    await bundlesRegion.getByLabel("Bundle ID").fill("B-E2E");
+    await bundlesRegion.getByLabel(/Task IDs/i).fill("T004");
+    await bundlesRegion.getByRole("button", { name: "Preview Create Bundle" }).click();
+    const createBundleConfirm = page.getByRole("dialog");
+    await expect(createBundleConfirm).toBeVisible();
+    await createBundleConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(createBundleConfirm).toBeHidden();
+    await expect(bundlesRegion.getByText("B-E2E", { exact: true })).toBeVisible();
+
+    await bundlesRegion.getByRole("button", { name: "Claim Bundle" }).click();
+    const claimBundleConfirm = page.getByRole("dialog");
+    await expect(claimBundleConfirm).toBeVisible();
+    await claimBundleConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(claimBundleConfirm).toBeHidden();
+
+    await bundlesRegion.getByRole("button", { name: "Checkpoint B-E2E" }).click();
+    await bundlesRegion.getByLabel(/PR URL/i).fill("https://example.test/pull/42");
+    await bundlesRegion.getByRole("button", { name: "Preview Checkpoint" }).click();
+    const checkpointConfirm = page.getByRole("dialog");
+    await expect(checkpointConfirm).toBeVisible();
+    await checkpointConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
+    await expect(checkpointConfirm).toBeHidden();
+    await expect(bundlesRegion.getByText(/Checkpoint:.*https:\/\/example\.test\/pull\/42/i)).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

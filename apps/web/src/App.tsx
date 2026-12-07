@@ -2,6 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnvilApiClient, ApiV2ClientError } from "./api/client";
 import type {
   ActionConfirmation,
+  BundleCheckpointOutcomeV2,
+  BundleCheckpointPreviewRequestV2,
+  BundleCreatePreviewRequestV2,
   BundlesResponseV2,
   CatalogResponseV2,
   ConflictsResponseV2,
@@ -13,9 +16,12 @@ import type {
   InboxResponseV2,
   MergeCheckResponseV2,
   PrdActionPreviewRequestV2,
+  PrdCreatePreviewRequestV2,
   PrdDocumentResponseV2,
   PrdReviseRequestV2,
   RepositorySnapshotResponseV2,
+  ScoreJobStatusV2,
+  ScorePreviewRequestV2,
   TaskInspectionResponseV2,
   TaskReviseRequestV2,
 } from "./api/schema.generated";
@@ -31,6 +37,7 @@ import type { CasConflictState } from "./components/CasConfirmModal";
 import { ClaimsLens } from "./components/ClaimsLens";
 import { CommandPalette } from "./components/CommandPalette";
 import type { CommandPaletteItem } from "./components/CommandPalette";
+import { CreatePrdModal } from "./components/CreatePrdModal";
 import { EventFrontierLens } from "./components/EventFrontierLens";
 import { HostManagerModal } from "./components/HostManagerModal";
 import type { HostSaveInput } from "./components/HostManagerModal";
@@ -39,6 +46,7 @@ import { NavigationRail } from "./components/NavigationRail";
 import type { WorkbenchLens } from "./components/NavigationRail";
 import { PrdEditor } from "./components/PrdEditor";
 import { ReviewInbox } from "./components/ReviewInbox";
+import { ScoreModal } from "./components/ScoreModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { SplitPane } from "./components/SplitPane";
 import { TaskEditor } from "./components/TaskEditor";
@@ -73,6 +81,12 @@ type PendingModal =
       preview: ConfirmModalPreview;
     }
   | { kind: "bundle"; repoId: string; bundleId: string; preview: ConfirmModalPreview }
+  | { kind: "bundle_create"; repoId: string; bundleId: string; preview: ConfirmModalPreview }
+  | { kind: "bundle_checkpoint"; repoId: string; bundleId: string; preview: ConfirmModalPreview }
+  | { kind: "prd_create"; repoId: string; prdId: string; preview: ConfirmModalPreview }
+  | { kind: "score"; repoId: string; preview: ConfirmModalPreview }
+  | { kind: "plan"; repoId: string; prdId: string; preview: ConfirmModalPreview }
+  | { kind: "review_tasks"; repoId: string; prdId: string; preview: ConfirmModalPreview }
   | {
       kind: "claim_renew";
       repoId: string;
@@ -162,6 +176,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [casLoading, setCasLoading] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [scoreModalOpen, setScoreModalOpen] = useState<boolean>(false);
+  const [createPrdModalOpen, setCreatePrdModalOpen] = useState<boolean>(false);
+  const [scoreJobsByRepoId, setScoreJobsByRepoId] = useState<Record<string, ScoreJobStatusV2[]>>(
+    {},
+  );
+  const [bundleCheckpointsByRepoId, setBundleCheckpointsByRepoId] = useState<
+    Record<string, Record<string, BundleCheckpointOutcomeV2>>
+  >({});
   const [executionByTaskKey, setExecutionByTaskKey] = useState<
     Record<string, ExecutionStatusResponseV2>
   >({});
@@ -197,6 +219,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const bundlesSeqRef = useRef(0);
   const conflictsSeqRef = useRef(0);
   const mergeCheckSeqRef = useRef(0);
+  const scoreJobsSeqRef = useRef(0);
+  const scoreJobsByRepoRef = useRef<Record<string, ScoreJobStatusV2[]>>({});
+  scoreJobsByRepoRef.current = scoreJobsByRepoId;
   const previewSeqRef = useRef(0);
   const saveSeqRef = useRef(0);
   const casEpochRef = useRef(0);
@@ -551,6 +576,84 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     return () => controller.abort();
   }, [client, activeLens, selectedRepoId, selectedPrdId, refreshTick]);
 
+  const upsertScoreJob = useCallback((repoId: string, job: ScoreJobStatusV2) => {
+    const existingList = scoreJobsByRepoRef.current[repoId] ?? [];
+    const prior = existingList.find((item) => item.job_id === job.job_id);
+    const nextList = [job, ...existingList.filter((item) => item.job_id !== job.job_id)].slice(0, 20);
+    setScoreJobsByRepoId((prev) => ({
+      ...prev,
+      [repoId]: [job, ...(prev[repoId] ?? []).filter((item) => item.job_id !== job.job_id)].slice(
+        0,
+        20,
+      ),
+    }));
+    if (prior?.state !== job.state) {
+      if (job.state === "succeeded") {
+        setRefreshTick((t) => t + 1);
+        setNoticeBanner(
+          `Score job ${job.job_id} finished (${job.scored_count ?? 0} task(s) scored).`,
+        );
+      } else if (job.state === "failed") {
+        setNoticeBanner(
+          `Score job ${job.job_id} failed: ${job.error_message ?? job.error_code ?? "error"}`,
+        );
+      }
+    }
+    scoreJobsByRepoRef.current = { ...scoreJobsByRepoRef.current, [repoId]: nextList };
+  }, []);
+
+  const mergeSyncedScoreJobs = useCallback((repoId: string, jobs: ScoreJobStatusV2[]) => {
+    setScoreJobsByRepoId((prev) => {
+      const merged = [...jobs];
+      for (const local of prev[repoId] ?? []) {
+        if (!merged.some((item) => item.job_id === local.job_id)) {
+          merged.push(local);
+        }
+      }
+      return { ...prev, [repoId]: merged.slice(0, 20) };
+    });
+  }, []);
+
+  const activeRepoScoreJobs = selectedRepoId ? (scoreJobsByRepoId[selectedRepoId] ?? []) : [];
+  const hasRunningScoreJob = activeRepoScoreJobs.some(
+    (job) => job.state === "queued" || job.state === "running",
+  );
+
+  // Poll active background score jobs until terminal state (alongside score_job SSE frames)
+  useEffect(() => {
+    if (!selectedRepoId || !hasRunningScoreJob) {
+      return;
+    }
+    const repoId = selectedRepoId;
+    const seq = scoreJobsSeqRef.current;
+    const controller = new AbortController();
+
+    const pollPending = () => {
+      const pending = (scoreJobsByRepoRef.current[repoId] ?? []).filter(
+        (job) => job.state === "queued" || job.state === "running",
+      );
+      for (const job of pending) {
+        void client
+          .getScoreJob(repoId, job.job_id, { signal: controller.signal })
+          .then((updated) => {
+            if (controller.signal.aborted || seq !== scoreJobsSeqRef.current) {
+              return;
+            }
+            upsertScoreJob(repoId, updated);
+          })
+          .catch(() => {
+            // Keep polling on transient errors; SSE or next poll will refresh.
+          });
+      }
+    };
+
+    const timer = window.setInterval(pollPending, 600);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [client, selectedRepoId, hasRunningScoreJob, upsertScoreJob]);
+
   const eventsUrl = useMemo(() => client.getEventsUrl(), [client]);
   const frontier = useFrontierEvents({
     eventsUrl,
@@ -559,6 +662,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     onFrontier: (event) => {
       setFrontierLog((prev) => [event, ...prev].slice(0, 30));
       setRefreshTick((count) => count + 1);
+    },
+    onScoreJob: (job) => {
+      upsertScoreJob(job.repository_id, job);
     },
   });
 
@@ -580,6 +686,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     bundlesSeqRef.current += 1;
     conflictsSeqRef.current += 1;
     mergeCheckSeqRef.current += 1;
+    scoreJobsSeqRef.current += 1;
     previewSeqRef.current += 1;
     saveSeqRef.current += 1;
     casEpochRef.current += 1;
@@ -608,6 +715,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     setFrontierLog([]);
     setExecutionByTaskKey({});
     setExecutionMetadataByRepoId({});
+    setScoreJobsByRepoId({});
+    setBundleCheckpointsByRepoId({});
     setMergeCheckByTaskKey({});
     setMergeCheckLoadingByTaskKey({});
     setMergeCheckErrorByTaskKey({});
@@ -622,6 +731,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     setCasLoading(false);
     setPaletteOpen(false);
     setSettingsOpen(false);
+    setScoreModalOpen(false);
+    setCreatePrdModalOpen(false);
     setLoading(true);
     setSnapshotLoading(false);
     setBundlesLoading(false);
@@ -719,6 +830,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       bundlesSeqRef.current += 1;
       conflictsSeqRef.current += 1;
       mergeCheckSeqRef.current += 1;
+      scoreJobsSeqRef.current += 1;
       previewSeqRef.current += 1;
       modalEpochRef.current += 1;
       loadedSnapshotRepoIdRef.current = null;
@@ -750,6 +862,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setCasConflict(null);
       setCasLoading(false);
       setPaletteOpen(false);
+      setScoreModalOpen(false);
+      setCreatePrdModalOpen(false);
       casLatestTaskRef.current = null;
       casLatestPrdRef.current = null;
       setErrors((prev) => ({
@@ -976,6 +1090,191 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     [client, selectedRepoId],
   );
 
+  const handleRequestCreatePrd = useCallback(
+    async (request: PrdCreatePreviewRequestV2) => {
+      const repoId = selectedRepoId;
+      if (!repoId || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewPrdCreate(repoId, request);
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "prd_create",
+          repoId,
+          prdId: request.prd_id,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview PRD creation."));
+      }
+    },
+    [client, selectedRepoId],
+  );
+
+  const handleRequestScore = useCallback(
+    async (request: ScorePreviewRequestV2) => {
+      const repoId = selectedRepoId;
+      if (!repoId || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewScore(repoId, request);
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "score",
+          repoId,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview task scoring."));
+      }
+    },
+    [client, selectedRepoId],
+  );
+
+  const handleRequestPlan = useCallback(
+    async (prdId: string) => {
+      const repoId = selectedRepoId;
+      if (!repoId || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewPlan(repoId, { prd_id: prdId });
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "plan",
+          repoId,
+          prdId,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview PRD planning."));
+      }
+    },
+    [client, selectedRepoId],
+  );
+
+  const handleRequestReviewTasks = useCallback(
+    async (prdId: string) => {
+      const repoId = selectedRepoId;
+      if (!repoId || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewReviewTasks(repoId, { prd_id: prdId });
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "review_tasks",
+          repoId,
+          prdId,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview Promote Ready."));
+      }
+    },
+    [client, selectedRepoId],
+  );
+
+  const handleRequestBundleCreate = useCallback(
+    async (request: BundleCreatePreviewRequestV2) => {
+      const repoId = selectedRepoId;
+      if (!repoId || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewBundleCreate(repoId, request);
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "bundle_create",
+          repoId,
+          bundleId: request.bundle_id,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview bundle creation."));
+      }
+    },
+    [client, selectedRepoId],
+  );
+
+  const handleRequestBundleCheckpoint = useCallback(
+    async (bundleId: string, request: BundleCheckpointPreviewRequestV2) => {
+      const repoId = selectedRepoId;
+      if (!repoId || modalBusyRef.current) {
+        return;
+      }
+      const previewSeq = ++previewSeqRef.current;
+      setNoticeBanner(null);
+      setModalError(null);
+      setModalRetryBlocked(false);
+      try {
+        const preview = await client.previewBundleCheckpoint(repoId, bundleId, request);
+        if (previewSeq !== previewSeqRef.current || modalBusyRef.current) {
+          return;
+        }
+        setPendingModal({
+          kind: "bundle_checkpoint",
+          repoId,
+          bundleId,
+          preview,
+        });
+      } catch (err) {
+        if (previewSeq !== previewSeqRef.current) {
+          return;
+        }
+        setNoticeBanner(formatError(err, "Could not preview bundle checkpoint."));
+      }
+    },
+    [client, selectedRepoId],
+  );
+
   const handleRunMergeCheck = useCallback(
     async (prdId: string, taskId: string) => {
       const repoId = selectedRepoId;
@@ -1063,6 +1362,79 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             preview_id: payload.preview_id,
             confirmed: true,
           });
+        } else if (pendingModal.kind === "bundle_create") {
+          await client.confirmBundleCreate(pendingModal.repoId, {
+            preview_id: payload.preview_id,
+            confirmed: true,
+          });
+          if (confirmEpoch === modalEpochRef.current) {
+            setNoticeBanner(`Created bundle ${pendingModal.bundleId}.`);
+          }
+        } else if (pendingModal.kind === "bundle_checkpoint") {
+          const cpOutcome = await client.confirmBundleCheckpoint(
+            pendingModal.repoId,
+            pendingModal.bundleId,
+            {
+              preview_id: payload.preview_id,
+              confirmed: true,
+            },
+          );
+          if (confirmEpoch === modalEpochRef.current) {
+            setBundleCheckpointsByRepoId((prev) => ({
+              ...prev,
+              [pendingModal.repoId]: {
+                ...(prev[pendingModal.repoId] ?? {}),
+                [cpOutcome.bundle_id]: cpOutcome,
+              },
+            }));
+            setNoticeBanner(
+              `Checkpointed bundle ${cpOutcome.bundle_id} (${cpOutcome.status}).`,
+            );
+          }
+        } else if (pendingModal.kind === "prd_create") {
+          const createdPrd = await client.confirmPrdCreate(pendingModal.repoId, {
+            preview_id: payload.preview_id,
+            confirmed: true,
+          });
+          if (confirmEpoch === modalEpochRef.current) {
+            setSelectedPrdId(createdPrd.prd_id);
+            setTaskInspection(null);
+            setPrdDocument(createdPrd);
+            setRightMode({ kind: "prd", prdId: createdPrd.prd_id });
+            setActiveLens("workbench");
+            setNoticeBanner(`Created PRD ${createdPrd.prd_id}.`);
+          }
+        } else if (pendingModal.kind === "score") {
+          const scoreJob = await client.confirmScore(pendingModal.repoId, {
+            preview_id: payload.preview_id,
+            confirmed: true,
+          });
+          if (confirmEpoch === modalEpochRef.current) {
+            upsertScoreJob(pendingModal.repoId, scoreJob);
+            setNoticeBanner(`Dispatched scoring job ${scoreJob.job_id} (${scoreJob.state}).`);
+          }
+        } else if (pendingModal.kind === "plan") {
+          const planOutcome = await client.confirmPlan(pendingModal.repoId, {
+            preview_id: payload.preview_id,
+            confirmed: true,
+          });
+          if (confirmEpoch === modalEpochRef.current) {
+            setNoticeBanner(
+              `Planned ${planOutcome.tasks} task(s) across ${planOutcome.features} feature(s) in ${planOutcome.prd_id}.`,
+            );
+          }
+        } else if (pendingModal.kind === "review_tasks") {
+          const rtOutcome = await client.confirmReviewTasks(pendingModal.repoId, {
+            preview_id: payload.preview_id,
+            confirmed: true,
+          });
+          if (confirmEpoch === modalEpochRef.current) {
+            const promoted = rtOutcome.promoted_to_ready?.length ?? 0;
+            const blocked = rtOutcome.blocked?.length ?? 0;
+            setNoticeBanner(
+              `Promoted ${promoted} task(s) to ready${blocked > 0 ? ` (${blocked} blocked)` : ""}.`,
+            );
+          }
         } else if (pendingModal.kind === "claim_renew") {
           const renewOutcome = await client.confirmClaimRenew(
             pendingModal.repoId,
@@ -1192,7 +1564,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         }
       }
     },
-    [client, pendingModal, modalRetryBlocked],
+    [client, pendingModal, modalRetryBlocked, upsertScoreJob],
   );
 
   const handleRequestPrdAction = useCallback(
@@ -1580,7 +1952,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   useEffect(() => {
     const handleGlobalShortcuts = (event: KeyboardEvent) => {
-      if (pendingModal || casConflict || settingsOpen || hostManagerOpen) {
+      if (
+        pendingModal ||
+        casConflict ||
+        settingsOpen ||
+        hostManagerOpen ||
+        scoreModalOpen ||
+        createPrdModalOpen
+      ) {
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -1643,6 +2022,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     paletteOpen,
     settingsOpen,
     hostManagerOpen,
+    scoreModalOpen,
+    createPrdModalOpen,
     activeLens,
     boardExpanded,
     visiblePrdTasks,
@@ -1681,6 +2062,18 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         label: "Open Event Frontier",
         category: "Lens",
         onSelect: () => setActiveLens("events"),
+      },
+      {
+        id: "action-create-prd",
+        label: "Create New Named PRD",
+        category: "Overseer",
+        onSelect: () => setCreatePrdModalOpen(true),
+      },
+      {
+        id: "action-score-tasks",
+        label: "Score Tasks & Inspect Expansion Queue",
+        category: "Overseer",
+        onSelect: () => setScoreModalOpen(true),
       },
       {
         id: "action-hosts",
@@ -1811,6 +2204,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         bundles={bundles}
         loading={bundlesLoading}
         workflowEnabled={parsedSnapshot?.workflowEnabled ?? false}
+        activePrdId={selectedPrdId}
+        tasks={parsedSnapshot?.tasks ?? []}
+        checkpointsByBundleId={
+          selectedRepoId ? bundleCheckpointsByRepoId[selectedRepoId] : undefined
+        }
         onRefresh={() => {
           setBundlesAfterCursor(undefined);
           setRefreshTick((t) => t + 1);
@@ -1818,6 +2216,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onLoadNextPage={(cursor) => setBundlesAfterCursor(cursor)}
         onClaimBundle={(bundleId) => {
           void handleRequestBundleClaim(bundleId);
+        }}
+        onPreviewCreateBundle={(req) => {
+          void handleRequestBundleCreate(req);
+        }}
+        onPreviewCheckpointBundle={(bundleId, req) => {
+          void handleRequestBundleCheckpoint(bundleId, req);
         }}
       />
     ) : activeLens === "events" ? (
@@ -1833,6 +2237,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         parsedSnapshot={parsedSnapshot}
         taskRevisions={snapshot?.task_revisions ?? {}}
         claimTelemetry={snapshot?.claim_telemetry ?? {}}
+        latestScoreJob={activeRepoScoreJobs[0] ?? null}
         loading={loading || snapshotLoading}
         selectedPrdId={selectedPrdId}
         selectedTaskKey={selectedTaskKey}
@@ -1845,6 +2250,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         }}
         onSelectPrd={handleSelectPrd}
         onOpenPrdEditor={handleOpenPrdEditor}
+        onOpenCreatePrd={() => setCreatePrdModalOpen(true)}
+        onOpenScoreModal={() => setScoreModalOpen(true)}
+        onRequestPlan={(prdId) => {
+          void handleRequestPlan(prdId);
+        }}
+        onRequestPromoteReady={(prdId) => {
+          void handleRequestReviewTasks(prdId);
+        }}
         onSelectTask={handleSelectTask}
         onRequestTransition={(task, action, version) => {
           void handleRequestTransition(task, action, version);
@@ -1886,7 +2299,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     casConflict !== null ||
     paletteOpen ||
     settingsOpen ||
-    hostManagerOpen;
+    hostManagerOpen ||
+    scoreModalOpen ||
+    createPrdModalOpen;
 
   const currentExecutionKey =
     selectedRepoId && taskInspection
@@ -2117,6 +2532,42 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSelectHost={handleSelectHost}
         onSaveHost={handleSaveHost}
         onRemoveHost={handleRemoveHost}
+      />
+
+      <ScoreModal
+        key={`score-${hostSwitchEpoch}-${selectedRepoId ?? "none"}`}
+        open={scoreModalOpen}
+        client={client}
+        repositoryId={selectedRepoId}
+        activePrdId={selectedPrdId}
+        selectedTask={
+          rightMode?.kind === "task"
+            ? { prdId: rightMode.prdId, taskId: rightMode.taskId }
+            : null
+        }
+        scoreJobs={activeRepoScoreJobs}
+        onClose={() => setScoreModalOpen(false)}
+        onPreviewScore={(req) => {
+          void handleRequestScore(req);
+        }}
+        onSyncScoreJobs={(jobs) => {
+          if (selectedRepoId) {
+            mergeSyncedScoreJobs(selectedRepoId, jobs);
+          }
+        }}
+        onOpenTask={(prdId, taskId) => {
+          setSelectedPrdId(prdId);
+          setRightMode({ kind: "task", prdId, taskId });
+          setActiveLens("workbench");
+        }}
+      />
+
+      <CreatePrdModal
+        open={createPrdModalOpen}
+        onClose={() => setCreatePrdModalOpen(false)}
+        onPreviewCreatePrd={(req) => {
+          void handleRequestCreatePrd(req);
+        }}
       />
     </div>
   );
