@@ -25,7 +25,7 @@ export interface PrdEditorProps {
       localSummary: string;
       applySaved: (updated: PrdDocumentResponseV2) => void;
     };
-    adoptServer: () => void;
+    adoptServer: (latest: PrdDocumentResponseV2) => void;
   } | null) => void;
 }
 
@@ -91,8 +91,8 @@ export function PrdEditor({
           markSavedRevision(updated.revision, updated.markdown ?? "");
         },
       }),
-      adoptServer: () => {
-        discardDraft();
+      adoptServer: (latest) => {
+        markSavedRevision(latest.revision, latest.markdown ?? "");
       },
     });
     return () => onRegisterCasHandlers(null);
@@ -240,11 +240,14 @@ export function PrdEditor({
             ) : (
               <div className="cockpit-list">
                 {prd.decisions.map((decision) => {
-                  const resValue = resolutionDrafts[decision.id] ?? "";
+                  const draftKey = `${prd.prd_id}:${prd.revision}:${decision.id}`;
+                  const resValue = resolutionDrafts[draftKey] ?? "";
                   const expectedStatus =
                     prd.status === "draft" || prd.status === "reviewed" || prd.status === "approved"
                       ? prd.status
                       : null;
+                  const canResolveDecision =
+                    workflowEnabled && prd.content_available && prd.status !== "rejected";
                   return (
                     <div key={decision.id} className="cockpit-card">
                       <div className="cockpit-card-top">
@@ -257,7 +260,7 @@ export function PrdEditor({
                       {decision.context_paragraph && (
                         <p className="pane-muted">{decision.context_paragraph}</p>
                       )}
-                      {workflowEnabled && prd.content_available && (
+                      {canResolveDecision && (
                         <div className="decision-resolve-row">
                           <input
                             type="text"
@@ -268,7 +271,7 @@ export function PrdEditor({
                             onChange={(e) =>
                               setResolutionDrafts((prev) => ({
                                 ...prev,
-                                [decision.id]: e.target.value,
+                                [draftKey]: e.target.value,
                               }))
                             }
                           />

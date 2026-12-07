@@ -954,7 +954,7 @@ def make_server(
                 if self.path == "/":
                     body, content_type = page, "text/html; charset=utf-8"
                 elif (
-                    not query
+                    "?" not in self.path
                     and (asset_match := _SAFE_WEB_ASSET_RE.fullmatch(request_path)) is not None
                     and ".." not in asset_match[1]
                 ):

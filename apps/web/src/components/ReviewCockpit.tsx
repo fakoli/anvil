@@ -2,6 +2,7 @@ import type { GitDiffFileStatV2, GitDiffSummaryV2 } from "../api/schema.generate
 
 export interface ReviewCockpitProps {
   reviews: Record<string, unknown>[];
+  attemptView?: Record<string, unknown>;
   evidence: Record<string, unknown> | null | undefined;
   evidencePreflight: Record<string, unknown>;
   gitDiff: GitDiffSummaryV2;
@@ -24,6 +25,27 @@ function asStringList(val: unknown): string[] {
   return Array.isArray(val) ? val.filter((item): item is string => typeof item === "string") : [];
 }
 
+function isPassVerdict(verdictUpper: string): boolean {
+  return verdictUpper === "PASS" || verdictUpper === "ACCEPTED" || verdictUpper === "APPROVE";
+}
+
+function isFailVerdict(verdictUpper: string): boolean {
+  return (
+    verdictUpper.includes("MUST") ||
+    verdictUpper === "FAIL" ||
+    verdictUpper === "REJECTED" ||
+    verdictUpper === "REJECT" ||
+    verdictUpper === "NEEDS_CHANGES"
+  );
+}
+
+function extractVerdict(review: Record<string, unknown>): string {
+  return asString(
+    review.verdict,
+    asString(review.outcome, asString(review.decision, "RECORDED")),
+  ).toUpperCase();
+}
+
 function classifyDiffLine(line: string): string {
   if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff --git")) {
     return "diff-line-header";
@@ -42,6 +64,7 @@ function classifyDiffLine(line: string): string {
 
 export function ReviewCockpit({
   reviews,
+  attemptView,
   evidence,
   evidencePreflight,
   gitDiff,
@@ -49,10 +72,14 @@ export function ReviewCockpit({
   actions,
   onRequestAction,
 }: ReviewCockpitProps) {
-  const passCount = reviews.filter((item) => {
-    const verdict = asString(item.verdict, asString(item.outcome)).toUpperCase();
-    return verdict === "PASS";
-  }).length;
+  const attemptCurrent = asRecord(attemptView?.current);
+  const currentReviews = Array.isArray(attemptCurrent?.reviews)
+    ? attemptCurrent.reviews
+        .map(asRecord)
+        .filter((r): r is Record<string, unknown> => r !== null)
+    : reviews.filter((item) => asString(item.kind) !== "acceptance_invalidation");
+
+  const passCount = currentReviews.filter((item) => isPassVerdict(extractVerdict(item))).length;
 
   const reviewActions = workflowEnabled
     ? actions.filter((a) => {
@@ -71,7 +98,7 @@ export function ReviewCockpit({
   const evidenceCommands = evidence ? asStringList(evidence.commands_run) : [];
   const evidenceFiles = evidence ? asStringList(evidence.files_changed) : [];
   const diffFiles: GitDiffFileStatV2[] = gitDiff.files ?? [];
-  const patchLines = gitDiff.patch ? gitDiff.patch.split("\n") : [];
+  const patchLines = gitDiff.patch ? gitDiff.patch.replace(/\r?\n$/, "").split("\n") : [];
 
   return (
     <div className="cockpit-stack">
@@ -100,23 +127,28 @@ export function ReviewCockpit({
           )}
         </div>
 
-        {reviews.length === 0 ? (
+        {currentReviews.length === 0 ? (
           <p className="pane-muted">
             No adversarial review verdicts recorded for this attempt yet.
           </p>
         ) : (
           <div className="cockpit-list">
-            {reviews.map((review, index) => {
-              const reviewer = asString(review.reviewer, asString(review.agent, `Reviewer ${index + 1}`));
+            {currentReviews.map((review, index) => {
+              const reviewer = asString(
+                review.reviewed_by,
+                asString(review.reviewer, asString(review.agent, `Reviewer ${index + 1}`)),
+              );
               const angle = asString(review.angle, asString(review.perspective, "General"));
-              const verdict = asString(review.verdict, asString(review.outcome, "RECORDED")).toUpperCase();
-              const summary = asString(review.summary, asString(review.notes));
-              const badgeClass =
-                verdict === "PASS"
-                  ? "is-pass"
-                  : verdict.includes("MUST") || verdict === "FAIL"
-                    ? "is-danger"
-                    : "is-warn";
+              const verdict = extractVerdict(review);
+              const summary = asString(
+                review.summary,
+                asString(review.reason, asString(review.notes)),
+              );
+              const badgeClass = isPassVerdict(verdict)
+                ? "is-pass"
+                : isFailVerdict(verdict)
+                  ? "is-danger"
+                  : "is-warn";
 
               return (
                 <div key={index} className="cockpit-card">

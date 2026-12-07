@@ -30,6 +30,7 @@ export interface TaskEditorProps {
   executionBusy: boolean;
   shortcutDisabled?: boolean;
   executionStatus: ExecutionStatusResponseV2 | null;
+  capabilitiesStatus?: ExecutionStatusResponseV2 | null;
   onSaveRevision: (
     request: TaskReviseRequestV2,
     onSaved: (updated: TaskInspectionResponseV2) => void,
@@ -49,7 +50,7 @@ export interface TaskEditorProps {
       localSummary: string;
       applySaved: (updated: TaskInspectionResponseV2) => void;
     };
-    adoptServer: () => void;
+    adoptServer: (latest: TaskInspectionResponseV2) => void;
   } | null) => void;
 }
 
@@ -98,21 +99,58 @@ function splitNonEmptyLines(text: string): string[] {
     .filter((line) => line.length > 0);
 }
 
+export function formatTaskCasSummary(draft: TaskDraftFields): string {
+  return [
+    `Title: ${draft.title}`,
+    `Priority: ${draft.priority}`,
+    `Description:\n${draft.description}`,
+    `Acceptance Criteria:\n${draft.acceptance_criteria_text}`,
+    `Verification Commands:\n${draft.verification_commands_text}`,
+    `Likely Files:\n${draft.likely_files_text}`,
+  ].join("\n\n");
+}
+
 export function buildTaskRevisionPayload(
   inspection: TaskInspectionResponseV2,
   draft: TaskDraftFields,
 ): TaskReviseRequestV2 {
   const task = inspection.task;
+  const baseline = extractTaskDraft(task);
+  const nextTitle = draft.title.trim() || asString(task.title, inspection.task_id);
+  const nextAc = splitNonEmptyLines(draft.acceptance_criteria_text);
+  const nextCmds = splitNonEmptyLines(draft.verification_commands_text);
+  const nextFiles = splitNonEmptyLines(draft.likely_files_text);
+
+  const updates: Partial<TaskReviseRequestV2> = {};
+  if (nextTitle !== baseline.title) {
+    updates.title = nextTitle;
+  }
+  if (draft.priority !== baseline.priority) {
+    updates.priority = draft.priority;
+  }
+  if (draft.description !== baseline.description) {
+    updates.description = draft.description;
+  }
+  if (JSON.stringify(nextAc) !== JSON.stringify(splitNonEmptyLines(baseline.acceptance_criteria_text))) {
+    updates.acceptance_criteria = nextAc;
+  }
+  if (
+    JSON.stringify(nextCmds) !== JSON.stringify(splitNonEmptyLines(baseline.verification_commands_text))
+  ) {
+    updates.verification_commands = nextCmds;
+  }
+  if (JSON.stringify(nextFiles) !== JSON.stringify(splitNonEmptyLines(baseline.likely_files_text))) {
+    updates.likely_files = nextFiles;
+  }
+  if (Object.keys(updates).length === 0) {
+    updates.title = nextTitle;
+  }
+
   return {
     expected_revision: inspection.revision,
     expected_status: asString(task.status, "drafted"),
     expected_updated_at: asString(task.updated_at, "1970-01-01T00:00:00Z"),
-    title: draft.title.trim() || asString(task.title, inspection.task_id),
-    priority: draft.priority,
-    description: draft.description,
-    acceptance_criteria: splitNonEmptyLines(draft.acceptance_criteria_text),
-    verification_commands: splitNonEmptyLines(draft.verification_commands_text),
-    likely_files: splitNonEmptyLines(draft.likely_files_text),
+    ...updates,
     ...(draft.note.trim() ? { note: draft.note.trim() } : {}),
   };
 }
@@ -125,6 +163,7 @@ export function TaskEditor({
   executionBusy,
   shortcutDisabled = false,
   executionStatus,
+  capabilitiesStatus = null,
   onSaveRevision,
   onRequestAction,
   onPreviewRun,
@@ -164,7 +203,7 @@ export function TaskEditor({
       (updated) => {
         markSavedRevision(updated.revision, extractTaskDraft(updated.task));
       },
-      `${draft.title}\n\n${draft.description}`,
+      formatTaskCasSummary(draft),
     );
   }, [canEdit, dirty, saving, inspection, draft, onSaveRevision, markSavedRevision]);
 
@@ -172,17 +211,17 @@ export function TaskEditor({
     onRegisterCasHandlers({
       getRetryRequest: (latest) => ({
         request: buildTaskRevisionPayload(latest, draft),
-        localSummary: `${draft.title}\n\n${draft.description}`,
+        localSummary: formatTaskCasSummary(draft),
         applySaved: (updated) => {
           markSavedRevision(updated.revision, extractTaskDraft(updated.task));
         },
       }),
-      adoptServer: () => {
-        discardDraft();
+      adoptServer: (latest) => {
+        markSavedRevision(latest.revision, extractTaskDraft(latest.task));
       },
     });
     return () => onRegisterCasHandlers(null);
-  }, [draft, discardDraft, markSavedRevision, onRegisterCasHandlers]);
+  }, [draft, markSavedRevision, onRegisterCasHandlers]);
 
   useEffect(() => {
     if (shortcutDisabled) {
@@ -442,6 +481,7 @@ export function TaskEditor({
         {activeTab === "review" && (
           <ReviewCockpit
             reviews={inspection.reviews}
+            attemptView={inspection.attempt_view}
             evidence={inspection.evidence}
             evidencePreflight={inspection.evidence_preflight}
             gitDiff={inspection.git_diff}
@@ -522,6 +562,7 @@ export function TaskEditor({
         workflowEnabled={workflowEnabled}
         canRun={canRunExecution}
         executionStatus={executionStatus}
+        capabilitiesStatus={capabilitiesStatus}
         busy={executionBusy}
         onPreviewRun={onPreviewRun}
         onPreviewContinue={onPreviewContinue}

@@ -132,15 +132,56 @@ describe("Review & Evidence cockpit and preview-first Agentic Strip", () => {
             commands_run: ["pytest -q"],
             files_changed: ["src/main.py"],
           },
-          attempt_view: {},
+          attempt_view: {
+            current: {
+              reviews: [
+                {
+                  reviewed_by: "critic",
+                  angle: "Correctness",
+                  decision: "accepted",
+                  reason: "Solid.",
+                },
+                {
+                  reviewed_by: "security",
+                  angle: "CSP",
+                  decision: "accepted",
+                  reason: "Safe.",
+                },
+                {
+                  reviewed_by: "sentinel",
+                  angle: "Evidence",
+                  decision: "accepted",
+                  reason: "Verified.",
+                },
+              ],
+            },
+            history: {
+              reviews: [
+                {
+                  kind: "acceptance_invalidation",
+                  reviewed_by: "stale-reviewer",
+                  angle: "Prior",
+                  decision: "rejected",
+                  reason: "Prior attempt",
+                },
+              ],
+            },
+          },
           evidence_preflight: {
             problems: [],
             required_command_proofs: [{ command: "pytest -q", satisfied: true }],
           },
           reviews: [
-            { reviewer: "critic", angle: "Correctness", verdict: "PASS", summary: "Solid." },
-            { reviewer: "security", angle: "CSP", verdict: "PASS", summary: "Safe." },
-            { reviewer: "sentinel", angle: "Evidence", verdict: "PASS", summary: "Verified." },
+            { reviewed_by: "critic", angle: "Correctness", decision: "accepted", reason: "Solid." },
+            { reviewed_by: "security", angle: "CSP", decision: "accepted", reason: "Safe." },
+            { reviewed_by: "sentinel", angle: "Evidence", decision: "accepted", reason: "Verified." },
+            {
+              kind: "acceptance_invalidation",
+              reviewed_by: "stale-reviewer",
+              angle: "Prior",
+              decision: "rejected",
+              reason: "Prior attempt",
+            },
           ],
           git_diff: {
             available: true,
@@ -191,6 +232,8 @@ describe("Review & Evidence cockpit and preview-first Agentic Strip", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Review & Evidence" }));
 
     expect(screen.getByText("Adversarial Review Gate (3/3 PASS)")).toBeTruthy();
+    expect(screen.getByText("critic")).toBeTruthy();
+    expect(screen.queryByText("stale-reviewer")).toBeNull();
     expect(screen.getByText("SATISFIED")).toBeTruthy();
     expect(screen.getByLabelText("Unified diff hunks").textContent).toContain(
       "<img src=x onerror=alert(1)>",

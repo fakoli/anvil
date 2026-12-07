@@ -505,6 +505,7 @@ def test_serves_built_spa_assets_with_strict_csp_and_traversal_guards(enrolled):
         assert request("/assets/../index.html")[0] == 404
         assert request("/assets/nonexistent.js")[0] == 404
         assert request(f"/assets/{js_assets[0]}?cachebust=1")[0] == 404
+        assert request(f"/assets/{js_assets[0]}?")[0] == 404
     finally:
         server.shutdown()
         server.server_close()

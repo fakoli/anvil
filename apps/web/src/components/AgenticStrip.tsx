@@ -5,6 +5,7 @@ export interface AgenticStripProps {
   workflowEnabled: boolean;
   canRun: boolean;
   executionStatus: ExecutionStatusResponseV2 | null;
+  capabilitiesStatus?: ExecutionStatusResponseV2 | null;
   busy?: boolean;
   onPreviewRun: (options: ExecutionOptions, wallSeconds: number) => void;
   onPreviewContinue: (
@@ -19,6 +20,7 @@ export function AgenticStrip({
   workflowEnabled,
   canRun,
   executionStatus,
+  capabilitiesStatus = null,
   busy = false,
   onPreviewRun,
   onPreviewContinue,
@@ -28,13 +30,17 @@ export function AgenticStrip({
   const [model, setModel] = useState("");
   const [wallSeconds, setWallSeconds] = useState(600);
 
-  const options: ExecutionOptions = {
-    ...(provider.trim() ? { provider: provider.trim() } : {}),
-    ...(model.trim() ? { model: model.trim() } : {}),
-  };
+  const trimmedProvider = provider.trim();
+  const trimmedModel = model.trim();
+  const optionsPairInvalid = Boolean(trimmedProvider) !== Boolean(trimmedModel);
+  const options: ExecutionOptions =
+    trimmedProvider && trimmedModel
+      ? { provider: trimmedProvider, model: trimmedModel }
+      : {};
 
   const canContinue =
     workflowEnabled &&
+    !optionsPairInvalid &&
     executionStatus?.continuation.state === "requires_preview" &&
     typeof executionStatus.inspection_id === "string" &&
     executionStatus.inspection_id.length > 0;
@@ -63,14 +69,25 @@ export function AgenticStrip({
             ) : (
               "Execution disabled in read-only session."
             )}
+            {capabilitiesStatus && (
+              <>
+                {" "}
+                &middot; Capabilities: <code>{capabilitiesStatus.state}</code>
+              </>
+            )}
           </div>
+          {optionsPairInvalid && (
+            <div className="pane-muted">
+              Provide both provider and model together, or leave both blank.
+            </div>
+          )}
         </div>
 
         <div className="agentic-strip-buttons">
           <button
             type="button"
             className="btn-secondary"
-            disabled={!workflowEnabled || busy}
+            disabled={!workflowEnabled || busy || optionsPairInvalid}
             onClick={() => onPreviewCapabilities(options)}
           >
             Inspect Capabilities
@@ -79,7 +96,7 @@ export function AgenticStrip({
             <button
               type="button"
               className="btn-secondary"
-              disabled={busy}
+              disabled={busy || optionsPairInvalid}
               onClick={() =>
                 onPreviewContinue(executionStatus.inspection_id, options, wallSeconds)
               }
@@ -90,7 +107,7 @@ export function AgenticStrip({
           <button
             type="button"
             className="btn-primary"
-            disabled={!workflowEnabled || !canRun || busy}
+            disabled={!workflowEnabled || !canRun || busy || optionsPairInvalid}
             onClick={() => onPreviewRun(options, wallSeconds)}
           >
             Preview Run

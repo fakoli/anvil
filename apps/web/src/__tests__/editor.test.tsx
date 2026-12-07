@@ -34,7 +34,7 @@ describe("Task & PRD inline word processor, localStorage drafts, and CAS 409 rec
     let taskTitle = "Initial task title";
     let taskDesc = "Initial description";
     let updatedAt = "2026-12-07T15:00:00Z";
-    let failNextSaveWithConflict = false;
+    let conflictServerState: { revision: number; title: string; desc: string } | null = null;
     const savedBodies: Array<Record<string, unknown>> = [];
 
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
@@ -141,11 +141,11 @@ describe("Task & PRD inline word processor, localStorage drafts, and CAS 409 rec
       if (url.endsWith(`/tasks/default/T001/revise`)) {
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         savedBodies.push(body);
-        if (failNextSaveWithConflict) {
-          failNextSaveWithConflict = false;
-          taskRevision = 3;
-          taskTitle = "Concurrent server title";
-          taskDesc = "Concurrent server desc";
+        if (conflictServerState) {
+          taskRevision = conflictServerState.revision;
+          taskTitle = conflictServerState.title;
+          taskDesc = conflictServerState.desc;
+          conflictServerState = null;
           updatedAt = "2026-12-07T15:02:00Z";
           return jsonResponse(
             {
@@ -230,7 +230,11 @@ describe("Task & PRD inline word processor, localStorage drafts, and CAS 409 rec
     fireEvent.change(screen.getByLabelText("Title"), {
       target: { value: "Winning local title" },
     });
-    failNextSaveWithConflict = true;
+    conflictServerState = {
+      revision: 3,
+      title: "Concurrent server title",
+      desc: "Concurrent server desc",
+    };
     fireEvent.keyDown(window, { key: "s", ctrlKey: true });
 
     await waitFor(() => {
@@ -253,6 +257,31 @@ describe("Task & PRD inline word processor, localStorage drafts, and CAS 409 rec
       );
     });
     expect(savedBodies[2]?.expected_revision).toBe(3);
+
+    // Trigger a same-revision 409 conflict (e.g. status/updated_at changed while revision stayed v4)
+    fireEvent.change(screen.getByLabelText("Title"), {
+      target: { value: "Draft against stale status" },
+    });
+    conflictServerState = {
+      revision: 4,
+      title: "Server v4 title",
+      desc: "Server v4 updated desc",
+    };
+    fireEvent.keyDown(window, { key: "s", metaKey: true });
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: /Version Conflict/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reload Latest Server Version" }));
+    await waitFor(() => {
+      expect(screen.getByText("Latest Server Version (v4)")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Discard Draft & Use Server" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Discard Draft & Use Server" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect((screen.getByLabelText("Title") as HTMLInputElement).value).toBe("Server v4 title");
+    });
   });
 
   it("renders safe PRD markdown preview and resolves PRD decisions via Preview -> Confirm", async () => {

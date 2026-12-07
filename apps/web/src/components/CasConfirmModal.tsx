@@ -7,6 +7,8 @@ export interface CasConflictState {
   message: string;
   attemptedRevision: number;
   latestRevision?: number;
+  reloaded?: boolean;
+  serverEditable?: boolean;
   localPreview: string;
   serverPreview?: string;
 }
@@ -89,9 +91,8 @@ export function CasConfirmModal({
     return null;
   }
 
-  const hasReloadedLatest =
-    typeof conflict.latestRevision === "number" &&
-    conflict.latestRevision !== conflict.attemptedRevision;
+  const hasReloadedLatest = conflict.reloaded === true;
+  const canRetryOver = hasReloadedLatest && conflict.serverEditable !== false;
 
   return (
     <div className="modal-backdrop" role="presentation">
@@ -175,15 +176,17 @@ export function CasConfirmModal({
               >
                 Discard Draft &amp; Use Server
               </button>
-              <button
-                ref={primaryRef}
-                type="button"
-                className="btn-primary"
-                disabled={busy}
-                onClick={onRetrySave}
-              >
-                {busy ? "Saving..." : `Save Over as v${conflict.latestRevision! + 1}`}
-              </button>
+              {canRetryOver && typeof conflict.latestRevision === "number" && (
+                <button
+                  ref={primaryRef}
+                  type="button"
+                  className="btn-primary"
+                  disabled={busy}
+                  onClick={onRetrySave}
+                >
+                  {busy ? "Saving..." : `Save Over as v${conflict.latestRevision + 1}`}
+                </button>
+              )}
             </>
           )}
         </div>

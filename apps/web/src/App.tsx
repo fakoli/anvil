@@ -119,6 +119,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [executionByTaskKey, setExecutionByTaskKey] = useState<
     Record<string, ExecutionStatusResponseV2>
   >({});
+  const [executionMetadataByRepoId, setExecutionMetadataByRepoId] = useState<
+    Record<string, ExecutionStatusResponseV2>
+  >({});
 
   const [errors, setErrors] = useState<{
     catalog?: string;
@@ -135,8 +138,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const rightSeqRef = useRef(0);
   const bundlesSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const casEpochRef = useRef(0);
   const modalEpochRef = useRef(0);
   const modalBusyRef = useRef(false);
+  const savingRevisionRef = useRef(false);
   const loadedSnapshotRepoIdRef = useRef<string | null>(null);
   const loadedRightKeyRef = useRef<string | null>(null);
   const pendingJumpRef = useRef<PendingJump | null>(null);
@@ -148,7 +154,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       localSummary: string;
       applySaved: (updated: TaskInspectionResponseV2) => void;
     };
-    adoptServer: () => void;
+    adoptServer: (latest: TaskInspectionResponseV2) => void;
   } | null>(null);
   const prdCasHandlersRef = useRef<{
     getRetryRequest: (latest: PrdDocumentResponseV2) => {
@@ -156,10 +162,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       localSummary: string;
       applySaved: (updated: PrdDocumentResponseV2) => void;
     };
-    adoptServer: () => void;
+    adoptServer: (latest: PrdDocumentResponseV2) => void;
   } | null>(null);
-  const casPendingOnSavedTaskRef = useRef<((updated: TaskInspectionResponseV2) => void) | null>(null);
-  const casPendingOnSavedPrdRef = useRef<((updated: PrdDocumentResponseV2) => void) | null>(null);
 
   const errorMessage =
     errors.catalog ?? errors.snapshot ?? errors.right ?? errors.bundles ?? errors.inbox ?? null;
@@ -453,7 +457,10 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       modalEpochRef.current += 1;
       loadedSnapshotRepoIdRef.current = null;
       loadedRightKeyRef.current = null;
+      saveSeqRef.current += 1;
+      casEpochRef.current += 1;
       modalBusyRef.current = false;
+      savingRevisionRef.current = false;
       setSnapshot(null);
       setSnapshotLoading(true);
       setSelectedPrdId(null);
@@ -504,9 +511,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     pendingJumpRef.current = null;
     rightSeqRef.current += 1;
     previewSeqRef.current += 1;
+    saveSeqRef.current += 1;
+    casEpochRef.current += 1;
+    savingRevisionRef.current = false;
     loadedRightKeyRef.current = null;
     casLatestTaskRef.current = null;
     casLatestPrdRef.current = null;
+    setSavingRevision(false);
     setCasConflict(null);
     setNoticeBanner(null);
     setSelectedPrdId(prdId);
@@ -517,6 +528,10 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   }, []);
 
   const handleOpenPrdEditor = useCallback((prdId: string) => {
+    saveSeqRef.current += 1;
+    casEpochRef.current += 1;
+    savingRevisionRef.current = false;
+    setSavingRevision(false);
     setNoticeBanner(null);
     setCasConflict(null);
     setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
@@ -524,6 +539,10 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   }, []);
 
   const handleSelectTask = useCallback((task: TaskEntry) => {
+    saveSeqRef.current += 1;
+    casEpochRef.current += 1;
+    savingRevisionRef.current = false;
+    setSavingRevision(false);
     setNoticeBanner(null);
     setCasConflict(null);
     setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
@@ -535,6 +554,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setNoticeBanner(null);
       if (repoId === selectedRepoId) {
         pendingJumpRef.current = null;
+        saveSeqRef.current += 1;
+        casEpochRef.current += 1;
+        savingRevisionRef.current = false;
+        setSavingRevision(false);
+        setCasConflict(null);
         setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
         setSelectedPrdId(prdId);
         setRightMode({ kind: "task", prdId, taskId });
@@ -552,6 +576,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setNoticeBanner(null);
       if (repoId === selectedRepoId) {
         pendingJumpRef.current = null;
+        saveSeqRef.current += 1;
+        casEpochRef.current += 1;
+        savingRevisionRef.current = false;
+        setSavingRevision(false);
+        setCasConflict(null);
         setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
         setSelectedPrdId(prdId);
         setRightMode({ kind: "prd", prdId });
@@ -696,8 +725,10 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             confirmed: true,
           });
           if (confirmEpoch === modalEpochRef.current) {
-            const key = `${pendingModal.repoId}:${pendingModal.prdId}:${pendingModal.taskId}`;
-            setExecutionByTaskKey((prev) => ({ ...prev, [key]: metaRes }));
+            setExecutionMetadataByRepoId((prev) => ({
+              ...prev,
+              [pendingModal.repoId]: metaRes,
+            }));
           }
         }
         if (confirmEpoch !== modalEpochRef.current) {
@@ -799,7 +830,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             preview,
           });
         } else {
-          const taskVersion = parsedSnapshot?.versions[taskKey] ?? "0".repeat(64);
+          const taskVersion = parsedSnapshot?.versions[taskKey];
+          if (!taskVersion) {
+            setNoticeBanner(
+              `Task ${taskInspection.task_id} is missing a current workflow version token; refresh and retry.`,
+            );
+            return;
+          }
           const preview = await client.previewExecution(repoId, {
             operation,
             prd_id: taskInspection.prd_id,
@@ -837,16 +874,21 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       localSummary: string,
     ) => {
       const repoId = selectedRepoId;
-      if (!repoId || !taskInspection) {
+      if (!repoId || !taskInspection || savingRevisionRef.current) {
         return;
       }
       const { prd_id: prdId, task_id: taskId } = taskInspection;
+      const targetKey = `${repoId}:task:${prdId}:${taskId}`;
+      const saveSeq = ++saveSeqRef.current;
+      savingRevisionRef.current = true;
       setSavingRevision(true);
       setNoticeBanner(null);
-      casPendingOnSavedTaskRef.current = onSaved;
       try {
         const updated = await client.reviseTask(repoId, prdId, taskId, request);
-        loadedRightKeyRef.current = `${repoId}:task:${prdId}:${taskId}`;
+        if (saveSeq !== saveSeqRef.current || loadedRightKeyRef.current !== targetKey) {
+          return;
+        }
+        savingRevisionRef.current = false;
         setTaskInspection(updated);
         setSavingRevision(false);
         setCasConflict(null);
@@ -854,15 +896,21 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSaved(updated);
         setRefreshTick((t) => t + 1);
       } catch (err) {
+        if (saveSeq !== saveSeqRef.current || loadedRightKeyRef.current !== targetKey) {
+          return;
+        }
+        savingRevisionRef.current = false;
         setSavingRevision(false);
         if (err instanceof ApiV2ClientError && err.status === 409) {
           casLatestTaskRef.current = null;
+          casEpochRef.current += 1;
           setCasConflict({
             targetKind: "task",
             targetLabel: `${prdId}:${taskId}`,
             code: err.code,
             message: err.message,
             attemptedRevision: request.expected_revision,
+            reloaded: false,
             localPreview: localSummary,
           });
         } else {
@@ -880,16 +928,21 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       localSummary: string,
     ) => {
       const repoId = selectedRepoId;
-      if (!repoId || !prdDocument) {
+      if (!repoId || !prdDocument || savingRevisionRef.current) {
         return;
       }
       const prdId = prdDocument.prd_id;
+      const targetKey = `${repoId}:prd:${prdId}`;
+      const saveSeq = ++saveSeqRef.current;
+      savingRevisionRef.current = true;
       setSavingRevision(true);
       setNoticeBanner(null);
-      casPendingOnSavedPrdRef.current = onSaved;
       try {
         const updated = await client.revisePrd(repoId, prdId, request);
-        loadedRightKeyRef.current = `${repoId}:prd:${prdId}`;
+        if (saveSeq !== saveSeqRef.current || loadedRightKeyRef.current !== targetKey) {
+          return;
+        }
+        savingRevisionRef.current = false;
         setPrdDocument(updated);
         setSavingRevision(false);
         setCasConflict(null);
@@ -897,15 +950,21 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSaved(updated);
         setRefreshTick((t) => t + 1);
       } catch (err) {
+        if (saveSeq !== saveSeqRef.current || loadedRightKeyRef.current !== targetKey) {
+          return;
+        }
+        savingRevisionRef.current = false;
         setSavingRevision(false);
         if (err instanceof ApiV2ClientError && err.status === 409) {
           casLatestPrdRef.current = null;
+          casEpochRef.current += 1;
           setCasConflict({
             targetKind: "prd",
             targetLabel: `PRD:${prdId}`,
             code: err.code,
             message: err.message,
             attemptedRevision: request.expected_revision,
+            reloaded: false,
             localPreview: localSummary,
           });
         } else {
@@ -920,35 +979,67 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     if (!selectedRepoId || !casConflict) {
       return;
     }
+    const repoId = selectedRepoId;
+    const reloadEpoch = casEpochRef.current;
     setCasLoading(true);
     try {
       if (casConflict.targetKind === "task" && taskInspection) {
+        const targetKey = `${repoId}:task:${taskInspection.prd_id}:${taskInspection.task_id}`;
         const latest = await client.getTaskInspection(
-          selectedRepoId,
+          repoId,
           taskInspection.prd_id,
           taskInspection.task_id,
         );
+        if (casEpochRef.current !== reloadEpoch || loadedRightKeyRef.current !== targetKey) {
+          return;
+        }
         casLatestTaskRef.current = latest;
-        const serverTitle =
-          typeof latest.task.title === "string" ? latest.task.title : latest.task_id;
-        const serverDesc =
-          typeof latest.task.description === "string" ? latest.task.description : "";
+        const t = latest.task;
+        const acList = Array.isArray(t.acceptance_criteria)
+          ? t.acceptance_criteria.filter((x): x is string => typeof x === "string")
+          : [];
+        const verRec =
+          t.verification && typeof t.verification === "object" && !Array.isArray(t.verification)
+            ? (t.verification as Record<string, unknown>)
+            : null;
+        const cmdList = Array.isArray(verRec?.commands)
+          ? verRec.commands.filter((x): x is string => typeof x === "string")
+          : [];
+        const fileList = Array.isArray(t.likely_files)
+          ? t.likely_files.filter((x): x is string => typeof x === "string")
+          : [];
+        const serverSummary = [
+          `Title: ${typeof t.title === "string" ? t.title : latest.task_id}`,
+          `Priority: ${typeof t.priority === "string" ? t.priority : "medium"}`,
+          `Description:\n${typeof t.description === "string" ? t.description : ""}`,
+          `Acceptance Criteria:\n${acList.join("\n")}`,
+          `Verification Commands:\n${cmdList.join("\n")}`,
+          `Likely Files:\n${fileList.join("\n")}`,
+        ].join("\n\n");
         setCasConflict((prev) =>
           prev
             ? {
                 ...prev,
+                reloaded: true,
+                serverEditable: latest.editable,
                 latestRevision: latest.revision,
-                serverPreview: `${serverTitle}\n\n${serverDesc}`,
+                serverPreview: serverSummary,
               }
             : null,
         );
       } else if (casConflict.targetKind === "prd" && prdDocument) {
-        const latest = await client.getPrdDocument(selectedRepoId, prdDocument.prd_id);
+        const targetKey = `${repoId}:prd:${prdDocument.prd_id}`;
+        const latest = await client.getPrdDocument(repoId, prdDocument.prd_id);
+        if (casEpochRef.current !== reloadEpoch || loadedRightKeyRef.current !== targetKey) {
+          return;
+        }
         casLatestPrdRef.current = latest;
         setCasConflict((prev) =>
           prev
             ? {
                 ...prev,
+                reloaded: true,
+                serverEditable: latest.content_available,
                 latestRevision: latest.revision,
                 serverPreview: latest.markdown ?? "",
               }
@@ -956,10 +1047,15 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         );
       }
     } catch (err) {
+      if (casEpochRef.current !== reloadEpoch) {
+        return;
+      }
       setNoticeBanner(formatError(err, "Failed to reload latest server state."));
       setCasConflict(null);
     } finally {
-      setCasLoading(false);
+      if (casEpochRef.current === reloadEpoch) {
+        setCasLoading(false);
+      }
     }
   }, [client, selectedRepoId, casConflict, taskInspection, prdDocument]);
 
@@ -968,11 +1064,13 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       return;
     }
     if (casConflict.targetKind === "task" && casLatestTaskRef.current) {
-      setTaskInspection(casLatestTaskRef.current);
-      taskCasHandlersRef.current?.adoptServer();
+      const latest = casLatestTaskRef.current;
+      setTaskInspection(latest);
+      taskCasHandlersRef.current?.adoptServer(latest);
     } else if (casConflict.targetKind === "prd" && casLatestPrdRef.current) {
-      setPrdDocument(casLatestPrdRef.current);
-      prdCasHandlersRef.current?.adoptServer();
+      const latest = casLatestPrdRef.current;
+      setPrdDocument(latest);
+      prdCasHandlersRef.current?.adoptServer(latest);
     }
     setCasConflict(null);
     setRefreshTick((t) => t + 1);
@@ -1226,6 +1324,34 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       />
     );
 
+  const handleRegisterTaskCasHandlers = useCallback(
+    (handlers: {
+      getRetryRequest: (latest: TaskInspectionResponseV2) => {
+        request: TaskReviseRequestV2;
+        localSummary: string;
+        applySaved: (updated: TaskInspectionResponseV2) => void;
+      };
+      adoptServer: (latest: TaskInspectionResponseV2) => void;
+    } | null) => {
+      taskCasHandlersRef.current = handlers;
+    },
+    [],
+  );
+
+  const handleRegisterPrdCasHandlers = useCallback(
+    (handlers: {
+      getRetryRequest: (latest: PrdDocumentResponseV2) => {
+        request: PrdReviseRequestV2;
+        localSummary: string;
+        applySaved: (updated: PrdDocumentResponseV2) => void;
+      };
+      adoptServer: (latest: PrdDocumentResponseV2) => void;
+    } | null) => {
+      prdCasHandlersRef.current = handlers;
+    },
+    [],
+  );
+
   const anyModalOpen = pendingModal !== null || casConflict !== null || paletteOpen;
 
   const currentExecutionKey =
@@ -1239,6 +1365,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         <p className="pane-muted">Loading details...</p>
       ) : taskInspection && selectedRepoId ? (
         <TaskEditor
+          key={`${selectedRepoId}:${taskInspection.prd_id}:${taskInspection.task_id}`}
           repositoryId={selectedRepoId}
           inspection={taskInspection}
           workflowEnabled={parsedSnapshot?.workflowEnabled ?? false}
@@ -1246,6 +1373,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           executionBusy={modalBusy}
           shortcutDisabled={anyModalOpen}
           executionStatus={currentExecutionKey ? (executionByTaskKey[currentExecutionKey] ?? null) : null}
+          capabilitiesStatus={executionMetadataByRepoId[selectedRepoId] ?? null}
           onSaveRevision={(req, onSaved, summary) => {
             void handleSaveTaskRevision(req, onSaved, summary);
           }}
@@ -1259,12 +1387,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           onPreviewCapabilities={(opts) => {
             void handleRequestExecution("metadata", opts);
           }}
-          onRegisterCasHandlers={(handlers) => {
-            taskCasHandlersRef.current = handlers;
-          }}
+          onRegisterCasHandlers={handleRegisterTaskCasHandlers}
         />
       ) : prdDocument && selectedRepoId ? (
         <PrdEditor
+          key={`${selectedRepoId}:${prdDocument.prd_id}`}
           repositoryId={selectedRepoId}
           prd={prdDocument}
           workflowEnabled={parsedSnapshot?.workflowEnabled ?? false}
@@ -1276,9 +1403,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           onRequestPrdAction={(actionReq) => {
             void handleRequestPrdAction(actionReq);
           }}
-          onRegisterCasHandlers={(handlers) => {
-            prdCasHandlersRef.current = handlers;
-          }}
+          onRegisterCasHandlers={handleRegisterPrdCasHandlers}
         />
       ) : (
         <div>

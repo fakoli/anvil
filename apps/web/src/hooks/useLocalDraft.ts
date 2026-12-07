@@ -132,7 +132,7 @@ export function useLocalDraft<T>({
       return;
     }
 
-    if (prevServerRevisionRef.current !== serverRevision) {
+    if (prevServerRevisionRef.current !== serverRevision || !stored) {
       prevServerRevisionRef.current = serverRevision;
       if (!stored) {
         valueRef.current = serverValue;
@@ -173,6 +173,8 @@ export function useLocalDraft<T>({
 
   const discardDraft = useCallback(() => {
     removeStoredDraft(storageKey);
+    valueRef.current = serverValueRef.current;
+    baseRevisionRef.current = serverRevision;
     setLocalValue(serverValueRef.current);
     setHasSavedDraft(false);
     setDraftBaseRevision(serverRevision);
@@ -181,6 +183,8 @@ export function useLocalDraft<T>({
   const markSavedRevision = useCallback(
     (newRevision: number, savedValue: T) => {
       removeStoredDraft(storageKey);
+      valueRef.current = savedValue;
+      baseRevisionRef.current = newRevision;
       prevServerRevisionRef.current = newRevision;
       setLocalValue(savedValue);
       setHasSavedDraft(false);
