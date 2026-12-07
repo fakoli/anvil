@@ -40,16 +40,21 @@ from anvil.web import (
 
 from .models import (
     ApiV2Error,
+    BundleCheckpointOutcomeV2,
+    BundleCreateOutcomeV2,
     ClaimRenewOutcomeV2,
     LlmProviderNameV2,
     LlmReasoningEffortV2,
     LlmTierNameV2,
+    PlanOutcomeV2,
+    ReviewTasksOutcomeV2,
     SettingsPreviewResponseV2,
     SettingsUpdateOutcomeV2,
 )
 from .reads import (
     _MAX_GLOBAL_CONFIG_BYTES,
     _read_global_config_state,
+    _redact_nested,
     _sanitize_error_message,
     build_global_settings,
     build_prd_document,
@@ -73,6 +78,21 @@ _PRD_CREATE_RE = re.compile(
 )
 _PRD_ACTION_RE = re.compile(
     r"^/api/v2/repositories/([0-9a-f]{24})/prds/([^/]+)/actions/(preview|confirm)$"
+)
+_SCORE_ACTION_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/score/(preview|confirm)$"
+)
+_PLAN_ACTION_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/plan/(preview|confirm)$"
+)
+_REVIEW_TASKS_ACTION_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/review-tasks/(preview|confirm)$"
+)
+_BUNDLE_CREATE_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/bundles/create/(preview|confirm)$"
+)
+_BUNDLE_CHECKPOINT_RE = re.compile(
+    r"^/api/v2/repositories/([0-9a-f]{24})/bundles/([^/]+)/checkpoint/(preview|confirm)$"
 )
 _BUNDLE_CLAIM_RE = re.compile(
     r"^/api/v2/repositories/([0-9a-f]{24})/bundles/([^/]+)/claim/(preview|confirm)$"
@@ -114,6 +134,7 @@ _NOT_FOUND_CODES = frozenset(
         "prd_not_found",
         "bundle_not_found",
         "decision_not_found",
+        "job_not_found",
         "not_found",
     }
 )
@@ -249,6 +270,22 @@ def _check_no_control_chars(value: str, field_name: str) -> str:
     return value
 
 
+def _validate_model_id_value(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("-")
+        or "://" in cleaned
+        or cleaned.lower().startswith(_FORBIDDEN_MODEL_PREFIXES)
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned)
+    ):
+        raise ValueError("Invalid llm_model identifier.")
+    _reject_secret_literal(cleaned, "llm_model")
+    return cleaned
+
+
 class SettingsUpdatePreviewRequestV2(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -271,19 +308,7 @@ class SettingsUpdatePreviewRequestV2(BaseModel):
     @field_validator("llm_model")
     @classmethod
     def validate_llm_model(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        cleaned = value.strip()
-        if (
-            not cleaned
-            or cleaned.startswith("-")
-            or "://" in cleaned
-            or cleaned.lower().startswith(_FORBIDDEN_MODEL_PREFIXES)
-            or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in cleaned)
-        ):
-            raise ValueError("Invalid llm_model identifier.")
-        _reject_secret_literal(cleaned, "llm_model")
-        return cleaned
+        return _validate_model_id_value(value)
 
     @field_validator("custom_api_key_env")
     @classmethod
@@ -493,6 +518,331 @@ class PrdCreateConfirmRequestV2(BaseModel):
         return value
 
 
+def _validate_safe_scope_prd_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    _check_no_control_chars(value, "prd_id")
+    if ":" in value or ".." in value or "/" in value or "\\" in value:
+        raise ValueError("Invalid prd_id identifier.")
+    try:
+        return validate_prd_id(value)
+    except PrdSourceIngestError as exc:
+        raise ValueError("Invalid prd_id identifier.") from exc
+
+
+def _validate_safe_task_ref(value: str | None) -> str | None:
+    if value is None:
+        return None
+    _check_no_control_chars(value, "task_id")
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or any(ch.isspace() for ch in cleaned)
+        or ".." in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+    ):
+        raise ValueError("Invalid task_id identifier.")
+    return cleaned
+
+
+class ScorePreviewRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    prd_id: str | None = Field(default=None, min_length=1, max_length=128)
+    all_prds: bool = False
+    task_id: str | None = Field(default=None, min_length=1, max_length=256)
+    rescore: bool = False
+    use_llm: bool = False
+    provider: LlmProviderNameV2 | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    reasoning_effort: LlmReasoningEffortV2 | None = None
+
+    @field_validator("prd_id")
+    @classmethod
+    def validate_prd_id_field(cls, value: str | None) -> str | None:
+        return _validate_safe_scope_prd_id(value)
+
+    @field_validator("task_id")
+    @classmethod
+    def validate_task_id_field(cls, value: str | None) -> str | None:
+        return _validate_safe_task_ref(value)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model_field(cls, value: str | None) -> str | None:
+        return _validate_model_id_value(value)
+
+    @model_validator(mode="after")
+    def validate_score_options(self) -> ScorePreviewRequestV2:
+        if self.all_prds and self.prd_id is not None:
+            raise ValueError("prd_id and all_prds are mutually exclusive.")
+        if self.all_prds and self.task_id is not None:
+            raise ValueError("task_id cannot be combined with all_prds.")
+        if not self.use_llm and any(
+            v is not None for v in (self.provider, self.model, self.reasoning_effort)
+        ):
+            raise ValueError("provider, model, and reasoning_effort require use_llm=True.")
+        return self
+
+
+class ScoreConfirmRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preview_id: str = Field(min_length=32, max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmed_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
+class PlanPreviewRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    prd_id: str | None = Field(default=None, min_length=1, max_length=128)
+    expected_prd_revision: int | None = Field(default=None, ge=1)
+    expected_source_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    use_llm: bool = False
+    no_llm: bool = True
+    provider: LlmProviderNameV2 | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=256)
+    reasoning_effort: LlmReasoningEffortV2 | None = None
+    prune_force: bool = False
+    propose_bundles: bool = False
+    acknowledge_bundle_limits: bool = False
+
+    @field_validator("prd_id")
+    @classmethod
+    def validate_prd_id_field(cls, value: str | None) -> str | None:
+        return _validate_safe_scope_prd_id(value)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model_field(cls, value: str | None) -> str | None:
+        return _validate_model_id_value(value)
+
+    @model_validator(mode="after")
+    def validate_plan_options(self) -> PlanPreviewRequestV2:
+        if self.use_llm and "no_llm" not in self.model_fields_set:
+            self.no_llm = False
+        if self.use_llm and self.no_llm:
+            raise ValueError("use_llm and no_llm are mutually exclusive.")
+        if self.acknowledge_bundle_limits and not self.propose_bundles:
+            raise ValueError("acknowledge_bundle_limits requires propose_bundles=True.")
+        if (
+            not self.use_llm
+            and self.no_llm
+            and any(v is not None for v in (self.provider, self.model, self.reasoning_effort))
+        ):
+            raise ValueError(
+                "provider, model, and reasoning_effort require use_llm=True or no_llm=False."
+            )
+        return self
+
+
+class PlanConfirmRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preview_id: str = Field(min_length=32, max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmed_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
+class ReviewTasksPreviewRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    prd_id: str | None = Field(default=None, min_length=1, max_length=128)
+    all_prds: bool = False
+    task_ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
+
+    @field_validator("prd_id")
+    @classmethod
+    def validate_prd_id_field(cls, value: str | None) -> str | None:
+        return _validate_safe_scope_prd_id(value)
+
+    @field_validator("task_ids")
+    @classmethod
+    def validate_task_ids_field(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        for item in value:
+            validated = _validate_safe_task_ref(item)
+            assert validated is not None
+            cleaned.append(validated)
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_review_scope(self) -> ReviewTasksPreviewRequestV2:
+        if self.all_prds and self.prd_id is not None:
+            raise ValueError("prd_id and all_prds are mutually exclusive.")
+        return self
+
+
+class ReviewTasksConfirmRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preview_id: str = Field(min_length=32, max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmed_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
+class BundleCreatePreviewRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    bundle_id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$", min_length=1, max_length=128)
+    prd_id: str = Field(default="default", min_length=1, max_length=128)
+    task_ids: list[str] = Field(min_length=1, max_length=500)
+    coordinator: str | None = Field(default=None, min_length=1, max_length=256)
+    max_tasks: int = Field(default=12, ge=1, le=500)
+    max_serial_stages: int = Field(default=6, ge=1, le=500)
+    max_reviews: int = Field(default=3, ge=1, le=20)
+    max_rereviews: int = Field(default=1, ge=0, le=20)
+    required_angles: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("bundle_id")
+    @classmethod
+    def validate_bundle_id_field(cls, value: str) -> str:
+        if ".." in value:
+            raise ValueError("Invalid bundle_id identifier.")
+        return value
+
+    @field_validator("prd_id")
+    @classmethod
+    def validate_prd_id_field(cls, value: str) -> str:
+        validated = _validate_safe_scope_prd_id(value)
+        assert validated is not None
+        return validated
+
+    @field_validator("task_ids")
+    @classmethod
+    def validate_task_ids_field(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            validated = _validate_safe_task_ref(item)
+            assert validated is not None
+            cleaned.append(validated)
+        if len(set(cleaned)) != len(cleaned):
+            raise ValueError("task_ids cannot contain duplicates.")
+        return cleaned
+
+    @field_validator("coordinator")
+    @classmethod
+    def validate_coordinator_field(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            canonical = canonicalize_new_actor(value)
+        except ActorIdentityError as exc:
+            raise ValueError(str(exc)) from exc
+        _reject_secret_literal(canonical, "coordinator")
+        return canonical
+
+    @field_validator("required_angles")
+    @classmethod
+    def validate_angles_field(cls, value: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in value:
+            _check_no_control_chars(item, "required_angles")
+            stripped = item.strip()
+            if not stripped or len(stripped) > 128:
+                raise ValueError("Invalid required_angles entry.")
+            _reject_secret_literal(stripped, "required_angles")
+            cleaned.append(stripped)
+        return cleaned
+
+
+class BundleCreateConfirmRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preview_id: str = Field(min_length=32, max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmed_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
+class BundleCheckpointPreviewRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    bundle_id: str | None = Field(default=None, min_length=1, max_length=128)
+    commit_sha: str | None = Field(default=None, min_length=1, max_length=128)
+    pr_url: str | None = Field(default=None, min_length=1, max_length=2048)
+
+    @field_validator("commit_sha")
+    @classmethod
+    def validate_commit_sha(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _check_no_control_chars(value, "commit_sha")
+        cleaned = value.strip()
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            raise ValueError("Invalid commit_sha.")
+        _reject_secret_literal(cleaned, "commit_sha")
+        return cleaned
+
+    @field_validator("pr_url")
+    @classmethod
+    def validate_pr_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        _check_no_control_chars(value, "pr_url")
+        cleaned = value.strip()
+        if not cleaned or any(ch.isspace() for ch in cleaned):
+            raise ValueError("Invalid pr_url.")
+        _reject_secret_literal(cleaned, "pr_url")
+        parsed = urlparse(cleaned)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or "@" in parsed.netloc
+        ):
+            raise ValueError("pr_url must be an http:// or https:// URL without credentials.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def require_delivery_ref(self) -> BundleCheckpointPreviewRequestV2:
+        if not self.commit_sha and not self.pr_url:
+            raise ValueError("commit_sha or pr_url is required.")
+        return self
+
+
+class BundleCheckpointConfirmRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    preview_id: str = Field(min_length=32, max_length=128)
+    confirmed: Literal[True]
+
+    @field_validator("confirmed", mode="before")
+    @classmethod
+    def require_confirmed_true(cls, value: Any) -> Any:
+        if value is not True:
+            raise ValueError("Explicit confirmation is required")
+        return value
+
+
 def _status_for_web_error(code: str) -> int:
     if code == "busy":
         return 503
@@ -589,6 +939,8 @@ def dispatch_api_v2_post(
     preview_lock: threading.Lock,
     retain_inspection: Callable[[Repository, dict[str, Any]], str],
     inspection_binding: Callable[[Repository, str], dict[str, Any]],
+    score_jobs: Any = None,
+    score_worker: Callable[[Repository, str, dict[str, Any]], dict[str, Any]] | None = None,
 ) -> None:
     """Handle one authenticated, CSRF-verified POST request targeting /api/v2/..."""
     forbidden_paths: tuple[str, ...] = ()
@@ -1082,6 +1434,225 @@ def dispatch_api_v2_post(
                         "PRD action was dispatched, but the updated document could not be "
                         "confirmed. Refresh before retrying.",
                     ) from exc
+        elif (match := _SCORE_ACTION_RE.fullmatch(request_path)) is not None:
+            repository = lookup_writable_repo(match[1])
+            phase = match[2]
+            if phase == "preview":
+                score_prev = ScorePreviewRequestV2.model_validate_json(raw_body)
+                result = action_worker(
+                    repository,
+                    actor,
+                    "score_preview",
+                    score_prev.model_dump(exclude_none=True),
+                )
+                binding = result.pop("binding")
+                result["preview_id"] = _store_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    repository=repository,
+                    binding=binding,
+                )
+                response_bytes = json.dumps(result).encode("utf-8")
+            else:
+                score_conf = ScoreConfirmRequestV2.model_validate_json(raw_body)
+                binding = _pop_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    preview_id=score_conf.preview_id,
+                    repository=repository,
+                    expected_kinds={"score"},
+                )
+                if score_jobs is None:
+                    raise WebError("busy", "Background score dispatcher is unavailable.")
+                runner = score_worker or (
+                    lambda repo, op_actor, req: action_worker(repo, op_actor, "score_execute", req)
+                )
+                job_status = score_jobs.submit(
+                    repository=repository,
+                    actor=actor,
+                    binding=binding,
+                    runner=lambda repo, op_actor, b: runner(repo, op_actor, {"binding": b}),
+                )
+                response_bytes = job_status.model_dump_json().encode("utf-8")
+                status_code = 202
+        elif (match := _PLAN_ACTION_RE.fullmatch(request_path)) is not None:
+            repository = lookup_writable_repo(match[1])
+            phase = match[2]
+            if phase == "preview":
+                plan_prev = PlanPreviewRequestV2.model_validate_json(raw_body)
+                result = action_worker(
+                    repository,
+                    actor,
+                    "plan_preview",
+                    plan_prev.model_dump(exclude_none=True),
+                )
+                binding = result.pop("binding")
+                result["preview_id"] = _store_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    repository=repository,
+                    binding=binding,
+                )
+                response_bytes = json.dumps(result).encode("utf-8")
+            else:
+                plan_conf = PlanConfirmRequestV2.model_validate_json(raw_body)
+                binding = _pop_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    preview_id=plan_conf.preview_id,
+                    repository=repository,
+                    expected_kinds={"plan"},
+                )
+                result = _redact_nested(
+                    action_worker(
+                        repository,
+                        actor,
+                        "plan_execute",
+                        {"binding": binding},
+                    ),
+                    forbidden_paths=(repository.root,),
+                )
+                response_bytes = (
+                    PlanOutcomeV2.model_validate(result).model_dump_json().encode("utf-8")
+                )
+        elif (match := _REVIEW_TASKS_ACTION_RE.fullmatch(request_path)) is not None:
+            repository = lookup_writable_repo(match[1])
+            phase = match[2]
+            if phase == "preview":
+                rt_prev = ReviewTasksPreviewRequestV2.model_validate_json(raw_body)
+                result = action_worker(
+                    repository,
+                    actor,
+                    "review_tasks_preview",
+                    rt_prev.model_dump(exclude_none=True),
+                )
+                binding = result.pop("binding")
+                result["preview_id"] = _store_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    repository=repository,
+                    binding=binding,
+                )
+                response_bytes = json.dumps(result).encode("utf-8")
+            else:
+                rt_conf = ReviewTasksConfirmRequestV2.model_validate_json(raw_body)
+                binding = _pop_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    preview_id=rt_conf.preview_id,
+                    repository=repository,
+                    expected_kinds={"review_tasks"},
+                )
+                result = _redact_nested(
+                    action_worker(
+                        repository,
+                        actor,
+                        "review_tasks_execute",
+                        {"binding": binding},
+                    ),
+                    forbidden_paths=(repository.root,),
+                )
+                response_bytes = (
+                    ReviewTasksOutcomeV2.model_validate(result)
+                    .model_dump_json()
+                    .encode("utf-8")
+                )
+        elif (match := _BUNDLE_CREATE_RE.fullmatch(request_path)) is not None:
+            repository = lookup_writable_repo(match[1])
+            phase = match[2]
+            if phase == "preview":
+                bc_prev = BundleCreatePreviewRequestV2.model_validate_json(raw_body)
+                result = action_worker(
+                    repository,
+                    actor,
+                    "bundle_create_preview",
+                    bc_prev.model_dump(exclude_none=True),
+                )
+                binding = result.pop("binding")
+                result["preview_id"] = _store_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    repository=repository,
+                    binding=binding,
+                )
+                response_bytes = json.dumps(result).encode("utf-8")
+            else:
+                bc_conf = BundleCreateConfirmRequestV2.model_validate_json(raw_body)
+                binding = _pop_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    preview_id=bc_conf.preview_id,
+                    repository=repository,
+                    expected_kinds={"bundle_create"},
+                )
+                result = action_worker(
+                    repository,
+                    actor,
+                    "bundle_create_execute",
+                    {"binding": binding},
+                )
+                result = {
+                    **result,
+                    "bundle": _redact_nested(
+                        result.get("bundle"), forbidden_paths=(repository.root,)
+                    ),
+                    "execution_plan": _redact_nested(
+                        result.get("execution_plan"), forbidden_paths=(repository.root,)
+                    ),
+                }
+                response_bytes = (
+                    BundleCreateOutcomeV2.model_validate(result)
+                    .model_dump_json()
+                    .encode("utf-8")
+                )
+        elif (match := _BUNDLE_CHECKPOINT_RE.fullmatch(request_path)) is not None:
+            repository = lookup_writable_repo(match[1])
+            bundle_id = _validate_bundle_id(match[2])
+            phase = match[3]
+            if phase == "preview":
+                cp_prev = BundleCheckpointPreviewRequestV2.model_validate_json(raw_body)
+                if cp_prev.bundle_id is not None and cp_prev.bundle_id != bundle_id:
+                    raise ApiV2Error(
+                        "invalid_request",
+                        "Body bundle_id does not match URL bundle_id.",
+                        status_code=400,
+                    )
+                result = action_worker(
+                    repository,
+                    actor,
+                    "bundle_checkpoint_preview",
+                    {"bundle_id": bundle_id, **cp_prev.model_dump(exclude_none=True)},
+                )
+                binding = result.pop("binding")
+                result["preview_id"] = _store_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    repository=repository,
+                    binding=binding,
+                )
+                response_bytes = json.dumps(result).encode("utf-8")
+            else:
+                cp_conf = BundleCheckpointConfirmRequestV2.model_validate_json(raw_body)
+                binding = _pop_preview(
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    preview_id=cp_conf.preview_id,
+                    repository=repository,
+                    expected_kinds={"bundle_checkpoint"},
+                )
+                if binding.get("bundle_id") != bundle_id:
+                    raise WebError("preview_kind_mismatch", "Preview does not match this bundle.")
+                result = action_worker(
+                    repository,
+                    actor,
+                    "bundle_checkpoint_execute",
+                    {"binding": binding},
+                )
+                response_bytes = (
+                    BundleCheckpointOutcomeV2.model_validate(result)
+                    .model_dump_json()
+                    .encode("utf-8")
+                )
         elif (match := _BUNDLE_CLAIM_RE.fullmatch(request_path)) is not None:
             repository = lookup_writable_repo(match[1])
             bundle_id = _validate_bundle_id(match[2])

@@ -11,6 +11,8 @@ from .models import (
     API_V2_VERSION,
     ActiveClaimSummaryV2,
     ApiV2Error,
+    BundleCheckpointOutcomeV2,
+    BundleCreateOutcomeV2,
     BundlesResponseV2,
     CatalogResponseV2,
     ClaimRenewOutcomeV2,
@@ -26,8 +28,14 @@ from .models import (
     InboxSummaryV2,
     InboxTaskItemV2,
     MergeCheckResponseV2,
+    PlanOutcomeV2,
     PrdDocumentResponseV2,
     RepositorySnapshotResponseV2,
+    ReviewTaskBlockedItemV2,
+    ReviewTasksOutcomeV2,
+    ScoreExpansionCandidateV2,
+    ScoreJobListResponseV2,
+    ScoreJobStatusV2,
     TaskInspectionResponseV2,
 )
 from .reads import (
@@ -40,6 +48,7 @@ from .reads import (
     build_repository_snapshot,
     build_task_inspection,
 )
+from .score_jobs import ScoreJobManager
 from .server import dispatch_api_v2_get
 from .sse import FrontierTracker, format_sse_event, stream_sse_events
 from .writes import dispatch_api_v2_post
@@ -48,6 +57,8 @@ __all__ = [
     "API_V2_VERSION",
     "ActiveClaimSummaryV2",
     "ApiV2Error",
+    "BundleCheckpointOutcomeV2",
+    "BundleCreateOutcomeV2",
     "BundlesResponseV2",
     "CatalogResponseV2",
     "ClaimRenewOutcomeV2",
@@ -64,8 +75,15 @@ __all__ = [
     "InboxSummaryV2",
     "InboxTaskItemV2",
     "MergeCheckResponseV2",
+    "PlanOutcomeV2",
     "PrdDocumentResponseV2",
     "RepositorySnapshotResponseV2",
+    "ReviewTaskBlockedItemV2",
+    "ReviewTasksOutcomeV2",
+    "ScoreExpansionCandidateV2",
+    "ScoreJobListResponseV2",
+    "ScoreJobManager",
+    "ScoreJobStatusV2",
     "TaskInspectionResponseV2",
     "build_bundles",
     "build_catalog",

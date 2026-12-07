@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -2350,3 +2352,530 @@ def test_claim_renew_and_create_prd_preview_confirm_contracts(
         )
         assert st_own == 409 and isinstance(err_own, dict)
         assert err_own["error"]["code"] == "claim_not_owned"
+
+
+def _read_sse_frame(
+    sock: socket.socket,
+    buf: bytearray,
+    *,
+    timeout: float = 5.0,
+) -> tuple[str, str | None, dict[str, Any]]:
+    sock.settimeout(timeout)
+    while b"\n\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise AssertionError("SSE stream closed before next frame")
+        buf.extend(chunk)
+    raw_frame, _, rest = buf.partition(b"\n\n")
+    buf[:] = rest
+    event_name = "message"
+    event_id: str | None = None
+    data_lines: list[str] = []
+    for line in raw_frame.decode("utf-8").splitlines():
+        if line.startswith(":"):
+            continue
+        if line.startswith("event: "):
+            event_name = line[len("event: ") :]
+        elif line.startswith("id: "):
+            event_id = line[len("id: ") :]
+        elif line.startswith("data: "):
+            data_lines.append(line[len("data: ") :])
+    if not data_lines:
+        return _read_sse_frame(sock, buf, timeout=timeout)
+    return event_name, event_id, json.loads("\n".join(data_lines))
+
+
+def test_overseer_plan_review_tasks_and_bundles_preview_confirm_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    state_dir = env["state_dir"]
+
+    # Read-only server refuses all new endpoints with 405
+    with _running_v2_server(env["config_path"], allow_writes=False) as ro_srv:
+        for endpoint, payload in (
+            ("score/preview", {}),
+            ("plan/preview", {}),
+            ("review-tasks/preview", {}),
+            ("bundles/create/preview", {"bundle_id": "B001", "task_ids": ["T001"]}),
+            ("bundles/B001/checkpoint/preview", {"commit_sha": "abcdef1"}),
+        ):
+            st_ro, _ = _http_json(
+                ro_srv,
+                "POST",
+                f"/api/v2/repositories/{repo_id}/{endpoint}",
+                payload,
+            )
+            assert st_ro == 405, (endpoint, st_ro)
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # Validation failures (strict models, mutual exclusions, unsafe URLs)
+        for endpoint, bad_body in (
+            ("score/preview", {"prd_id": "default", "all_prds": True}),
+            ("score/preview", {"use_llm": False, "provider": "agy"}),
+            ("plan/preview", {"use_llm": True, "no_llm": True}),
+            ("plan/preview", {"acknowledge_bundle_limits": True}),
+            ("review-tasks/preview", {"prd_id": "default", "all_prds": True}),
+            ("bundles/create/preview", {"bundle_id": "B1", "task_ids": ["T1", "T1"]}),
+            ("bundles/B1/checkpoint/preview", {}),
+            ("bundles/B1/checkpoint/preview", {"pr_url": "https://user:pass@example.test/pr/1"}),
+        ):
+            st_bad, err_bad = _http_json(
+                server,
+                "POST",
+                f"/api/v2/repositories/{repo_id}/{endpoint}",
+                bad_body,
+                token=token,
+            )
+            assert st_bad == 400 and isinstance(err_bad, dict), (endpoint, bad_body, st_bad)
+            assert err_bad["error"]["code"] == "invalid_request"
+
+        # Seed a new campaign PRD with one ready-eligible task (T001) and one gate-blocked task (T002)
+        campaign_md = """# Project: Campaign Flow
+
+## Summary
+
+End-to-end overseer loop test campaign.
+
+## Goals
+
+- Complete overseer loop cleanly.
+
+## Requirements
+
+- R001: Support overseer loop.
+
+## Features
+
+### F001: Core Loop
+Overseer workflow.
+**Requirements:** R001
+
+## Tasks
+
+### T001: Ready-eligible task
+**Feature:** F001
+**Priority:** high
+**Likely files:** README.md
+
+Implement core loop endpoint.
+
+**Acceptance criteria:**
+- Endpoint returns 200.
+
+**Verification:**
+- `pytest -q`
+
+### T002: Blocked task without verification
+**Feature:** F001
+**Priority:** medium
+**Likely files:** docs/notes.md
+
+Draft task waiting for verification commands.
+
+**Acceptance criteria:**
+- Something measurable.
+"""
+        st_cp, prev_cp = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/preview",
+            {"prd_id": "campaign", "markdown": campaign_md},
+            token=token,
+        )
+        assert st_cp == 200 and isinstance(prev_cp, dict)
+        st_cc, doc_cc = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/create/confirm",
+            {"preview_id": prev_cp["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cc == 200 and isinstance(doc_cc, dict)
+        assert doc_cc["prd_id"] == "campaign"
+
+        # 1. Plan preview -> stale disk edit triggers 409 stale_preview on confirm
+        st_pp_stale, prev_plan_stale = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/plan/preview",
+            {"prd_id": "campaign"},
+            token=token,
+        )
+        assert st_pp_stale == 200 and isinstance(prev_plan_stale, dict)
+        prd_file = prd_source_path(state_dir, "campaign")
+        prd_file.write_text(campaign_md + "\n<!-- drifted -->\n", encoding="utf-8")
+        st_pc_stale, err_pc_stale = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/plan/confirm",
+            {"preview_id": prev_plan_stale["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_pc_stale == 409 and isinstance(err_pc_stale, dict)
+        assert err_pc_stale["error"]["code"] == "stale_preview"
+
+        # Plan preview with use_llm=True works without explicit no_llm=False
+        st_pp_llm, prev_plan_llm = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/plan/preview",
+            {"prd_id": "campaign", "use_llm": True, "provider": "agy"},
+            token=token,
+        )
+        assert st_pp_llm == 200 and isinstance(prev_plan_llm, dict)
+
+        # Fresh plan preview + confirm persists F001, T001, T002 cleanly with actor attribution
+        st_pp, prev_plan = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/plan/preview",
+            {"prd_id": "campaign", "propose_bundles": True},
+            token=token,
+        )
+        assert st_pp == 200 and isinstance(prev_plan, dict)
+        assert prev_plan["requires_confirmation"] is True
+        st_pc, plan_out = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/plan/confirm",
+            {"preview_id": prev_plan["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_pc == 200 and isinstance(plan_out, dict), plan_out
+        assert plan_out["ok"] is True
+        assert plan_out["prd_id"] == "campaign"
+        assert plan_out["features"] == 1
+        assert plan_out["tasks"] == 2
+        assert set(plan_out["promoted_to_drafted"]) == {"campaign:T001", "campaign:T002"}
+        assert isinstance(plan_out["bundle_plan"], dict)
+
+        # 2. Review-tasks preview + confirm promotes T001 to ready and reports T002 blocked
+        st_rtp, prev_rt = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/review-tasks/preview",
+            {"prd_id": "campaign"},
+            token=token,
+        )
+        assert st_rtp == 200 and isinstance(prev_rt, dict)
+        st_rtc, rt_out = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/review-tasks/confirm",
+            {"preview_id": prev_rt["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_rtc == 200 and isinstance(rt_out, dict), rt_out
+        assert rt_out["promoted_to_reviewed"] == ["campaign:T001"]
+        assert rt_out["promoted_to_ready"] == ["campaign:T001"]
+        assert len(rt_out["blocked"]) == 1
+        assert rt_out["blocked"][0]["task_id"] == "campaign:T002"
+        assert rt_out["prd_status_hint"] == "draft"
+
+        # 3. Bundles create preview + confirm
+        st_bcp, prev_bc = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/create/preview",
+            {"bundle_id": "B002", "prd_id": "campaign", "task_ids": ["T001"]},
+            token=token,
+        )
+        assert st_bcp == 200 and isinstance(prev_bc, dict), prev_bc
+        st_bcc, bc_out = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/create/confirm",
+            {"preview_id": prev_bc["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_bcc == 200 and isinstance(bc_out, dict), bc_out
+        assert bc_out["ok"] is True
+        assert bc_out["bundle"]["id"] == "B002"
+        assert bc_out["bundle"]["coordinator"] == "fakoli"
+        assert bc_out["bundle"]["task_ids"] == ["campaign:T001"]
+        assert bc_out["execution_plan"]["bundle_id"] == "B002"
+
+        # Duplicate bundle creation fails closed with 409 bundle_exists
+        st_bdup, err_bdup = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/create/preview",
+            {"bundle_id": "B002", "prd_id": "campaign", "task_ids": ["T001"]},
+            token=token,
+        )
+        assert st_bdup == 409 and isinstance(err_bdup, dict)
+        assert err_bdup["error"]["code"] == "bundle_exists"
+
+        # 4. Bundle checkpoint preview + confirm (URL/body mismatch -> 400)
+        st_bmis, err_bmis = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/B002/checkpoint/preview",
+            {"bundle_id": "B999", "commit_sha": "abc1234"},
+            token=token,
+        )
+        assert st_bmis == 400 and isinstance(err_bmis, dict)
+        assert err_bmis["error"]["code"] == "invalid_request"
+
+        st_cpp, prev_cp_b = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/B002/checkpoint/preview",
+            {"commit_sha": "abc1234", "pr_url": "https://example.test/org/repo/pull/7"},
+            token=token,
+        )
+        assert st_cpp == 200 and isinstance(prev_cp_b, dict)
+        st_cpc, cp_out = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/B002/checkpoint/confirm",
+            {"preview_id": prev_cp_b["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cpc == 200 and isinstance(cp_out, dict), cp_out
+        assert cp_out["bundle_id"] == "B002"
+        assert cp_out["commit_sha"] == "abc1234"
+        assert cp_out["pr_url"] == "https://example.test/org/repo/pull/7"
+        assert cp_out["recorded_by"] == "fakoli"
+
+        # Verify actor attribution in events.jsonl
+        events_lines = [
+            json.loads(line)
+            for line in (state_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        actions_by_fakoli = {ev["action"] for ev in events_lines if ev["actor"] == "fakoli"}
+        assert {
+            "planning.batch_applied",
+            "bundle.created",
+            "bundle.checkpoint_recorded",
+        }.issubset(actions_by_fakoli)
+
+    # Actor mismatch on bundle checkpoint -> 409 claim_not_owned
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="other-actor") as other_srv:
+        other_token = _csrf_token(other_srv)
+        st_own, err_own = _http_json(
+            other_srv,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/B002/checkpoint/preview",
+            {"commit_sha": "def5678"},
+            token=other_token,
+        )
+        assert st_own == 409 and isinstance(err_own, dict)
+        assert err_own["error"]["code"] == "claim_not_owned"
+
+
+def test_background_score_dispatch_polling_sse_and_slot_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    state_dir = env["state_dir"]
+
+    # 1. Real background deterministic score with SSE score_job + frontier events
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # Open SSE stream before confirming score
+        sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
+        try:
+            sock.sendall(
+                (
+                    f"GET /api/v2/events?repository_id={repo_id} HTTP/1.1\r\n"
+                    f"Host: 127.0.0.1:{server.server_port}\r\n"
+                    f"Accept: text/event-stream\r\n\r\n"
+                ).encode("ascii")
+            )
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                buf.extend(sock.recv(4096))
+            _, _, rest = buf.partition(b"\r\n\r\n")
+            buf = bytearray(rest)
+            ev_hello, _, _ = _read_sse_frame(sock, buf)
+            assert ev_hello == "hello"
+
+            # Preview & Confirm score (all_prds=True -> scores T001 & T099)
+            st_sp, prev_s = _http_json(
+                server,
+                "POST",
+                f"/api/v2/repositories/{repo_id}/score/preview",
+                {"all_prds": True, "rescore": True},
+                token=token,
+            )
+            assert st_sp == 200 and isinstance(prev_s, dict)
+            st_sc, job_initial = _http_json(
+                server,
+                "POST",
+                f"/api/v2/repositories/{repo_id}/score/confirm",
+                {"preview_id": prev_s["preview_id"], "confirmed": True},
+                token=token,
+            )
+            assert st_sc == 202 and isinstance(job_initial, dict), job_initial
+            job_id = job_initial["job_id"]
+            assert job_initial["state"] in {"queued", "running", "succeeded"}
+
+            # Poll GET /score/jobs/{job_id} until succeeded
+            deadline = time.monotonic() + 15.0
+            final_job: dict[str, Any] | None = None
+            while time.monotonic() < deadline:
+                st_poll, job_polled = _http_json(
+                    server, "GET", f"/api/v2/repositories/{repo_id}/score/jobs/{job_id}"
+                )
+                assert st_poll == 200 and isinstance(job_polled, dict)
+                if job_polled["state"] == "succeeded":
+                    final_job = job_polled
+                    break
+                assert job_polled["state"] in {"queued", "running"}, job_polled
+                time.sleep(0.05)
+            assert final_job is not None, "Background score job did not complete within 15s"
+            assert final_job["scored_count"] >= 2
+            assert "T001" in final_job["scored_task_ids"]
+
+            # List score jobs endpoint includes job_id
+            st_list, jobs_list = _http_json(
+                server, "GET", f"/api/v2/repositories/{repo_id}/score/jobs"
+            )
+            assert st_list == 200 and isinstance(jobs_list, dict)
+            assert any(item["job_id"] == job_id for item in jobs_list["jobs"])
+
+            # Verify SSE stream received both score_job (succeeded) and frontier updates
+            seen_score_succeeded = False
+            seen_frontier = False
+            sse_deadline = time.monotonic() + 5.0
+            while time.monotonic() < sse_deadline and not (seen_score_succeeded and seen_frontier):
+                ev_name, _, ev_payload = _read_sse_frame(sock, buf, timeout=3.0)
+                if ev_name == "score_job" and ev_payload.get("job_id") == job_id:
+                    if ev_payload.get("state") == "succeeded":
+                        seen_score_succeeded = True
+                elif ev_name == "frontier":
+                    seen_frontier = True
+            assert seen_score_succeeded, "Expected SSE score_job succeeded event"
+            assert seen_frontier, "Expected SSE frontier event after task.scored"
+        finally:
+            sock.close()
+
+        # Verify task.scored actor attribution in events.jsonl
+        scored_actors = [
+            json.loads(line)["actor"]
+            for line in (state_dir / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            if line.strip() and json.loads(line)["action"] == "task.scored"
+        ]
+        assert "fakoli" in scored_actors
+
+        # Unknown job_id -> 404 job_not_found; bad format -> 400 invalid_identifier
+        st_404, err_404 = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/score/jobs/{'f' * 32}"
+        )
+        assert st_404 == 404 and err_404["error"]["code"] == "job_not_found"
+        st_400, err_400 = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/score/jobs/not-hex"
+        )
+        assert st_400 == 400 and err_400["error"]["code"] == "invalid_identifier"
+
+        # 2. LLM API provider without llm_allow_api=True refuses at preview (409 provider_unavailable)
+        st_api_no, err_api_no = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/score/preview",
+            {"task_id": "T001", "use_llm": True, "provider": "openai", "model": "gpt-5"},
+            token=token,
+        )
+        assert st_api_no == 409 and isinstance(err_api_no, dict)
+        assert err_api_no["error"]["code"] == "provider_unavailable"
+
+    # 3. Verify slow background score NEVER exhausts WebHTTPServer.request_slots
+    started_gate = threading.Event()
+    release_gate = threading.Event()
+    orig_reader_output = web._reader_output
+
+    def slow_score_reader(
+        repository: web.Repository,
+        *,
+        mutation: bool = False,
+        stdin_bytes: bytes | None = None,
+    ) -> bytes:
+        assert stdin_bytes is not None
+        if "score_execute" in repository.reader_argv:
+            started_gate.set()
+            assert release_gate.wait(timeout=10.0)
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "prd_id": "default",
+                        "all_prds": False,
+                        "count": 1,
+                        "scored_task_ids": ["T001"],
+                        "provider_used": "agy",
+                        "expansion_queue": [],
+                    },
+                }
+            ).encode("utf-8")
+        return orig_reader_output(repository, mutation=mutation, stdin_bytes=stdin_bytes)
+
+    monkeypatch.setattr(web, "_reader_output", slow_score_reader)
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+        st_p, prev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/score/preview",
+            {
+                "prd_id": "default",
+                "task_id": "T001",
+                "use_llm": True,
+                "provider": "agy",
+                "model": "gemini-3-pro",
+                "reasoning_effort": "high",
+            },
+            token=token,
+        )
+        assert st_p == 200 and isinstance(prev, dict)
+        st_c, job_resp = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/score/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_c == 202 and isinstance(job_resp, dict)
+        assert started_gate.wait(timeout=5.0), "Background score worker did not start"
+
+        # While the background score job is blocked, all 8 request_slots are free and reads work
+        acquired = 0
+        try:
+            for _ in range(8):
+                assert server.request_slots.acquire(timeout=1.0)
+                acquired += 1
+        finally:
+            for _ in range(acquired):
+                server.request_slots.release()
+
+        st_cat, _ = _http_json(server, "GET", "/api/v2/catalog")
+        assert st_cat == 200
+        st_job, running_job = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/score/jobs/{job_resp['job_id']}"
+        )
+        assert st_job == 200 and running_job["state"] == "running"
+        assert running_job["provider"] == "agy"
+        assert running_job["model"] == "gemini-3-pro"
+        assert running_job["reasoning_effort"] == "high"
+
+        release_gate.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            _, done_job = _http_json(
+                server, "GET", f"/api/v2/repositories/{repo_id}/score/jobs/{job_resp['job_id']}"
+            )
+            if done_job["state"] == "succeeded":
+                assert done_job["provider_used"] == "agy"
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("Slow background score did not finish after release")

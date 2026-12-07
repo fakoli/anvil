@@ -234,6 +234,138 @@
         "title": "ApiV2ErrorEnvelope",
         "type": "object"
       },
+      "BundleCheckpointConfirmRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "preview_id": {
+            "maxLength": 128,
+            "minLength": 32,
+            "title": "Preview Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id",
+          "confirmed"
+        ],
+        "title": "BundleCheckpointConfirmRequestV2",
+        "type": "object"
+      },
+      "BundleCheckpointOutcomeV2": {
+        "additionalProperties": false,
+        "properties": {
+          "bundle_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Bundle Id",
+            "type": "string"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commit Sha"
+          },
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "pr_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pr Url"
+          },
+          "recorded_at": {
+            "title": "Recorded At",
+            "type": "string"
+          },
+          "recorded_by": {
+            "title": "Recorded By",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle_id",
+          "recorded_at",
+          "recorded_by",
+          "status"
+        ],
+        "title": "BundleCheckpointOutcomeV2",
+        "type": "object"
+      },
+      "BundleCheckpointPreviewRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "bundle_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bundle Id"
+          },
+          "commit_sha": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commit Sha"
+          },
+          "pr_url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pr Url"
+          }
+        },
+        "title": "BundleCheckpointPreviewRequestV2",
+        "type": "object"
+      },
       "BundleClaimConfirmRequestV2": {
         "additionalProperties": false,
         "properties": {
@@ -297,6 +429,139 @@
           }
         },
         "title": "BundleClaimPreviewRequestV2",
+        "type": "object"
+      },
+      "BundleCreateConfirmRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "preview_id": {
+            "maxLength": 128,
+            "minLength": 32,
+            "title": "Preview Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id",
+          "confirmed"
+        ],
+        "title": "BundleCreateConfirmRequestV2",
+        "type": "object"
+      },
+      "BundleCreateOutcomeV2": {
+        "additionalProperties": false,
+        "properties": {
+          "bundle": {
+            "additionalProperties": true,
+            "title": "Bundle",
+            "type": "object"
+          },
+          "execution_plan": {
+            "additionalProperties": true,
+            "title": "Execution Plan",
+            "type": "object"
+          },
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "bundle",
+          "execution_plan"
+        ],
+        "title": "BundleCreateOutcomeV2",
+        "type": "object"
+      },
+      "BundleCreatePreviewRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "bundle_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+            "title": "Bundle Id",
+            "type": "string"
+          },
+          "coordinator": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Coordinator"
+          },
+          "max_rereviews": {
+            "default": 1,
+            "maximum": 20,
+            "minimum": 0,
+            "title": "Max Rereviews",
+            "type": "integer"
+          },
+          "max_reviews": {
+            "default": 3,
+            "maximum": 20,
+            "minimum": 1,
+            "title": "Max Reviews",
+            "type": "integer"
+          },
+          "max_serial_stages": {
+            "default": 6,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Max Serial Stages",
+            "type": "integer"
+          },
+          "max_tasks": {
+            "default": 12,
+            "maximum": 500,
+            "minimum": 1,
+            "title": "Max Tasks",
+            "type": "integer"
+          },
+          "prd_id": {
+            "default": "default",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Prd Id",
+            "type": "string"
+          },
+          "required_angles": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Required Angles",
+            "type": "array"
+          },
+          "task_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Task Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bundle_id",
+          "task_ids"
+        ],
+        "title": "BundleCreatePreviewRequestV2",
         "type": "object"
       },
       "BundlesResponseV2": {
@@ -2248,6 +2513,260 @@
         "title": "MetadataPreviewRequest",
         "type": "object"
       },
+      "PlanConfirmRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "preview_id": {
+            "maxLength": 128,
+            "minLength": 32,
+            "title": "Preview Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id",
+          "confirmed"
+        ],
+        "title": "PlanConfirmRequestV2",
+        "type": "object"
+      },
+      "PlanOutcomeV2": {
+        "additionalProperties": false,
+        "properties": {
+          "bundle_plan": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bundle Plan"
+          },
+          "conflict_groups": {
+            "minimum": 0,
+            "title": "Conflict Groups",
+            "type": "integer"
+          },
+          "features": {
+            "minimum": 0,
+            "title": "Features",
+            "type": "integer"
+          },
+          "llm_generated": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Llm Generated",
+            "type": "integer"
+          },
+          "llm_provider_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Llm Provider Used"
+          },
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "prd_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Prd Id",
+            "type": "string"
+          },
+          "promoted_to_drafted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Promoted To Drafted",
+            "type": "array"
+          },
+          "pruned_feature_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pruned Feature Ids",
+            "type": "array"
+          },
+          "pruned_task_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pruned Task Ids",
+            "type": "array"
+          },
+          "tasks": {
+            "minimum": 0,
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "warning_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Warning Count",
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "prd_id",
+          "features",
+          "tasks",
+          "conflict_groups"
+        ],
+        "title": "PlanOutcomeV2",
+        "type": "object"
+      },
+      "PlanPreviewRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledge_bundle_limits": {
+            "default": false,
+            "title": "Acknowledge Bundle Limits",
+            "type": "boolean"
+          },
+          "expected_prd_revision": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Prd Revision"
+          },
+          "expected_source_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Source Digest"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "no_llm": {
+            "default": true,
+            "title": "No Llm",
+            "type": "boolean"
+          },
+          "prd_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prd Id"
+          },
+          "propose_bundles": {
+            "default": false,
+            "title": "Propose Bundles",
+            "type": "boolean"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent-sdk",
+                  "codex",
+                  "agy",
+                  "harness",
+                  "openai",
+                  "anthropic",
+                  "bedrock",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "prune_force": {
+            "default": false,
+            "title": "Prune Force",
+            "type": "boolean"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Effort"
+          },
+          "use_llm": {
+            "default": false,
+            "title": "Use Llm",
+            "type": "boolean"
+          }
+        },
+        "title": "PlanPreviewRequestV2",
+        "type": "object"
+      },
       "PrdActionConfirmRequestV2": {
         "additionalProperties": false,
         "properties": {
@@ -2841,6 +3360,561 @@
           "native_writer"
         ],
         "title": "RepositorySummaryV2",
+        "type": "object"
+      },
+      "ReviewTaskBlockedItemV2": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "reason"
+        ],
+        "title": "ReviewTaskBlockedItemV2",
+        "type": "object"
+      },
+      "ReviewTasksConfirmRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "preview_id": {
+            "maxLength": 128,
+            "minLength": 32,
+            "title": "Preview Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id",
+          "confirmed"
+        ],
+        "title": "ReviewTasksConfirmRequestV2",
+        "type": "object"
+      },
+      "ReviewTasksOutcomeV2": {
+        "additionalProperties": false,
+        "properties": {
+          "all_prds": {
+            "default": false,
+            "title": "All Prds",
+            "type": "boolean"
+          },
+          "blocked": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewTaskBlockedItemV2"
+            },
+            "title": "Blocked",
+            "type": "array"
+          },
+          "ok": {
+            "const": true,
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "prd_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prd Id"
+          },
+          "prd_status_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prd Status Hint"
+          },
+          "promoted_to_ready": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Promoted To Ready",
+            "type": "array"
+          },
+          "promoted_to_reviewed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Promoted To Reviewed",
+            "type": "array"
+          }
+        },
+        "title": "ReviewTasksOutcomeV2",
+        "type": "object"
+      },
+      "ReviewTasksPreviewRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "all_prds": {
+            "default": false,
+            "title": "All Prds",
+            "type": "boolean"
+          },
+          "prd_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prd Id"
+          },
+          "task_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Ids"
+          }
+        },
+        "title": "ReviewTasksPreviewRequestV2",
+        "type": "object"
+      },
+      "ScoreConfirmRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "preview_id": {
+            "maxLength": 128,
+            "minLength": 32,
+            "title": "Preview Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id",
+          "confirmed"
+        ],
+        "title": "ScoreConfirmRequestV2",
+        "type": "object"
+      },
+      "ScoreExpansionCandidateV2": {
+        "additionalProperties": false,
+        "properties": {
+          "complexity": {
+            "maximum": 5,
+            "minimum": 1,
+            "title": "Complexity",
+            "type": "integer"
+          },
+          "depth": {
+            "minimum": 0,
+            "title": "Depth",
+            "type": "integer"
+          },
+          "suggested_subtasks": {
+            "minimum": 1,
+            "title": "Suggested Subtasks",
+            "type": "integer"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "title",
+          "complexity",
+          "suggested_subtasks",
+          "depth"
+        ],
+        "title": "ScoreExpansionCandidateV2",
+        "type": "object"
+      },
+      "ScoreJobListResponseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "2.0",
+            "default": "2.0",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/ScoreJobStatusV2"
+            },
+            "title": "Jobs",
+            "type": "array"
+          },
+          "repository_id": {
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Repository Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository_id"
+        ],
+        "title": "ScoreJobListResponseV2",
+        "type": "object"
+      },
+      "ScoreJobStatusV2": {
+        "additionalProperties": false,
+        "properties": {
+          "all_prds": {
+            "default": false,
+            "title": "All Prds",
+            "type": "boolean"
+          },
+          "api_version": {
+            "const": "2.0",
+            "default": "2.0",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error Message"
+          },
+          "expansion_queue": {
+            "items": {
+              "$ref": "#/components/schemas/ScoreExpansionCandidateV2"
+            },
+            "title": "Expansion Queue",
+            "type": "array"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finished At"
+          },
+          "job_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "prd_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prd Id"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent-sdk",
+                  "codex",
+                  "agy",
+                  "harness",
+                  "openai",
+                  "anthropic",
+                  "bedrock",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "provider_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider Used"
+          },
+          "queued_at": {
+            "title": "Queued At",
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Effort"
+          },
+          "repository_id": {
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Repository Id",
+            "type": "string"
+          },
+          "rescore": {
+            "default": false,
+            "title": "Rescore",
+            "type": "boolean"
+          },
+          "scored_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Scored Count",
+            "type": "integer"
+          },
+          "scored_task_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scored Task Ids",
+            "type": "array"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Started At"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "use_llm": {
+            "default": false,
+            "title": "Use Llm",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "job_id",
+          "repository_id",
+          "state",
+          "queued_at"
+        ],
+        "title": "ScoreJobStatusV2",
+        "type": "object"
+      },
+      "ScorePreviewRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "all_prds": {
+            "default": false,
+            "title": "All Prds",
+            "type": "boolean"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "prd_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prd Id"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent-sdk",
+                  "codex",
+                  "agy",
+                  "harness",
+                  "openai",
+                  "anthropic",
+                  "bedrock",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Effort"
+          },
+          "rescore": {
+            "default": false,
+            "title": "Rescore",
+            "type": "boolean"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "use_llm": {
+            "default": false,
+            "title": "Use Llm",
+            "type": "boolean"
+          }
+        },
+        "title": "ScorePreviewRequestV2",
         "type": "object"
       },
       "SettingsConfirmRequestV2": {
@@ -3972,6 +5046,566 @@
         "summary": "List active and planned execution bundles for a repository."
       }
     },
+    "/api/v2/repositories/{repository_id}/bundles/create/confirm": {
+      "post": {
+        "operationId": "confirmBundleCreate",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BundleCreateConfirmRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleCreateOutcomeV2"
+                }
+              }
+            },
+            "description": "Created execution bundle and schedule plan."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Consume a preview token and create an execution bundle."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/bundles/create/preview": {
+      "post": {
+        "operationId": "previewBundleCreate",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BundleCreatePreviewRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponseV2"
+                }
+              }
+            },
+            "description": "Single-use bundle creation preview payload."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Create a single-use preview token to create a planned execution bundle."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/bundles/{bundle_id}/checkpoint/confirm": {
+      "post": {
+        "operationId": "confirmBundleCheckpoint",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Execution bundle identifier. Colons (`:`) are permitted and percent-encoded path segments (such as `%3A`) are decoded server-side; `..` and slashes are rejected.",
+            "in": "path",
+            "name": "bundle_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BundleCheckpointConfirmRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BundleCheckpointOutcomeV2"
+                }
+              }
+            },
+            "description": "Recorded bundle delivery checkpoint outcome."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Consume a preview token and record a delivery checkpoint on a bundle."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/bundles/{bundle_id}/checkpoint/preview": {
+      "post": {
+        "operationId": "previewBundleCheckpoint",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Execution bundle identifier. Colons (`:`) are permitted and percent-encoded path segments (such as `%3A`) are decoded server-side; `..` and slashes are rejected.",
+            "in": "path",
+            "name": "bundle_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BundleCheckpointPreviewRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponseV2"
+                }
+              }
+            },
+            "description": "Single-use bundle checkpoint preview payload."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Create a single-use preview token to record a bundle delivery checkpoint."
+      }
+    },
     "/api/v2/repositories/{repository_id}/bundles/{bundle_id}/claim/confirm": {
       "post": {
         "operationId": "confirmBundleClaim",
@@ -4902,6 +6536,276 @@
         "summary": "Create a single-use execution preview and inspection handle for Run or Continue."
       }
     },
+    "/api/v2/repositories/{repository_id}/plan/confirm": {
+      "post": {
+        "operationId": "confirmPlanPrd",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanConfirmRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanOutcomeV2"
+                }
+              }
+            },
+            "description": "Applied PRD planning summary."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Consume a preview token and persist the planned feature/task graph."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/plan/preview": {
+      "post": {
+        "operationId": "previewPlanPrd",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanPreviewRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponseV2"
+                }
+              }
+            },
+            "description": "Single-use planning preview payload."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Create a single-use preview token to plan a PRD and infer dependencies."
+      }
+    },
     "/api/v2/repositories/{repository_id}/prds/create/confirm": {
       "post": {
         "operationId": "confirmPrdCreate",
@@ -5705,6 +7609,736 @@
           }
         ],
         "summary": "Save a direct CAS-checked PRD markdown revision with atomic disk/DB sync."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/review-tasks/confirm": {
+      "post": {
+        "operationId": "confirmReviewTasks",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewTasksConfirmRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewTasksOutcomeV2"
+                }
+              }
+            },
+            "description": "Promoted and gate-blocked task summary."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Consume a preview token and promote eligible drafted/reviewed tasks to ready."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/review-tasks/preview": {
+      "post": {
+        "operationId": "previewReviewTasks",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewTasksPreviewRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponseV2"
+                }
+              }
+            },
+            "description": "Single-use review-tasks preview payload."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Create a single-use preview token to promote drafted tasks to ready."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/score/confirm": {
+      "post": {
+        "operationId": "confirmScoreTasks",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScoreConfirmRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScoreJobStatusV2"
+                }
+              }
+            },
+            "description": "Queued background scoring job handle."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Consume a preview token and dispatch bounded background task scoring."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/score/jobs": {
+      "get": {
+        "operationId": "listScoreJobs",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScoreJobListResponseV2"
+                }
+              }
+            },
+            "description": "Bounded list of repository background scoring jobs."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "summary": "List recent and active background scoring jobs for a repository."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/score/jobs/{job_id}": {
+      "get": {
+        "operationId": "getScoreJobStatus",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "32-character lowercase hexadecimal background scoring job identifier.",
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScoreJobStatusV2"
+                }
+              }
+            },
+            "description": "Background scoring job status and outcome."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "summary": "Poll status and results of a background scoring job."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/score/preview": {
+      "post": {
+        "operationId": "previewScoreTasks",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScorePreviewRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResponseV2"
+                }
+              }
+            },
+            "description": "Single-use scoring preview payload."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Create a single-use preview token to score tasks in deterministic or LLM mode."
       }
     },
     "/api/v2/repositories/{repository_id}/snapshot": {

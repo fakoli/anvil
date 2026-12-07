@@ -518,3 +518,104 @@ class ClaimRenewOutcomeV2(BaseModel):
     last_heartbeat_at: str
     renewal_count: int = Field(ge=0)
     last_renewed_at: str | None = None
+
+
+class ScoreExpansionCandidateV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    task_id: str
+    title: str
+    complexity: int = Field(ge=1, le=5)
+    suggested_subtasks: int = Field(ge=1)
+    depth: int = Field(ge=0)
+
+
+class ScoreJobStatusV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    job_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    repository_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    state: Literal["queued", "running", "succeeded", "failed"]
+    prd_id: str | None = None
+    all_prds: bool = False
+    task_id: str | None = None
+    rescore: bool = False
+    use_llm: bool = False
+    provider: LlmProviderNameV2 | None = None
+    model: str | None = None
+    reasoning_effort: LlmReasoningEffortV2 | None = None
+    queued_at: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    scored_count: int = Field(default=0, ge=0)
+    scored_task_ids: list[str] = Field(default_factory=list)
+    provider_used: str | None = None
+    expansion_queue: list[ScoreExpansionCandidateV2] = Field(default_factory=list)
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class ScoreJobListResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    repository_id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    jobs: list[ScoreJobStatusV2] = Field(default_factory=list)
+
+
+class PlanOutcomeV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ok: Literal[True] = True
+    prd_id: str = Field(min_length=1, max_length=128)
+    features: int = Field(ge=0)
+    tasks: int = Field(ge=0)
+    promoted_to_drafted: list[str] = Field(default_factory=list)
+    conflict_groups: int = Field(ge=0)
+    pruned_task_ids: list[str] = Field(default_factory=list)
+    pruned_feature_ids: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    warning_count: int = Field(default=0, ge=0)
+    llm_generated: int = Field(default=0, ge=0)
+    llm_provider_used: str | None = None
+    bundle_plan: dict[str, Any] | None = None
+
+
+class ReviewTaskBlockedItemV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    task_id: str
+    reason: str
+
+
+class ReviewTasksOutcomeV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ok: Literal[True] = True
+    prd_id: str | None = None
+    all_prds: bool = False
+    promoted_to_reviewed: list[str] = Field(default_factory=list)
+    promoted_to_ready: list[str] = Field(default_factory=list)
+    blocked: list[ReviewTaskBlockedItemV2] = Field(default_factory=list)
+    prd_status_hint: str | None = None
+
+
+class BundleCreateOutcomeV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ok: Literal[True] = True
+    bundle: dict[str, Any]
+    execution_plan: dict[str, Any]
+
+
+class BundleCheckpointOutcomeV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ok: Literal[True] = True
+    bundle_id: str = Field(min_length=1, max_length=128)
+    commit_sha: str | None = None
+    pr_url: str | None = None
+    recorded_at: str
+    recorded_by: str
+    status: str

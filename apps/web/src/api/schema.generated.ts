@@ -41,6 +41,27 @@ export interface ApiV2ErrorEnvelope {
   ok?: false;
 }
 
+export interface BundleCheckpointConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface BundleCheckpointOutcomeV2 {
+  bundle_id: string;
+  commit_sha?: string | null;
+  ok?: true;
+  pr_url?: string | null;
+  recorded_at: string;
+  recorded_by: string;
+  status: string;
+}
+
+export interface BundleCheckpointPreviewRequestV2 {
+  bundle_id?: string | null;
+  commit_sha?: string | null;
+  pr_url?: string | null;
+}
+
 export interface BundleClaimConfirmRequestV2 {
   confirmed: true;
   preview_id: string;
@@ -53,6 +74,29 @@ export interface BundleClaimOutcomeV2 {
 
 export interface BundleClaimPreviewRequestV2 {
   bundle_id?: string | null;
+}
+
+export interface BundleCreateConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface BundleCreateOutcomeV2 {
+  bundle: Record<string, unknown>;
+  execution_plan: Record<string, unknown>;
+  ok?: true;
+}
+
+export interface BundleCreatePreviewRequestV2 {
+  bundle_id: string;
+  coordinator?: string | null;
+  max_rereviews?: number;
+  max_reviews?: number;
+  max_serial_stages?: number;
+  max_tasks?: number;
+  prd_id?: string;
+  required_angles?: string[];
+  task_ids: string[];
 }
 
 export interface BundlesResponseV2 {
@@ -376,6 +420,41 @@ export interface MetadataPreviewRequest {
   provider?: string | null;
 }
 
+export interface PlanConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface PlanOutcomeV2 {
+  bundle_plan?: Record<string, unknown> | null;
+  conflict_groups: number;
+  features: number;
+  llm_generated?: number;
+  llm_provider_used?: string | null;
+  ok?: true;
+  prd_id: string;
+  promoted_to_drafted?: string[];
+  pruned_feature_ids?: string[];
+  pruned_task_ids?: string[];
+  tasks: number;
+  warning_count?: number;
+  warnings?: string[];
+}
+
+export interface PlanPreviewRequestV2 {
+  acknowledge_bundle_limits?: boolean;
+  expected_prd_revision?: number | null;
+  expected_source_digest?: string | null;
+  model?: string | null;
+  no_llm?: boolean;
+  prd_id?: string | null;
+  propose_bundles?: boolean;
+  provider?: "agent-sdk" | "codex" | "agy" | "harness" | "openai" | "anthropic" | "bedrock" | "custom" | null;
+  prune_force?: boolean;
+  reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
+  use_llm?: boolean;
+}
+
 export interface PrdActionConfirmRequestV2 {
   confirmed: true;
   notes?: string | null;
@@ -471,6 +550,86 @@ export interface RepositorySummaryV2 {
   native_writer: boolean;
   project_id: string;
   writable: boolean;
+}
+
+export interface ReviewTaskBlockedItemV2 {
+  reason: string;
+  task_id: string;
+}
+
+export interface ReviewTasksConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface ReviewTasksOutcomeV2 {
+  all_prds?: boolean;
+  blocked?: ReviewTaskBlockedItemV2[];
+  ok?: true;
+  prd_id?: string | null;
+  prd_status_hint?: string | null;
+  promoted_to_ready?: string[];
+  promoted_to_reviewed?: string[];
+}
+
+export interface ReviewTasksPreviewRequestV2 {
+  all_prds?: boolean;
+  prd_id?: string | null;
+  task_ids?: string[] | null;
+}
+
+export interface ScoreConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface ScoreExpansionCandidateV2 {
+  complexity: number;
+  depth: number;
+  suggested_subtasks: number;
+  task_id: string;
+  title: string;
+}
+
+export interface ScoreJobListResponseV2 {
+  api_version?: "2.0";
+  jobs?: ScoreJobStatusV2[];
+  repository_id: string;
+}
+
+export interface ScoreJobStatusV2 {
+  all_prds?: boolean;
+  api_version?: "2.0";
+  error_code?: string | null;
+  error_message?: string | null;
+  expansion_queue?: ScoreExpansionCandidateV2[];
+  finished_at?: string | null;
+  job_id: string;
+  model?: string | null;
+  prd_id?: string | null;
+  provider?: "agent-sdk" | "codex" | "agy" | "harness" | "openai" | "anthropic" | "bedrock" | "custom" | null;
+  provider_used?: string | null;
+  queued_at: string;
+  reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
+  repository_id: string;
+  rescore?: boolean;
+  scored_count?: number;
+  scored_task_ids?: string[];
+  started_at?: string | null;
+  state: "queued" | "running" | "succeeded" | "failed";
+  task_id?: string | null;
+  use_llm?: boolean;
+}
+
+export interface ScorePreviewRequestV2 {
+  all_prds?: boolean;
+  model?: string | null;
+  prd_id?: string | null;
+  provider?: "agent-sdk" | "codex" | "agy" | "harness" | "openai" | "anthropic" | "bedrock" | "custom" | null;
+  reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
+  rescore?: boolean;
+  task_id?: string | null;
+  use_llm?: boolean;
 }
 
 export interface SettingsConfirmRequestV2 {

@@ -40,6 +40,7 @@ from anvil.read_contracts import (
 MAX_CONFIG_BYTES = 65_536
 MAX_OUTPUT_BYTES = 17 * 1024 * 1024
 READER_TIMEOUT_SECONDS = 20
+SCORE_TIMEOUT_SECONDS = 300
 MAX_SCRATCH_FILE_BYTES = 64 * 1024 * 1024
 MAX_ACTION_BYTES = 32_768
 MAX_REVISION_BYTES = 524_288
@@ -216,12 +217,18 @@ def _reader_output(
         slots.release()
 
 
+_DEFAULT_READER_OUTPUT = _reader_output
+
+
 def _bounded_reader_output(
     repository: Repository,
     *,
     mutation: bool = False,
     stdin_bytes: bytes | None = None,
+    timeout_seconds: float | None = None,
+    shutdown_event: threading.Event | None = None,
 ) -> bytes:
+    effective_timeout = READER_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     environment = os.environ.copy()
     for key in list(environment):
         if key in {"ANVIL_ROOT", "ANVIL_PRD", "ANVIL_STATE_LAYOUT", "PYTHONPATH"} or key.startswith(
@@ -291,7 +298,28 @@ def _bounded_reader_output(
         reader = threading.Thread(target=read_stdout, daemon=True)
         reader.start()
         try:
-            process.wait(timeout=READER_TIMEOUT_SECONDS)
+            if shutdown_event is None or effective_timeout <= READER_TIMEOUT_SECONDS:
+                process.wait(timeout=effective_timeout)
+            else:
+                deadline = time.monotonic() + effective_timeout
+                while True:
+                    if shutdown_event.is_set():
+                        _kill_reader(process)
+                        process.wait(timeout=2)
+                        raise WebError(
+                            "server_shutdown",
+                            "Server stopped before operation completed.",
+                        )
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(
+                            repository.reader_argv, effective_timeout
+                        )
+                    try:
+                        process.wait(timeout=min(0.5, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             reader.join(timeout=1)
             if reader.is_alive():
                 _kill_reader(process)
@@ -303,7 +331,8 @@ def _bounded_reader_output(
             if writer is not None:
                 writer.join(timeout=1)
             raise WebError(
-                "reader_timeout", "Configured snapshot reader exceeded 20 seconds"
+                "reader_timeout",
+                f"Configured snapshot reader exceeded {effective_timeout} seconds",
             ) from error
         finally:
             if process.poll() is None:
@@ -639,6 +668,11 @@ _DISPATCH_OPERATIONS = {
     "claim_renew_execute",
     "prd_action_execute",
     "prd_create_execute",
+    "score_execute",
+    "plan_execute",
+    "review_tasks_execute",
+    "bundle_create_execute",
+    "bundle_checkpoint_execute",
 }
 
 
@@ -654,7 +688,12 @@ def _native_writer(repository: Repository) -> bool:
 
 
 def _action_worker(
-    repository: Repository, actor: str, operation: str, request: Any = None
+    repository: Repository,
+    actor: str,
+    operation: str,
+    request: Any = None,
+    *,
+    shutdown_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     payload_bytes = json.dumps(
         {
@@ -674,13 +713,21 @@ def _action_worker(
     ]
     worker = repository.model_copy(update={"reader_argv": arguments})
     try:
-        response = json.loads(
-            _reader_output(
+        if operation == "score_execute" and _reader_output is _DEFAULT_READER_OUTPUT:
+            raw_output = _bounded_reader_output(
+                worker,
+                mutation=True,
+                stdin_bytes=payload_bytes,
+                timeout_seconds=SCORE_TIMEOUT_SECONDS,
+                shutdown_event=shutdown_event,
+            )
+        else:
+            raw_output = _reader_output(
                 worker,
                 mutation=operation in (_DISPATCH_OPERATIONS | _EXECUTION_MUTATIONS),
                 stdin_bytes=payload_bytes,
             )
-        )
+        response = json.loads(raw_output)
         if not isinstance(response, dict):
             raise ValueError("Invalid worker envelope")
         if response.get("ok") is False:
@@ -722,6 +769,7 @@ class WebHTTPServer(ThreadingHTTPServer):
         self.sse_slots = threading.BoundedSemaphore(4)
         self.shutdown_event = threading.Event()
         self.sse_poll_interval: float = 0.25
+        self.score_jobs: Any = None
         self._request_slot_state = threading.local()
         super().__init__(*args, **kwargs)
 
@@ -787,6 +835,7 @@ def make_server(
     actor: str | None = None,
     sse_poll_interval: float = 0.25,
 ) -> WebHTTPServer:
+    from anvil.api.score_jobs import ScoreJobManager
     from anvil.api.server import dispatch_api_v2_get
     from anvil.api.writes import dispatch_api_v2_post
     config = load_config(config_path)
@@ -1159,6 +1208,17 @@ def make_server(
                     self.send_error(400)
                     return
                 assert actor is not None
+                def score_worker(
+                    repository: Repository, worker_actor: str, req: dict[str, Any]
+                ) -> dict[str, Any]:
+                    return _action_worker(
+                        repository,
+                        worker_actor,
+                        "score_execute",
+                        req,
+                        shutdown_event=self.server.shutdown_event,
+                    )
+
                 dispatch_api_v2_post(
                     handler=self,
                     request_path=request_path,
@@ -1171,6 +1231,8 @@ def make_server(
                     preview_lock=preview_lock,
                     retain_inspection=retain_inspection,
                     inspection_binding=inspection_binding,
+                    score_jobs=self.server.score_jobs,
+                    score_worker=score_worker,
                 )
                 return
             match = re.fullmatch(
@@ -1328,6 +1390,7 @@ def make_server(
 
     server = WebHTTPServer(("127.0.0.1", config.port if port is None else port), Handler)
     server.sse_poll_interval = sse_poll_interval
+    server.score_jobs = ScoreJobManager(shutdown_event=server.shutdown_event)
     return server
 
 

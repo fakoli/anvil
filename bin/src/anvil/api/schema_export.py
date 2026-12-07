@@ -27,6 +27,8 @@ from anvil.web import (
 from .models import (
     API_V2_VERSION,
     ActiveClaimSummaryV2,
+    BundleCheckpointOutcomeV2,
+    BundleCreateOutcomeV2,
     BundlesResponseV2,
     CatalogResponseV2,
     CatalogWorkflowV2,
@@ -55,25 +57,41 @@ from .models import (
     MergeCheckSiblingSurfaceV2,
     MergeCheckSiblingsV2,
     MergeCheckSurfaceSkippedV2,
+    PlanOutcomeV2,
     PrdDecisionItemV2,
     PrdDocumentResponseV2,
     RepositorySnapshotResponseV2,
     RepositorySummaryV2,
+    ReviewTaskBlockedItemV2,
+    ReviewTasksOutcomeV2,
+    ScoreExpansionCandidateV2,
+    ScoreJobListResponseV2,
+    ScoreJobStatusV2,
     SettingsPreviewResponseV2,
     SettingsUpdateOutcomeV2,
     TaskEditabilityV2,
     TaskInspectionResponseV2,
 )
 from .writes import (
+    BundleCheckpointConfirmRequestV2,
+    BundleCheckpointPreviewRequestV2,
     BundleClaimConfirmRequestV2,
     BundleClaimPreviewRequestV2,
+    BundleCreateConfirmRequestV2,
+    BundleCreatePreviewRequestV2,
     ClaimRenewConfirmRequestV2,
     ClaimRenewPreviewRequestV2,
+    PlanConfirmRequestV2,
+    PlanPreviewRequestV2,
     PrdActionConfirmRequestV2,
     PrdActionPreviewRequestV2,
     PrdCreateConfirmRequestV2,
     PrdCreatePreviewRequestV2,
     PrdReviseRequestV2,
+    ReviewTasksConfirmRequestV2,
+    ReviewTasksPreviewRequestV2,
+    ScoreConfirmRequestV2,
+    ScorePreviewRequestV2,
     SettingsConfirmRequestV2,
     SettingsUpdatePreviewRequestV2,
     TaskActionPreviewRequestV2,
@@ -227,6 +245,16 @@ def _bundle_id_param() -> dict[str, Any]:
     }
 
 
+def _job_id_param() -> dict[str, Any]:
+    return {
+        "name": "job_id",
+        "in": "path",
+        "required": True,
+        "description": "32-character lowercase hexadecimal background scoring job identifier.",
+        "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    }
+
+
 def _common_error_responses(
     *, include_write: bool = False, include_not_found: bool = True
 ) -> dict[str, Any]:
@@ -275,19 +303,29 @@ def _common_error_responses(
 def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
     request_models: list[type[BaseModel]] = [
         ActionConfirmation,
+        BundleCheckpointConfirmRequestV2,
+        BundleCheckpointPreviewRequestV2,
         BundleClaimConfirmRequestV2,
         BundleClaimPreviewRequestV2,
+        BundleCreateConfirmRequestV2,
+        BundleCreatePreviewRequestV2,
         ClaimRenewConfirmRequestV2,
         ClaimRenewPreviewRequestV2,
         ExecutionConfirmation,
         ExecutionOptions,
         ExecutionPreviewRequest,
         MetadataPreviewRequest,
+        PlanConfirmRequestV2,
+        PlanPreviewRequestV2,
         PrdActionConfirmRequestV2,
         PrdActionPreviewRequestV2,
         PrdCreateConfirmRequestV2,
         PrdCreatePreviewRequestV2,
         PrdReviseRequestV2,
+        ReviewTasksConfirmRequestV2,
+        ReviewTasksPreviewRequestV2,
+        ScoreConfirmRequestV2,
+        ScorePreviewRequestV2,
         SettingsConfirmRequestV2,
         SettingsUpdatePreviewRequestV2,
         TaskActionPreviewRequestV2,
@@ -298,7 +336,9 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         ActiveClaimSummaryV2,
         ApiV2ErrorDetail,
         ApiV2ErrorEnvelope,
+        BundleCheckpointOutcomeV2,
         BundleClaimOutcomeV2,
+        BundleCreateOutcomeV2,
         BundlesResponseV2,
         CatalogResponseV2,
         CatalogWorkflowV2,
@@ -329,12 +369,18 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         MergeCheckSiblingSurfaceV2,
         MergeCheckSiblingsV2,
         MergeCheckSurfaceSkippedV2,
+        PlanOutcomeV2,
         PrdDecisionItemV2,
         PrdDocumentResponseV2,
         PreviewResolutionV2,
         PreviewResponseV2,
         RepositorySnapshotResponseV2,
         RepositorySummaryV2,
+        ReviewTaskBlockedItemV2,
+        ReviewTasksOutcomeV2,
+        ScoreExpansionCandidateV2,
+        ScoreJobListResponseV2,
+        ScoreJobStatusV2,
         SettingsPreviewResponseV2,
         SettingsUpdateOutcomeV2,
         TaskEditabilityV2,
@@ -780,6 +826,150 @@ def build_openapi_v2() -> dict[str, Any]:
                 ok_status="200",
                 ok_schema="PrdDocumentResponseV2",
                 ok_description="Refreshed PRD document after action application.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/score/jobs": {
+            "get": {
+                "operationId": "listScoreJobs",
+                "summary": "List recent and active background scoring jobs for a repository.",
+                "parameters": [_repo_id_param()],
+                "responses": {
+                    "200": {
+                        "description": "Bounded list of repository background scoring jobs.",
+                        "content": _json_content("ScoreJobListResponseV2"),
+                    },
+                    **_common_error_responses(),
+                },
+            }
+        },
+        "/api/v2/repositories/{repository_id}/score/jobs/{job_id}": {
+            "get": {
+                "operationId": "getScoreJobStatus",
+                "summary": "Poll status and results of a background scoring job.",
+                "parameters": [_repo_id_param(), _job_id_param()],
+                "responses": {
+                    "200": {
+                        "description": "Background scoring job status and outcome.",
+                        "content": _json_content("ScoreJobStatusV2"),
+                    },
+                    **_common_error_responses(),
+                },
+            }
+        },
+        "/api/v2/repositories/{repository_id}/score/preview": {
+            "post": post_op(
+                operation_id="previewScoreTasks",
+                summary=(
+                    "Create a single-use preview token to score tasks in deterministic "
+                    "or LLM mode."
+                ),
+                parameters=[_repo_id_param()],
+                request_schema="ScorePreviewRequestV2",
+                ok_status="200",
+                ok_schema="PreviewResponseV2",
+                ok_description="Single-use scoring preview payload.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/score/confirm": {
+            "post": post_op(
+                operation_id="confirmScoreTasks",
+                summary="Consume a preview token and dispatch bounded background task scoring.",
+                parameters=[_repo_id_param()],
+                request_schema="ScoreConfirmRequestV2",
+                ok_status="202",
+                ok_schema="ScoreJobStatusV2",
+                ok_description="Queued background scoring job handle.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/plan/preview": {
+            "post": post_op(
+                operation_id="previewPlanPrd",
+                summary="Create a single-use preview token to plan a PRD and infer dependencies.",
+                parameters=[_repo_id_param()],
+                request_schema="PlanPreviewRequestV2",
+                ok_status="200",
+                ok_schema="PreviewResponseV2",
+                ok_description="Single-use planning preview payload.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/plan/confirm": {
+            "post": post_op(
+                operation_id="confirmPlanPrd",
+                summary="Consume a preview token and persist the planned feature/task graph.",
+                parameters=[_repo_id_param()],
+                request_schema="PlanConfirmRequestV2",
+                ok_status="200",
+                ok_schema="PlanOutcomeV2",
+                ok_description="Applied PRD planning summary.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/review-tasks/preview": {
+            "post": post_op(
+                operation_id="previewReviewTasks",
+                summary="Create a single-use preview token to promote drafted tasks to ready.",
+                parameters=[_repo_id_param()],
+                request_schema="ReviewTasksPreviewRequestV2",
+                ok_status="200",
+                ok_schema="PreviewResponseV2",
+                ok_description="Single-use review-tasks preview payload.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/review-tasks/confirm": {
+            "post": post_op(
+                operation_id="confirmReviewTasks",
+                summary=(
+                    "Consume a preview token and promote eligible drafted/reviewed "
+                    "tasks to ready."
+                ),
+                parameters=[_repo_id_param()],
+                request_schema="ReviewTasksConfirmRequestV2",
+                ok_status="200",
+                ok_schema="ReviewTasksOutcomeV2",
+                ok_description="Promoted and gate-blocked task summary.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/bundles/create/preview": {
+            "post": post_op(
+                operation_id="previewBundleCreate",
+                summary="Create a single-use preview token to create a planned execution bundle.",
+                parameters=[_repo_id_param()],
+                request_schema="BundleCreatePreviewRequestV2",
+                ok_status="200",
+                ok_schema="PreviewResponseV2",
+                ok_description="Single-use bundle creation preview payload.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/bundles/create/confirm": {
+            "post": post_op(
+                operation_id="confirmBundleCreate",
+                summary="Consume a preview token and create an execution bundle.",
+                parameters=[_repo_id_param()],
+                request_schema="BundleCreateConfirmRequestV2",
+                ok_status="200",
+                ok_schema="BundleCreateOutcomeV2",
+                ok_description="Created execution bundle and schedule plan.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/bundles/{bundle_id}/checkpoint/preview": {
+            "post": post_op(
+                operation_id="previewBundleCheckpoint",
+                summary="Create a single-use preview token to record a bundle delivery checkpoint.",
+                parameters=[_repo_id_param(), _bundle_id_param()],
+                request_schema="BundleCheckpointPreviewRequestV2",
+                ok_status="200",
+                ok_schema="PreviewResponseV2",
+                ok_description="Single-use bundle checkpoint preview payload.",
+            )
+        },
+        "/api/v2/repositories/{repository_id}/bundles/{bundle_id}/checkpoint/confirm": {
+            "post": post_op(
+                operation_id="confirmBundleCheckpoint",
+                summary="Consume a preview token and record a delivery checkpoint on a bundle.",
+                parameters=[_repo_id_param(), _bundle_id_param()],
+                request_schema="BundleCheckpointConfirmRequestV2",
+                ok_status="200",
+                ok_schema="BundleCheckpointOutcomeV2",
+                ok_description="Recorded bundle delivery checkpoint outcome.",
             )
         },
         "/api/v2/repositories/{repository_id}/bundles/{bundle_id}/claim/preview": {

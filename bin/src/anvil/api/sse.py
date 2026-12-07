@@ -20,6 +20,8 @@ from .models import FrontierEventV2, FrontierRepoStateV2
 if TYPE_CHECKING:
     from anvil.web import WebHTTPServer
 
+    from .score_jobs import ScoreJobManager
+
 DEFAULT_POLL_INTERVAL_SECONDS = 0.25
 DEFAULT_KEEPALIVE_INTERVAL_SECONDS = 15.0
 _STREAM_CHUNK_BYTES = 65_536
@@ -213,11 +215,13 @@ def stream_sse_events(
     repository_id: str | None = None,
     poll_interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
     keepalive_interval: float = DEFAULT_KEEPALIVE_INTERVAL_SECONDS,
+    score_jobs: ScoreJobManager | None = None,
 ) -> None:
     """Stream SSE hello, frontier updates, and keepalives until client disconnect or shutdown."""
     tracker = FrontierTracker(config_path, repository_id=repository_id)
     initial = tracker.snapshot()
     initial_json = initial.model_dump_json()
+    last_job_seq = score_jobs.current_seq() if score_jobs is not None else 0
 
     handler.close_connection = True
     handler.send_response(200)
@@ -241,6 +245,7 @@ def stream_sse_events(
                 break
             if _client_disconnected(handler.connection):
                 break
+            wrote = False
             changed = tracker.poll()
             if changed is not None:
                 changed_json = changed.model_dump_json()
@@ -249,6 +254,22 @@ def stream_sse_events(
                         "frontier", changed_json, event_id=_event_frame_id(changed_json)
                     )
                 )
+                wrote = True
+            if score_jobs is not None:
+                last_job_seq, job_updates = score_jobs.updates_since(
+                    last_job_seq, repository_id=repository_id
+                )
+                for job_update in job_updates:
+                    job_json = job_update.model_dump_json()
+                    handler.wfile.write(
+                        format_sse_event(
+                            "score_job",
+                            job_json,
+                            event_id=f"score-{job_update.job_id}-{job_update.state}",
+                        )
+                    )
+                    wrote = True
+            if wrote:
                 handler.wfile.flush()
                 last_write = time.monotonic()
             elif time.monotonic() - last_write >= keepalive_interval:

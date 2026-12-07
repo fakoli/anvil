@@ -248,6 +248,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
     assert "AnvilCsrfHeader" in spec["components"]["securitySchemes"]
 
     sample_repo = "a" * 24
+    sample_job = "b" * 32
     get_samples = [
         "/api/v2/catalog",
         "/api/v2/inbox",
@@ -260,6 +261,8 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/merge-check",
         f"/api/v2/repositories/{sample_repo}/prds/default",
         f"/api/v2/repositories/{sample_repo}/bundles",
+        f"/api/v2/repositories/{sample_repo}/score/jobs",
+        f"/api/v2/repositories/{sample_repo}/score/jobs/{sample_job}",
     ]
     post_samples = [
         "/api/v2/settings/preview",
@@ -274,6 +277,16 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/claim/renew/confirm",
         f"/api/v2/repositories/{sample_repo}/prds/default/actions/preview",
         f"/api/v2/repositories/{sample_repo}/prds/default/actions/confirm",
+        f"/api/v2/repositories/{sample_repo}/score/preview",
+        f"/api/v2/repositories/{sample_repo}/score/confirm",
+        f"/api/v2/repositories/{sample_repo}/plan/preview",
+        f"/api/v2/repositories/{sample_repo}/plan/confirm",
+        f"/api/v2/repositories/{sample_repo}/review-tasks/preview",
+        f"/api/v2/repositories/{sample_repo}/review-tasks/confirm",
+        f"/api/v2/repositories/{sample_repo}/bundles/create/preview",
+        f"/api/v2/repositories/{sample_repo}/bundles/create/confirm",
+        f"/api/v2/repositories/{sample_repo}/bundles/B001/checkpoint/preview",
+        f"/api/v2/repositories/{sample_repo}/bundles/B001/checkpoint/confirm",
         f"/api/v2/repositories/{sample_repo}/bundles/B001/claim/preview",
         f"/api/v2/repositories/{sample_repo}/bundles/B001/claim/confirm",
         f"/api/v2/repositories/{sample_repo}/execution/preview",
@@ -298,6 +311,8 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         api_server._MERGE_CHECK_RE,
         api_server._PRD_DOC_RE,
         api_server._BUNDLES_RE,
+        api_server._SCORE_JOBS_LIST_RE,
+        api_server._SCORE_JOB_RE,
     )
     write_regexes = (
         api_writes._SETTINGS_ACTION_RE,
@@ -307,6 +322,11 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         api_writes._TASK_ACTION_RE,
         api_writes._CLAIM_RENEW_RE,
         api_writes._PRD_ACTION_RE,
+        api_writes._SCORE_ACTION_RE,
+        api_writes._PLAN_ACTION_RE,
+        api_writes._REVIEW_TASKS_ACTION_RE,
+        api_writes._BUNDLE_CREATE_RE,
+        api_writes._BUNDLE_CHECKPOINT_RE,
         api_writes._BUNDLE_CLAIM_RE,
         api_writes._EXECUTION_RE,
         api_writes._EXECUTION_META_RE,
