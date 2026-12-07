@@ -1043,3 +1043,10 @@ def test_v2_refusal_sanitization_legacy_prd_custom_reader_and_sse_cache(
     assert tracker.poll() is None
     assert tracker.poll() is None
     assert resolve_calls == first_calls
+
+    # 5. _truncate_utf8_bytes handles interior invalid UTF-8 without quadratic drop
+    mixed = b"header\xff" + (b"y" * 200) + "🚀".encode("utf-8")
+    clipped, was_clipped = api_reads._truncate_utf8_bytes(mixed, len(mixed) - 2)
+    assert was_clipped is True
+    assert clipped.startswith("header\ufffdyyyyy")
+    assert len(clipped.encode("utf-8")) <= len(mixed) - 2

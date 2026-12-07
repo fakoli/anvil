@@ -22,7 +22,7 @@ from anvil.attempt_view import (
     read_evidence_preflight,
 )
 from anvil.bundles.execution import build_bundle_execution_plan
-from anvil.cli._helpers import _resolve_state_dir, prd_source_path
+from anvil.cli._helpers import PrdSourceIngestError, _resolve_state_dir, prd_source_path
 from anvil.clock import SystemClock
 from anvil.planning.decisions import find_unresolved_decisions
 from anvil.planning.template import parse_prd
@@ -121,8 +121,13 @@ def _sanitize_error_message(
     return cleaned[:512]
 
 
-def _redact_nested(value: Any, *, forbidden_paths: tuple[str, ...] = ()) -> Any:
-    home = str(Path.home())
+def _redact_nested(
+    value: Any,
+    *,
+    forbidden_paths: tuple[str, ...] = (),
+    _home: str | None = None,
+) -> Any:
+    home = str(Path.home()) if _home is None else _home
     if isinstance(value, str):
         out = redact_secrets(value)
         for path in forbidden_paths:
@@ -132,10 +137,13 @@ def _redact_nested(value: Any, *, forbidden_paths: tuple[str, ...] = ()) -> Any:
             out = out.replace(home, "[home]")
         return out
     if isinstance(value, list):
-        return [_redact_nested(item, forbidden_paths=forbidden_paths) for item in value]
+        return [
+            _redact_nested(item, forbidden_paths=forbidden_paths, _home=home)
+            for item in value
+        ]
     if isinstance(value, dict):
         return {
-            str(k): _redact_nested(v, forbidden_paths=forbidden_paths)
+            str(k): _redact_nested(v, forbidden_paths=forbidden_paths, _home=home)
             for k, v in value.items()
         }
     return value
@@ -293,9 +301,13 @@ def _repository_summary(
 def _read_prd_markdown_fallback(state_dir: Path, prd_id: str) -> str | None:
     try:
         candidate = prd_source_path(state_dir, prd_id)
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_BINARY", 0)
+        )
         fd = os.open(candidate, flags)
-    except (OSError, ValueError):
+    except (OSError, ValueError, PrdSourceIngestError):
         return None
     try:
         with os.fdopen(fd, "rb") as fh:
@@ -420,12 +432,19 @@ def _truncate_utf8_bytes(raw: bytes, max_bytes: int) -> tuple[str, bool]:
         except UnicodeDecodeError:
             return raw.decode("utf-8", errors="replace"), False
     clipped = raw[:max_bytes]
-    while clipped:
+    # Trim at most 3 trailing incomplete UTF-8 continuation/leading bytes at the split boundary.
+    for trim in range(4):
+        candidate = clipped[: len(clipped) - trim] if trim else clipped
         try:
-            return clipped.decode("utf-8"), True
-        except UnicodeDecodeError:
-            clipped = clipped[:-1]
-    return "", True
+            return candidate.decode("utf-8"), True
+        except UnicodeDecodeError as exc:
+            if exc.start < len(candidate) - 3:
+                break
+    while clipped and (clipped[-1] & 0xC0) == 0x80:
+        clipped = clipped[:-1]
+    if clipped and (clipped[-1] & 0x80):
+        clipped = clipped[:-1]
+    return clipped.decode("utf-8", errors="replace"), True
 
 
 def _run_readonly_git(repo_root: Path, argv: list[str]) -> tuple[int, str, bool]:

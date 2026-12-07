@@ -95,14 +95,13 @@ class FrontierTracker:
             if maybe_sha is None:
                 return FrontierRepoStateV2(repository_id=repo.id, available=False)
             event_count, frontier_sha256 = maybe_count, maybe_sha
-            if event_count is not None:
-                self._stat_cache[repo.id] = (
-                    path_str,
-                    size_bytes,
-                    mtime_ns,
-                    event_count,
-                    frontier_sha256,
-                )
+            self._stat_cache[repo.id] = (
+                path_str,
+                size_bytes,
+                mtime_ns,
+                event_count,
+                frontier_sha256,
+            )
         return FrontierRepoStateV2(
             repository_id=repo.id,
             available=True,
