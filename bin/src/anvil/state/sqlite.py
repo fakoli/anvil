@@ -61,6 +61,7 @@ from anvil.state.backend import (
     IdempotentNoOp,
     SchemaMismatch,
     SchemaProbeFailed,
+    SchemaUpgradeBlockedByActiveClaims,
     StateLocked,
     TransactionAborted,
 )
@@ -802,7 +803,11 @@ def _active_claim_ids_from_event_log(events_path: str, events_storage: str) -> l
 
 
 def _schema_upgrade_active_claim_ids(
-    db_path: str, events_path: str, events_storage: str,
+    db_path: str,
+    events_path: str,
+    events_storage: str,
+    *,
+    verify_authority: bool = False,
 ) -> list[str]:
     """Share projection and authority admission between preview and apply."""
     database = Path(db_path)
@@ -826,18 +831,32 @@ def _schema_upgrade_active_claim_ids(
                 for table in ("claims", "bundle_claims") if table in tables
                 for row in connection.execute(f"SELECT id FROM {table} WHERE status = 'active'")
             }
-            if active_ids:
+            if active_ids and not verify_authority:
                 return sorted(active_ids)
     # A crash can leave a committed claim in the log but absent from SQLite.
     # Inspect authority before DDL, not after migration's normal catch-up.
-    return _active_claim_ids_from_event_log(events_path, events_storage)
+    authority_ids = _active_claim_ids_from_event_log(events_path, events_storage)
+    return sorted(active_ids | set(authority_ids))
 
 
-def _require_idle_schema_upgrade(db_path: str, events_path: str, events_storage: str) -> None:
+def _require_idle_schema_upgrade(
+    db_path: str,
+    events_path: str,
+    events_storage: str,
+    *,
+    on_disk: int | None = None,
+) -> None:
     """Refuse custody in either projection or authority before live SQLite open."""
     if _schema_upgrade_active_claim_ids(db_path, events_path, events_storage):
-        raise SchemaProbeFailed(
-            "Active task or bundle custody prevents schema migration."
+        raise SchemaUpgradeBlockedByActiveClaims(
+            "Active task or bundle custody prevents schema migration.",
+            actual=on_disk,
+            expected=SCHEMA_VERSION,
+            direction=(
+                "older"
+                if on_disk is not None and on_disk < SCHEMA_VERSION
+                else None
+            ),
         )
 
 
@@ -1079,6 +1098,7 @@ class SqliteBackend:
         monotonic_fn: Callable[[], float] = time.monotonic,
         schema_probe_fn: Callable[[str | os.PathLike[str]], int] | None = None,
         project_root: str | os.PathLike[str] | None = None,
+        allow_active_claims_migration: bool = False,
     ) -> None:
         self._db_path = db_path
         self._events_path = events_path
@@ -1089,6 +1109,7 @@ class SqliteBackend:
         self._monotonic_fn = monotonic_fn
         self._schema_probe_fn = schema_probe_fn
         self._project_root = Path(project_root) if project_root is not None else None
+        self._allow_active_claims_migration = allow_active_claims_migration
         self._conn: sqlite3.Connection | None = None
         # In-memory counter; seeded from log max on initialize().
         # Incremented at log-append time inside the flock critical section.
@@ -1196,7 +1217,10 @@ class SqliteBackend:
             version = schema_probe(self._db_path)
             self._validate_probed_schema_version(version)
             _require_idle_schema_upgrade(
-                self._db_path, self._events_path, self._events_storage,
+                self._db_path,
+                self._events_path,
+                self._events_storage,
+                on_disk=version,
             )
         with _schema_initialization_lock(self._db_path, self._events_path):
             _require_event_storage_fence(self._db_path, self._events_storage)
@@ -1232,7 +1256,10 @@ class SqliteBackend:
                 self._validate_probed_schema_version(version)
                 if version != SCHEMA_VERSION:
                     _require_idle_schema_upgrade(
-                        self._db_path, self._events_path, self._events_storage,
+                        self._db_path,
+                        self._events_path,
+                        self._events_storage,
+                        on_disk=version,
                     )
                 self._check_schema_version()
             except BaseException:
@@ -1254,9 +1281,17 @@ class SqliteBackend:
             )
         self._validate_probed_schema_version(confirmed_version)
         if confirmed_version != SCHEMA_VERSION:
-            _require_idle_schema_upgrade(
-                self._db_path, self._events_path, self._events_storage,
-            )
+            if not self._allow_active_claims_migration:
+                _require_idle_schema_upgrade(
+                    self._db_path,
+                    self._events_path,
+                    self._events_storage,
+                    on_disk=confirmed_version,
+                )
+            elif Path(self._db_path).is_file() and not Path(self._events_path).is_file():
+                raise SchemaProbeFailed(
+                    "Existing State authority log is unavailable; schema migration refused."
+                )
 
         conn: sqlite3.Connection | None = None
         try:

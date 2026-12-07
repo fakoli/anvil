@@ -748,6 +748,47 @@ class TestMcpSchemaMismatch:
         assert probes[0].close_interrupted
         assert probes[0].closed
 
+    def test_active_custody_schema_diagnostic_reports_migrate_remediation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        state_dir = _init_state_dir(tmp_path)
+        _add_feature(state_dir)
+        _add_task(state_dir, task_id="T001", status="ready")
+        _add_prd(state_dir, status="approved")
+        monkeypatch.chdir(tmp_path)
+
+        async def claim_one() -> None:
+            async with Client(mcp) as client:
+                _data(
+                    await client.call_tool(
+                        "claim_task",
+                        {"task_id": "T001", "claimed_by": "worker-1"},
+                    )
+                )
+
+        _run(claim_one())
+        connection = sqlite3.connect(state_dir / "state.db")
+        try:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION - 1}")
+            connection.commit()
+        finally:
+            connection.close()
+
+        async def call_status() -> ToolError:
+            async with Client(mcp) as client:
+                with pytest.raises(ToolError) as raised:
+                    await client.call_tool("get_project_status", {})
+                return raised.value
+
+        raised = _run(call_status())
+        error = json.loads(str(raised))["error"]
+        assert error["code"] == "schema_probe_failed"
+        assert error["database_schema"] == SCHEMA_VERSION - 1
+        assert error["direction"] == "older"
+        assert error["remediation_code"] == "migrate_active_claims"
+        assert "anvil migrate state --yes --allow-active-claims" in error["guidance"]
+
 
 class TestListTools:
     def test_list_tools_returns_all_thirty_eight(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

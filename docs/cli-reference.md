@@ -2620,7 +2620,8 @@ All five accept `--json`.
   Schema-only upgrades remain a separate operation and never convert event bytes.
 - `anvil migrate state` — Upgrade `.anvil/state.db` to the current engine
   schema version, backing it up first (dry-run by default; `--yes`
-  applies; `--json`).
+  applies; `--allow-active-claims` preserves active custody once older-engine
+  writers have stopped; `--json`).
 - `anvil migrate-workspace` — One-time copy of legacy in-repo `.anvil/`
   state into the HOME-workspace layout; never clobbers an existing
   workspace, copies rather than moves (dry-run by default; `--yes` applies;

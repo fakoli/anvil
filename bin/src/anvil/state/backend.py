@@ -525,3 +525,9 @@ class SchemaProbeFailed(SchemaMismatch):
     """The live database schema could not be inspected without mutation."""
 
     code = "schema_probe_failed"
+
+
+class SchemaUpgradeBlockedByActiveClaims(SchemaProbeFailed):
+    """An older database cannot auto-upgrade while task or bundle custody is active."""
+
+    remediation_code = "migrate_active_claims"

@@ -881,3 +881,42 @@ def test_session_start_discards_malformed_config_stderr(
     assert line.startswith("active-claims:")
     assert captured.err == ""
     assert str((state_dir / "config.yaml").resolve()) not in captured.out
+
+
+def test_session_start_surfaces_allow_active_claims_remediation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anvil import __version__
+    from anvil.cli._helpers import schema_diagnostic_from_exception
+    from anvil.state.backend import SchemaUpgradeBlockedByActiveClaims
+
+    hook_line = schema_diagnostic_from_exception(
+        SchemaUpgradeBlockedByActiveClaims(
+            "Active task or bundle custody prevents schema migration.",
+            actual=SCHEMA_VERSION - 1,
+            expected=SCHEMA_VERSION,
+            direction="older",
+        )
+    ).hook_line()
+
+    monkeypatch.setattr(hooks, "_status_hook_line", lambda _cwd: (hook_line, 0))
+    monkeypatch.setattr(
+        hooks,
+        "_active_hook_identity",
+        lambda: hooks._EngineIdentity(__version__, SCHEMA_VERSION),
+    )
+    monkeypatch.setattr(
+        hooks,
+        "_probe_plugin_manifest",
+        lambda: hooks._InstallationProbe("ok", __version__),
+    )
+    monkeypatch.setattr(
+        hooks,
+        "_probe_path_engine",
+        lambda: hooks._InstallationProbe("ok", __version__, SCHEMA_VERSION),
+    )
+
+    exit_code, context = _dispatch_context(tmp_path)
+    assert exit_code == 0
+    assert "schema_probe_failed" in context
+    assert "anvil migrate state --yes --allow-active-claims" in context

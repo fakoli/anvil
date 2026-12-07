@@ -486,3 +486,243 @@ def test_private_snapshot_failure_removes_partial_owned_files(tmp_path, monkeypa
             pytest.fail("partial snapshot must never be yielded")
     assert captured and all(not path.parent.exists() for path in captured)
     assert database.read_bytes() == b"unchanged"
+
+
+def _seed_task_claim(root: Path):
+    """Create a standalone active task claim on a valid seeded project."""
+    from anvil.claims.manager import ClaimManager
+
+    backend = _backend(root)
+    _seed(backend)
+    result = ClaimManager(
+        backend, FrozenClock(_T0), actor="worker-1",
+    ).claim("release:T001")
+    return backend, result.claim
+
+
+def _downgrade_schema_and_checkpoint(db_path: Path, version: int = 25) -> None:
+    with closing(sqlite3.connect(db_path)) as connection:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        connection.execute(f"PRAGMA user_version = {version}")
+        connection.commit()
+
+
+def test_active_custody_schema_diagnostic_surfaces_remediation_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = tmp_path / ".anvil"
+    state.mkdir()
+    backend, claim = _seed_task_claim(state)
+    backend.close()
+    _downgrade_schema_and_checkpoint(state / "state.db", 25)
+    (state / "config.yaml").write_text("events_storage: local\n", encoding="utf-8")
+
+    result = _invoke(tmp_path, monkeypatch, ["status", "--json"])
+    assert result.exit_code == 1, result.output
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "schema_probe_failed"
+    assert error["database_schema"] == 25
+    assert error["direction"] == "older"
+    assert error["remediation_code"] == "migrate_active_claims"
+    assert "anvil migrate state --yes --allow-active-claims" in error["guidance"]
+
+    default_migrate = _invoke(tmp_path, monkeypatch, ["migrate", "state", "--yes", "--json"])
+    assert default_migrate.exit_code == 1, default_migrate.output
+    migrate_error = json.loads(default_migrate.stdout)["error"]
+    assert migrate_error["code"] == "active_claims"
+    assert claim.id in migrate_error["message"]
+    assert "--allow-active-claims" in migrate_error["message"]
+
+
+def test_migrate_state_allow_active_claims_dry_run_preserves_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anvil.state.schema import SCHEMA_VERSION
+
+    state = tmp_path / ".anvil"
+    state.mkdir()
+    backend, claim = _seed_task_claim(state)
+    backend.close()
+    _downgrade_schema_and_checkpoint(state / "state.db", 25)
+    (state / "config.yaml").write_text("events_storage: local\n", encoding="utf-8")
+    before = _files(state)
+
+    result = _invoke(
+        tmp_path, monkeypatch, ["migrate", "state", "--allow-active-claims", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["migrated"] is False
+    assert data["applied"] is False
+    assert data["from_version"] == 25
+    assert data["to_version"] == SCHEMA_VERSION
+    assert data["active_claims"] == [claim.id]
+    assert _files(state) == before
+
+
+@pytest.mark.parametrize("custody_kind", ["task", "bundle"])
+def test_migrate_state_allow_active_claims_upgrades_and_preserves_custody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, custody_kind: str,
+) -> None:
+    from anvil.state.schema import SCHEMA_VERSION
+
+    state = tmp_path / ".anvil"
+    state.mkdir()
+    if custody_kind == "task":
+        backend, claim = _seed_task_claim(state)
+        expected_ids = [claim.id]
+    else:
+        backend, claim, _ = _seed_claim(state)
+        expected_ids = sorted({
+            claim.id,
+            *(c.id for c in backend.list_active_claims()),
+        })
+    before_claim = claim.model_dump(mode="json")
+    backend.close()
+    _downgrade_schema_and_checkpoint(state / "state.db", 25)
+    (state / "config.yaml").write_text("events_storage: local\n", encoding="utf-8")
+    before_log = (state / "events.jsonl").read_bytes()
+
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        ["migrate", "state", "--yes", "--allow-active-claims", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["migrated"] is True
+    assert data["applied"] is True
+    assert (data["from_version"], data["to_version"]) == (25, SCHEMA_VERSION)
+    assert data["active_claims"] == expected_ids
+    assert (state / "events.jsonl").read_bytes() == before_log
+    assert Path(data["backup"]).exists()
+    assert Path(data["backup"] + ".events.jsonl").read_bytes() == before_log
+    assert Path(data["backup"] + ".config.yaml").read_bytes() == (state / "config.yaml").read_bytes()
+    with closing(sqlite3.connect(data["backup"])) as backup_conn:
+        assert backup_conn.execute("PRAGMA user_version").fetchone()[0] == 25
+        assert backup_conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+    status_after = _invoke(tmp_path, monkeypatch, ["status", "--json"])
+    assert status_after.exit_code == 0, status_after.output
+    status_data = json.loads(status_after.stdout)["data"]
+    assert status_data["db_schema_version"] == SCHEMA_VERSION
+
+    reopened = _backend(state)
+    try:
+        if custody_kind == "task":
+            active_task_claims = reopened.list_active_claims()
+            assert [c.id for c in active_task_claims] == [claim.id]
+            assert active_task_claims[0].status.value == "active"
+            assert active_task_claims[0].model_dump(mode="json") == before_claim
+        else:
+            active_bundle_claims = reopened.list_bundle_claims(status="active")
+            assert [c.id for c in active_bundle_claims] == [claim.id]
+            assert active_bundle_claims[0].model_dump(mode="json") == before_claim
+            assert sorted(c.id for c in reopened.list_active_claims()) == sorted(
+                cid for cid in expected_ids if cid != claim.id
+            )
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("failure_case", "expected_code"),
+    [
+        ("corrupt_authority", "schema_probe_failed"),
+        ("missing_authority", "schema_probe_failed"),
+        ("existing_backup", "backup_exists"),
+        ("future_schema", "schema_mismatch"),
+    ],
+)
+def test_migrate_state_allow_active_claims_still_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_case: str,
+    expected_code: str,
+) -> None:
+    from anvil.state.schema import SCHEMA_VERSION
+
+    state = tmp_path / ".anvil"
+    state.mkdir()
+    backend, _ = _seed_task_claim(state)
+    backend.close()
+    target_version = SCHEMA_VERSION + 1 if failure_case == "future_schema" else 25
+    _downgrade_schema_and_checkpoint(state / "state.db", target_version)
+    (state / "config.yaml").write_text("events_storage: local\n", encoding="utf-8")
+
+    if failure_case == "corrupt_authority":
+        lines = (state / "events.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+        (state / "events.jsonl").write_text(
+            "{not valid json\n" + "".join(lines), encoding="utf-8",
+        )
+    elif failure_case == "missing_authority":
+        (state / "events.jsonl").unlink()
+    elif failure_case == "existing_backup":
+        (state / "state.db.pre-schema-migration.bak").write_bytes(b"existing")
+
+    before = _files(state)
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        ["migrate", "state", "--yes", "--allow-active-claims", "--json"],
+    )
+    assert result.exit_code == 1, result.output
+    if failure_case == "corrupt_authority":
+        assert _files(state) == before
+    else:
+        assert json.loads(result.stdout)["error"]["code"] == expected_code
+        assert _files(state) == before
+
+
+def test_migrate_state_allow_active_claims_converges_log_projection_skew(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anvil.bundles.manager import BundleManager
+    from anvil.roots.registry import RootSetRegistry
+    from anvil.state.schema import SCHEMA_VERSION
+
+    state = tmp_path / ".anvil"
+    state.mkdir()
+    backend = _backend(state)
+    _seed(backend)
+    _create_bundle(backend)
+    monkeypatch.setattr(
+        "anvil.roots.registry.RootSetRegistry",
+        lambda: RootSetRegistry(tmp_path / "native-home"),
+    )
+    manager = BundleManager(
+        backend, FrozenClock(_T0), actor="codex-main", project_root=tmp_path,
+    )
+    saved_projection = state / "before-crash.db"
+    with closing(sqlite3.connect(saved_projection)) as saved:
+        backend._require_conn().backup(saved)
+        saved.execute("PRAGMA journal_mode=DELETE")
+        saved.execute("PRAGMA user_version=25")
+    claimed = manager.claim("B001").claim
+    backend.close()
+    shutil.copyfile(saved_projection, state / "state.db")
+    for suffix in ("-wal", "-shm"):
+        (state / f"state.db{suffix}").unlink(missing_ok=True)
+    saved_projection.unlink()
+    (state / "config.yaml").write_text("events_storage: local\n", encoding="utf-8")
+    before_log = (state / "events.jsonl").read_bytes()
+
+    result = _invoke(
+        tmp_path,
+        monkeypatch,
+        ["migrate", "state", "--yes", "--allow-active-claims", "--json"],
+    )
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)["data"]
+    assert data["migrated"] is True
+    assert data["to_version"] == SCHEMA_VERSION
+    assert claimed.id in data["active_claims"]
+    assert (state / "events.jsonl").read_bytes() == before_log
+
+    reopened = _backend(state)
+    try:
+        assert reopened.get_schema_version() == SCHEMA_VERSION
+        active = reopened.list_bundle_claims(status="active")
+        assert [c.id for c in active] == [claimed.id]
+    finally:
+        reopened.close()
