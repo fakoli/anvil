@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from anvil.actors import canonicalize_new_actor
+from pydantic import ValidationError
+
+from anvil.actors import ActorIdentityError, canonicalize_new_actor
 from anvil.clock import Clock
 from anvil.state.backend import Backend, EventRejected, TransactionAborted
 from anvil.state.models import (
@@ -140,25 +142,28 @@ def revise_task(
     clock: Clock | None = None,
 ) -> Task:
     """Append one CAS-checked task.revised specification update."""
-    actor = canonicalize_new_actor(actor)
-    active_clock = clock or getattr(backend, "_clock", None)
-    now = active_clock.now() if active_clock is not None else datetime.now(UTC)
-    payload = TaskRevisedPayload.model_validate(
-        {
-            "task_id": task_id,
-            "expected_revision": expected_revision,
-            "expected_status": expected_status,
-            "expected_updated_at": expected_updated_at,
-            "revision": expected_revision + 1,
-            "title": title,
-            "description": description,
-            "priority": priority,
-            "acceptance_criteria": acceptance_criteria,
-            "verification_commands": verification_commands,
-            "likely_files": likely_files,
-            "note": note,
-        }
-    )
+    try:
+        actor = canonicalize_new_actor(actor)
+        active_clock = clock or getattr(backend, "_clock", None)
+        now = active_clock.now() if active_clock is not None else datetime.now(UTC)
+        payload = TaskRevisedPayload.model_validate(
+            {
+                "task_id": task_id,
+                "expected_revision": expected_revision,
+                "expected_status": expected_status,
+                "expected_updated_at": expected_updated_at,
+                "revision": expected_revision + 1,
+                "title": title,
+                "description": description,
+                "priority": priority,
+                "acceptance_criteria": acceptance_criteria,
+                "verification_commands": verification_commands,
+                "likely_files": likely_files,
+                "note": note,
+            }
+        )
+    except (ActorIdentityError, ValidationError, TypeError) as exc:
+        raise EventRejected(f"task revision invalid: {exc}") from exc
     backend.append(
         EventDraft(
             timestamp=now,

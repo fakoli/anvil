@@ -236,6 +236,32 @@ def test_revise_task_cas_conflicts_and_offset_timestamps(
         )
 
 
+    # Stale CAS takes precedence over status-refusal if task moved concurrently.
+    _seed_task(revision_backend, "T009")
+    t9_stale = revision_backend.get_task("T009")
+    assert t9_stale is not None
+    transition_task(
+        revision_backend,
+        "T009",
+        "close",
+        "human",
+        expected_status=t9_stale.status.value,
+        expected_updated_at=t9_stale.updated_at,
+        resolution="cancelled",
+        reason="Cancelled concurrently",
+    )
+    with pytest.raises(EventRejected, match="stale_task"):
+        revise_task(
+            revision_backend,
+            "T009",
+            "human",
+            expected_revision=t9_stale.revision,
+            expected_status=t9_stale.status,
+            expected_updated_at=t9_stale.updated_at,
+            title="Stale concurrent edit",
+        )
+
+
 def test_revise_task_payload_validation_bounds_and_unicode() -> None:
     now = datetime(2026, 12, 7, 10, 0, tzinfo=UTC)
     base = {
@@ -612,7 +638,7 @@ def test_revise_task_readiness_profile_and_claim_bound_proof_guards(
             verification_commands=["pytest tests/other.py"],
         )
 
-    # Claim-bound ProofRequirement cannot be dropped by task.revised.
+    # Claim-bound ProofRequirement cannot be dropped even when an unbound proof shares the command.
     _seed_task(revision_backend, "T004")
     claim_bound = Verification(
         commands=["pytest -q"],
@@ -623,7 +649,13 @@ def test_revise_task_readiness_profile_and_claim_bound_proof_guards(
                 passing_exit_codes=[0],
                 label="`pytest -q` exits 0",
                 claim="core-tests",
-            )
+            ),
+            ProofRequirement(
+                kind=ProofKind.command,
+                command="pytest -q",
+                passing_exit_codes=[0, 5],
+                label="Duplicate unbound proof",
+            ),
         ],
     )
     revision_backend._require_conn().execute(  # noqa: SLF001
@@ -642,6 +674,36 @@ def test_revise_task_readiness_profile_and_claim_bound_proof_guards(
             expected_status=t4.status,
             expected_updated_at=t4.updated_at,
             verification_commands=["pytest tests/other.py"],
+        )
+
+    # Keeping the command preserves BOTH ProofRequirement entries rather than overwriting.
+    t4_revised = revise_task(
+        revision_backend,
+        "T004",
+        "human",
+        expected_revision=t4.revision,
+        expected_status=t4.status,
+        expected_updated_at=t4.updated_at,
+        verification_commands=["pytest -q", "pytest tests/other.py"],
+    )
+    kept_pytest = [
+        p for p in t4_revised.verification.required_proofs if p.command == "pytest -q"
+    ]
+    assert len(kept_pytest) == 2
+    assert kept_pytest[0].claim == "core-tests"
+    assert kept_pytest[1].passing_exit_codes == [0, 5]
+
+    # Revising task past MAX_CLAIM_COMMAND_PROOF_ARTIFACT_BYTES fails closed.
+    oversized_files = [f"src/module_{i:03d}/{'x' * 2900}.py" for i in range(100)]
+    with pytest.raises(EventRejected, match="snapshot limit"):
+        revise_task(
+            revision_backend,
+            "T004",
+            "human",
+            expected_revision=t4_revised.revision,
+            expected_status=t4_revised.status,
+            expected_updated_at=t4_revised.updated_at,
+            likely_files=oversized_files,
         )
 
 
@@ -671,10 +733,32 @@ def test_revise_task_actor_error_divergent_replay_and_post_append_abort(
             )
         )
 
+    # revise_task helper normalizes bad actor, payload errors, and invalid revision types.
+    with pytest.raises(EventRejected, match="task revision invalid"):
+        revise_task(
+            revision_backend,
+            "T001",
+            "bad\u202eactor",
+            expected_revision=t1.revision,
+            expected_status=t1.status,
+            expected_updated_at=t1.updated_at,
+            title="Bad helper actor",
+        )
+    with pytest.raises(EventRejected, match="task revision invalid"):
+        revise_task(
+            revision_backend,
+            "T001",
+            "human",
+            expected_revision=None,  # type: ignore[arg-type]
+            expected_status=t1.status,
+            expected_updated_at=t1.updated_at,
+            title="Bad revision type",
+        )
+
     # New task via task.created with revision > 1 is rejected.
     new_task = _task_payload("T099", "F001", "default", dependencies=[])
     new_task["revision"] = 2
-    with pytest.raises(EventRejected, match="new task revision must be 1"):
+    with pytest.raises(EventRejected, match="invalid initial or mismatched task revision"):
         revision_backend.append(
             _event("task.created", new_task, kind="task", target="T099")
         )

@@ -753,6 +753,8 @@ def _validate_revision_text(
     """Validate bounded UTF-8 text and reject control/bidi/surrogate chars."""
     if require_non_blank and not value.strip():
         raise ValueError(f"{field_name} must be non-empty")
+    if len(value) > max_utf8_bytes:
+        raise ValueError(f"{field_name} exceeds {max_utf8_bytes} UTF-8 bytes")
     for ch in value:
         cat = unicodedata.category(ch)
         if cat in {"Cs", "Zl", "Zp"}:

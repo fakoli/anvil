@@ -11724,13 +11724,18 @@ class SqliteBackend:
             ) from exc
         if not self._task_upsert_preserves_closure(conn, task):
             raise EventRejected("task.created: closure must match the existing audited disposition")
-        if (
-            payload.revision is not None
-            and payload.revision > 1
-            and conn.execute("SELECT 1 FROM tasks WHERE id = ?", (task.id,)).fetchone()
-            is None
+        existing_row = conn.execute(
+            "SELECT revision FROM tasks WHERE id = ?", (task.id,)
+        ).fetchone()
+        if payload.revision is not None and (
+            (existing_row is None and payload.revision > 1)
+            or (
+                existing_row is not None
+                and payload.revision != 1
+                and payload.revision != int(existing_row[0])
+            )
         ):
-            raise EventRejected("task.created: new task revision must be 1")
+            raise EventRejected("task.created: invalid initial or mismatched task revision")
 
     @staticmethod
     def _dependency_batch_has_cycle(dep_map: dict[str, list[str]]) -> bool:
@@ -12295,14 +12300,13 @@ class SqliteBackend:
             raise EventRejected(
                 "task_revision_refused: cannot revise verification commands bound to a profile"
             )
-        existing_cmd_proofs = {
-            proof.command: proof
-            for proof in task.verification.required_proofs
-            if proof.kind is ProofKind.command and proof.command is not None
-        }
+        existing_cmd_proofs: dict[str, list[ProofRequirement]] = {}
+        for proof in task.verification.required_proofs:
+            if proof.kind is ProofKind.command and proof.command is not None:
+                existing_cmd_proofs.setdefault(proof.command, []).append(proof)
         next_commands = set(payload.verification_commands)
-        for cmd, proof in existing_cmd_proofs.items():
-            if cmd not in next_commands and proof.claim is not None:
+        for cmd, proofs in existing_cmd_proofs.items():
+            if cmd not in next_commands and any(proof.claim is not None for proof in proofs):
                 raise EventRejected(
                     "task_revision_refused: cannot remove command bound to a task claim"
                 )
@@ -12311,16 +12315,20 @@ class SqliteBackend:
             for proof in task.verification.required_proofs
             if proof.kind is not ProofKind.command
         ]
-        cmd_proofs = [
-            existing_cmd_proofs.get(cmd)
-            or ProofRequirement(
-                kind=ProofKind.command,
-                command=cmd,
-                passing_exit_codes=[0],
-                label=f"`{cmd}` exits 0",
-            )
-            for cmd in payload.verification_commands
-        ]
+        cmd_proofs: list[ProofRequirement] = []
+        for cmd in payload.verification_commands:
+            preserved = existing_cmd_proofs.get(cmd)
+            if preserved:
+                cmd_proofs.extend(preserved)
+            else:
+                cmd_proofs.append(
+                    ProofRequirement(
+                        kind=ProofKind.command,
+                        command=cmd,
+                        passing_exit_codes=[0],
+                        label=f"`{cmd}` exits 0",
+                    )
+                )
         try:
             return Verification.model_validate(
                 {
@@ -12352,6 +12360,14 @@ class SqliteBackend:
         if row is None:
             raise EventRejected("task revision target not found")
         task = self._row_to_task(row, conn)
+        if (
+            task.revision != payload.expected_revision
+            or task.status != payload.expected_status
+            or task.updated_at != payload.expected_updated_at
+        ):
+            raise EventRejected(
+                "stale_task: task changed since last read; refresh before saving revision"
+            )
         if task.status in TERMINAL_TASK_STATUSES or task.status in {
             TaskStatus.claimed,
             TaskStatus.in_progress,
@@ -12360,14 +12376,6 @@ class SqliteBackend:
         }:
             raise EventRejected(
                 "task_revision_refused: cannot revise task while claimed, under review, or terminal"
-            )
-        if (
-            task.revision != payload.expected_revision
-            or task.status != payload.expected_status
-            or task.updated_at != payload.expected_updated_at
-        ):
-            raise EventRejected(
-                "stale_task: task changed since last read; refresh before saving revision"
             )
         if task.status not in {TaskStatus.proposed, TaskStatus.drafted}:
             if payload.acceptance_criteria is not None and not payload.acceptance_criteria:
@@ -12392,6 +12400,32 @@ class SqliteBackend:
                 "task_revision_refused: release active claim before revising task specification"
             )
         verification = self._build_revised_verification(task, payload)
+        candidate_task = task.model_copy(
+            update={
+                "title": payload.title if payload.title is not None else task.title,
+                "description": (
+                    payload.description if payload.description is not None else task.description
+                ),
+                "priority": payload.priority if payload.priority is not None else task.priority,
+                "acceptance_criteria": (
+                    payload.acceptance_criteria
+                    if payload.acceptance_criteria is not None
+                    else task.acceptance_criteria
+                ),
+                "verification": verification,
+                "likely_files": (
+                    payload.likely_files if payload.likely_files is not None else task.likely_files
+                ),
+                "revision": payload.revision,
+                "updated_at": event.timestamp,
+            }
+        )
+        try:
+            task_snapshot_revision(candidate_task)
+        except CanonicalJsonRefusal as exc:
+            raise EventRejected(
+                f"task_revision_refused: revised task exceeds snapshot limit: {exc}"
+            ) from exc
         return task, verification
 
     def _check_task_revised(
@@ -12412,6 +12446,10 @@ class SqliteBackend:
             if row is None:
                 raise TransactionAborted("task disappeared before task.revised write")
             task = self._row_to_task(row, conn)
+            if task.updated_at != payload.expected_updated_at:
+                raise TransactionAborted(
+                    "task.revised: task timestamp changed before commit"
+                )
             verification = self._build_revised_verification(task, payload)
 
         updated_title = payload.title if payload.title is not None else task.title
