@@ -57,6 +57,9 @@ fn openapi_contract_contains_all_typed_schemas() {
         "GlobalSettingsResponseV2",
         "HarnessCapabilityV2",
         "HarnessesResponseV2",
+        "HostDiagnosticsResponseV2",
+        "HostLogEntryV2",
+        "HostWritePolicyV2",
         "InboxDecisionItemV2",
         "InboxRepoErrorV2",
         "InboxResponseV2",
@@ -689,4 +692,62 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
     }))
     .expect("bundle checkpoint outcome fixture");
     assert_eq!(cp_out.bundle_id, "B001");
+
+    let host_json = json!({
+        "api_version": "2.0",
+        "observed_at": "2026-12-07T23:00:00Z",
+        "machine": {
+            "id": "host-a",
+            "label": "host-a",
+            "kind": "local"
+        },
+        "host_label": "host-a",
+        "anvil_version": "0.6.31",
+        "schema_version": 28,
+        "enrolled_repositories": 2,
+        "write_policy": {
+            "allow_writes": true,
+            "actor": "fakoli",
+            "mode": "read_write",
+            "writable_repositories": 1,
+            "read_only_repositories": 1,
+            "allowed_origins_count": 0
+        },
+        "logs": [
+            {
+                "timestamp": "2026-12-07T23:00:00Z",
+                "source": "controller",
+                "level": "info",
+                "action": "controller.started",
+                "repository_id": null,
+                "repository_label": null,
+                "actor": "fakoli",
+                "target": null,
+                "message": "Anvil Web v2 controller ready"
+            },
+            {
+                "timestamp": "2026-12-07T22:59:59Z",
+                "source": "frontier",
+                "level": "info",
+                "action": "task.scored",
+                "repository_id": repo_id,
+                "repository_label": "Alpha",
+                "actor": "anvil-cli",
+                "target": "task:T001",
+                "message": "task.scored (task:T001)"
+            }
+        ],
+        "logs_truncated": false
+    });
+    let host_diag: HostDiagnosticsResponseV2 =
+        serde_json::from_value(host_json.clone()).expect("host diagnostics fixture");
+    assert_eq!(host_diag.host_label, "host-a");
+    assert_eq!(host_diag.schema_version, 28);
+    assert_eq!(host_diag.write_policy.mode, HostWriteModeV2::ReadWrite);
+    assert_eq!(host_diag.logs.len(), 2);
+    assert_eq!(host_diag.logs[0].source, HostLogSourceV2::Controller);
+    assert_eq!(host_diag.logs[1].level, HostLogLevelV2::Info);
+    let mut bad_host = host_json;
+    bad_host["extra"] = json!(true);
+    assert!(serde_json::from_value::<HostDiagnosticsResponseV2>(bad_host).is_err());
 }

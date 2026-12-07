@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from concurrent.futures import Future
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,6 +37,7 @@ from anvil.read_contracts import (
     ProjectSnapshotPayloadV1,
     snapshot_digest,
 )
+from anvil.redaction import redact_secrets
 
 MAX_CONFIG_BYTES = 65_536
 MAX_OUTPUT_BYTES = 17 * 1024 * 1024
@@ -759,6 +761,22 @@ def _action_worker(
     return data
 
 
+_PATH_LOG_SCRUB_RE = re.compile(
+    r"(?:(?<=^)|(?<=[\s=(\"'`:,]))"
+    r"(?:[A-Za-z]:\\[^\s\"'`<>|]+|/(?!/)(?!api(?:/|$))[^\s\"'`<>|]+)"
+)
+
+
+def _scrub_controller_log_value(value: str, *, max_len: int = 512) -> str:
+    cleaned = redact_secrets(value or "")
+    home = str(Path.home())
+    if home:
+        cleaned = cleaned.replace(home, "[home]")
+    cleaned = _PATH_LOG_SCRUB_RE.sub("[path]", cleaned)
+    cleaned = "".join(ch if ord(ch) >= 0x20 and ord(ch) != 0x7F else " " for ch in cleaned).strip()
+    return cleaned[:max_len]
+
+
 class WebHTTPServer(ThreadingHTTPServer):
     """Eight request threads; four isolated readers and two reserved writer slots."""
 
@@ -771,7 +789,44 @@ class WebHTTPServer(ThreadingHTTPServer):
         self.sse_poll_interval: float = 0.25
         self.score_jobs: Any = None
         self._request_slot_state = threading.local()
+        self._activity_lock = threading.Lock()
+        self._activity_logs: deque[dict[str, Any]] = deque(maxlen=128)
         super().__init__(*args, **kwargs)
+
+    def record_activity(
+        self,
+        *,
+        action: str,
+        level: str = "info",
+        repository_id: str | None = None,
+        repository_label: str | None = None,
+        actor: str | None = None,
+        target: str | None = None,
+        message: str = "",
+    ) -> None:
+        clean_action = _scrub_controller_log_value(action, max_len=128) or "controller.event"
+        clean_message = _scrub_controller_log_value(message, max_len=1024) or clean_action
+        entry = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "source": "controller",
+            "level": level if level in {"info", "warn", "error"} else "info",
+            "action": clean_action,
+            "repository_id": repository_id,
+            "repository_label": (
+                _scrub_controller_log_value(repository_label, max_len=256)
+                if repository_label
+                else None
+            ),
+            "actor": _scrub_controller_log_value(actor, max_len=256) if actor else None,
+            "target": _scrub_controller_log_value(target, max_len=256) if target else None,
+            "message": clean_message,
+        }
+        with self._activity_lock:
+            self._activity_logs.append(entry)
+
+    def recent_activity_logs(self) -> list[dict[str, Any]]:
+        with self._activity_lock:
+            return list(self._activity_logs)
 
     def release_request_slot_for_sse(self) -> None:
         if getattr(self._request_slot_state, "held", False):
@@ -1234,6 +1289,14 @@ def make_server(
                     score_jobs=self.server.score_jobs,
                     score_worker=score_worker,
                 )
+                repo_match = re.match(r"^/api/v2/repositories/([0-9a-f]{24})/", request_path)
+                self.server.record_activity(
+                    action="api.v2.mutation",
+                    repository_id=repo_match[1] if repo_match is not None else None,
+                    actor=actor,
+                    target=request_path,
+                    message=f"POST {request_path}",
+                )
                 return
             match = re.fullmatch(
                 r"/api/repositories/([0-9a-f]{24})/(preview|transition|bundle-preview|bundle-claim|"
@@ -1391,6 +1454,15 @@ def make_server(
     server = WebHTTPServer(("127.0.0.1", config.port if port is None else port), Handler)
     server.sse_poll_interval = sse_poll_interval
     server.score_jobs = ScoreJobManager(shutdown_event=server.shutdown_event)
+    server.record_activity(
+        action="controller.started",
+        actor=actor if allow_writes else None,
+        message=(
+            f"Anvil Web v2 controller ready "
+            f"({'read_write' if allow_writes else 'read_only'}, "
+            f"{len(config.repositories)} enrolled repository(ies))."
+        ),
+    )
     return server
 
 

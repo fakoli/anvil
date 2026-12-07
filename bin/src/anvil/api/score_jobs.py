@@ -224,6 +224,11 @@ class ScoreJobManager:
             ]
         return items[:MAX_REPO_JOB_LIST]
 
+    def list_all(self, *, limit: int = 32) -> list[ScoreJobStatusV2]:
+        with self._lock:
+            items = [self._jobs[jid] for jid in reversed(self._order) if jid in self._jobs]
+        return items[: max(0, limit)]
+
     def current_seq(self) -> int:
         with self._lock:
             return self._seq

@@ -294,6 +294,40 @@ export interface HarnessesResponseV2 {
   llm_allow_api: boolean;
 }
 
+export interface HostDiagnosticsResponseV2 {
+  anvil_version: string;
+  api_version?: "2.0";
+  enrolled_repositories: number;
+  host_label: string;
+  logs?: HostLogEntryV2[];
+  logs_truncated?: boolean;
+  machine: MachineIdentityV2;
+  observed_at: string;
+  schema_version: number;
+  write_policy: HostWritePolicyV2;
+}
+
+export interface HostLogEntryV2 {
+  action: string;
+  actor?: string | null;
+  level?: "info" | "warn" | "error";
+  message: string;
+  repository_id?: string | null;
+  repository_label?: string | null;
+  source: "controller" | "frontier" | "score_job";
+  target?: string | null;
+  timestamp: string;
+}
+
+export interface HostWritePolicyV2 {
+  actor?: string | null;
+  allow_writes: boolean;
+  allowed_origins_count: number;
+  mode: "read_only" | "read_write";
+  read_only_repositories: number;
+  writable_repositories: number;
+}
+
 export interface InboxDecisionItemV2 {
   decision_id: string;
   kind: string;

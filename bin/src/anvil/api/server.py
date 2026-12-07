@@ -25,6 +25,7 @@ from .reads import (
     build_conflicts,
     build_global_settings,
     build_harnesses_response,
+    build_host_diagnostics,
     build_inbox,
     build_merge_check,
     build_prd_document,
@@ -185,6 +186,21 @@ def dispatch_api_v2_get(
                 .model_dump_json()
                 .encode("utf-8")
             )
+        elif request_path == "/api/v2/host":
+            _reject_unexpected_query(query)
+            recent_fn = getattr(server, "recent_activity_logs", None)
+            controller_logs = recent_fn() if callable(recent_fn) else None
+            payload_bytes = (
+                build_host_diagnostics(
+                    load_config(config_path),
+                    allow_writes=allow_writes,
+                    actor=actor,
+                    controller_logs=controller_logs,
+                    score_jobs=getattr(server, "score_jobs", None),
+                )
+                .model_dump_json()
+                .encode("utf-8")
+            )
         elif request_path == "/api/v2/events":
             params = _parse_query_params(
                 query,
@@ -208,6 +224,13 @@ def dispatch_api_v2_get(
                 )
             try:
                 handler.close_connection = True
+                record_fn = getattr(server, "record_activity", None)
+                if callable(record_fn):
+                    record_fn(
+                        action="sse.connected",
+                        repository_id=repo_id,
+                        message=f"SSE frontier stream opened ({repo_id or 'all repositories'}).",
+                    )
                 release_fn = getattr(server, "release_request_slot_for_sse", None)
                 if callable(release_fn):
                     release_fn()

@@ -254,6 +254,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         "/api/v2/inbox",
         "/api/v2/settings",
         "/api/v2/harnesses",
+        "/api/v2/host",
         "/api/v2/events",
         f"/api/v2/repositories/{sample_repo}/snapshot",
         f"/api/v2/repositories/{sample_repo}/conflicts",
@@ -339,6 +340,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
             "/api/v2/inbox",
             "/api/v2/settings",
             "/api/v2/harnesses",
+            "/api/v2/host",
             "/api/v2/events",
         }:
             assert any(rx.fullmatch(sample) for rx in server_regexes), sample
@@ -460,6 +462,7 @@ def test_runtime_payloads_conform_to_openapi_schemas(tmp_path: Path, monkeypatch
 
         for path, schema_name in (
             ("/api/v2/inbox", "InboxResponseV2"),
+            ("/api/v2/host", "HostDiagnosticsResponseV2"),
             (f"/api/v2/repositories/{repo_id}/snapshot", "RepositorySnapshotResponseV2"),
             (f"/api/v2/repositories/{repo_id}/conflicts", "ConflictsResponseV2"),
             (

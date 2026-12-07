@@ -1817,6 +1817,222 @@
         "title": "HarnessesResponseV2",
         "type": "object"
       },
+      "HostDiagnosticsResponseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "anvil_version": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Anvil Version",
+            "type": "string"
+          },
+          "api_version": {
+            "const": "2.0",
+            "default": "2.0",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "enrolled_repositories": {
+            "minimum": 0,
+            "title": "Enrolled Repositories",
+            "type": "integer"
+          },
+          "host_label": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Host Label",
+            "type": "string"
+          },
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/HostLogEntryV2"
+            },
+            "title": "Logs",
+            "type": "array"
+          },
+          "logs_truncated": {
+            "default": false,
+            "title": "Logs Truncated",
+            "type": "boolean"
+          },
+          "machine": {
+            "$ref": "#/components/schemas/MachineIdentityV2"
+          },
+          "observed_at": {
+            "title": "Observed At",
+            "type": "string"
+          },
+          "schema_version": {
+            "minimum": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "write_policy": {
+            "$ref": "#/components/schemas/HostWritePolicyV2"
+          }
+        },
+        "required": [
+          "observed_at",
+          "machine",
+          "host_label",
+          "anvil_version",
+          "schema_version",
+          "enrolled_repositories",
+          "write_policy"
+        ],
+        "title": "HostDiagnosticsResponseV2",
+        "type": "object"
+      },
+      "HostLogEntryV2": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Action",
+            "type": "string"
+          },
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor"
+          },
+          "level": {
+            "default": "info",
+            "enum": [
+              "info",
+              "warn",
+              "error"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "repository_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{24}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository Id"
+          },
+          "repository_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository Label"
+          },
+          "source": {
+            "enum": [
+              "controller",
+              "frontier",
+              "score_job"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "timestamp",
+          "source",
+          "action",
+          "message"
+        ],
+        "title": "HostLogEntryV2",
+        "type": "object"
+      },
+      "HostWritePolicyV2": {
+        "additionalProperties": false,
+        "properties": {
+          "actor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Actor"
+          },
+          "allow_writes": {
+            "title": "Allow Writes",
+            "type": "boolean"
+          },
+          "allowed_origins_count": {
+            "minimum": 0,
+            "title": "Allowed Origins Count",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "read_only",
+              "read_write"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "read_only_repositories": {
+            "minimum": 0,
+            "title": "Read Only Repositories",
+            "type": "integer"
+          },
+          "writable_repositories": {
+            "minimum": 0,
+            "title": "Writable Repositories",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "allow_writes",
+          "mode",
+          "writable_repositories",
+          "read_only_repositories",
+          "allowed_origins_count"
+        ],
+        "title": "HostWritePolicyV2",
+        "type": "object"
+      },
       "InboxDecisionItemV2": {
         "additionalProperties": false,
         "properties": {
@@ -4866,6 +5082,74 @@
           }
         },
         "summary": "Probe subscription CLI harnesses and opt-in API-token provider readiness."
+      }
+    },
+    "/api/v2/host": {
+      "get": {
+        "operationId": "getHostDiagnostics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostDiagnosticsResponseV2"
+                }
+              }
+            },
+            "description": "Local host diagnostics and bounded redacted activity logs."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "summary": "Read local host identity, Anvil/schema versions, active write policy, and redacted controller/frontier logs."
       }
     },
     "/api/v2/inbox": {
