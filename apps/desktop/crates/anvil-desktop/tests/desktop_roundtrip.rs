@@ -1,6 +1,7 @@
 use anvil_client::{
-    AnvilClientConfig, CloseResolution, ExecutionPreviewOperation, InboxResponseV2, PrdActionKind,
-    TaskActionKind, TaskInspectionResponseV2, TaskPriority,
+    AnvilClientConfig, ClearableSettingFieldV2, CloseResolution, ExecutionPreviewOperation,
+    HarnessBillingModeV2, HarnessIdV2, InboxResponseV2, LlmProviderNameV2, LlmReasoningEffortV2,
+    LlmTierNameV2, PrdActionKind, TaskActionKind, TaskInspectionResponseV2, TaskPriority,
 };
 use anvil_desktop::agentic_strip::DraftProposal;
 use anvil_desktop::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasReadyModal};
@@ -16,10 +17,12 @@ use anvil_desktop::review_cockpit::{
     parse_unified_diff, version_activity_rows,
 };
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
+use anvil_desktop::settings::{SettingsDraft, SettingsModalState, SettingsTextField};
+use anvil_desktop::state::LeftViewMode;
 use anvil_desktop::theme::DesignSystem;
 use anvil_desktop::{
-    ConfirmCas, ExitEditor, OpenInbox, SaveDraft, TogglePalette, WorkbenchShell,
-    register_keybindings,
+    ConfirmCas, ExitEditor, NextTask, OpenInbox, PaletteConfirm, SaveDraft, TogglePalette,
+    ViewColumns, WorkbenchShell, register_keybindings,
 };
 use gpui::{TestAppContext, VisualContext};
 use serde_json::{Value, json};
@@ -219,6 +222,34 @@ struct RoundtripMockState {
     last_prd_revise: Mutex<Option<Value>>,
     last_exec_req: Mutex<Option<Value>>,
     last_task_confirm: Mutex<Option<Value>>,
+    settings_state: Mutex<Value>,
+    settings_pending_patch: Mutex<Option<Value>>,
+    settings_conflict: AtomicBool,
+    settings_rev: AtomicUsize,
+    last_settings_preview: Mutex<Option<Value>>,
+    last_settings_confirm: Mutex<Option<Value>>,
+}
+
+fn initial_mock_settings() -> Value {
+    json!({
+        "api_version": "2.0",
+        "exists": true,
+        "writable": true,
+        "llm_provider": "agent-sdk",
+        "llm_allow_api": false,
+        "llm_model": "claude-sonnet-4-5",
+        "llm_tier": "sonnet",
+        "llm_reasoning_effort": "medium",
+        "auto_expand": true,
+        "auto_expand_threshold": 4,
+        "score_ceiling": 3,
+        "default_actor": "operator",
+        "bedrock_region": null,
+        "bedrock_profile": null,
+        "custom_base_url": null,
+        "custom_api_key_env": null,
+        "config_digest": "e".repeat(64)
+    })
 }
 
 async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
@@ -227,6 +258,7 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
     let mock = Arc::new(RoundtripMockState {
         task_revision: Mutex::new(1),
         prd_revision: Mutex::new(1),
+        settings_state: Mutex::new(initial_mock_settings()),
         ..Default::default()
     });
     let state_ref = mock.clone();
@@ -568,6 +600,227 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                             }
                         }),
                     ),
+                    ("GET", "/api/v2/settings") => (
+                        "200 OK",
+                        st.settings_state.lock().unwrap().clone(),
+                    ),
+                    ("GET", "/api/v2/harnesses") => {
+                        let s = st.settings_state.lock().unwrap().clone();
+                        let active_provider = s
+                            .get("llm_provider")
+                            .and_then(Value::as_str)
+                            .unwrap_or("agent-sdk")
+                            .to_string();
+                        let llm_allow_api = s
+                            .get("llm_allow_api")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        (
+                            "200 OK",
+                            json!({
+                                "api_version": "2.0",
+                                "active_provider": active_provider,
+                                "llm_allow_api": llm_allow_api,
+                                "harnesses": [
+                                    {
+                                        "id": "agent-sdk",
+                                        "label": "Claude Code (Subscription)",
+                                        "billing_mode": "subscription",
+                                        "recommended": true,
+                                        "available": true,
+                                        "configured": active_provider == "agent-sdk",
+                                        "status_detail": "claude CLI available",
+                                        "supports_reasoning_effort": true,
+                                        "supports_tiers": true
+                                    },
+                                    {
+                                        "id": "codex",
+                                        "label": "Codex CLI (Subscription)",
+                                        "billing_mode": "subscription",
+                                        "recommended": true,
+                                        "available": false,
+                                        "configured": active_provider == "codex",
+                                        "status_detail": "codex CLI not found on PATH",
+                                        "supports_reasoning_effort": true,
+                                        "supports_tiers": false
+                                    },
+                                    {
+                                        "id": "agy",
+                                        "label": "Antigravity (Subscription)",
+                                        "billing_mode": "subscription",
+                                        "recommended": true,
+                                        "available": true,
+                                        "configured": active_provider == "agy",
+                                        "status_detail": "agy CLI available",
+                                        "supports_reasoning_effort": true,
+                                        "supports_tiers": false
+                                    },
+                                    {
+                                        "id": "openai",
+                                        "label": "OpenAI (API Token)",
+                                        "billing_mode": "api_token",
+                                        "recommended": false,
+                                        "available": true,
+                                        "configured": active_provider == "openai",
+                                        "status_detail": "OPENAI_API_KEY set",
+                                        "supports_reasoning_effort": true,
+                                        "supports_tiers": false
+                                    },
+                                    {
+                                        "id": "anthropic",
+                                        "label": "Anthropic (API Token)",
+                                        "billing_mode": "api_token",
+                                        "recommended": false,
+                                        "available": false,
+                                        "configured": active_provider == "anthropic",
+                                        "status_detail": "ANTHROPIC_API_KEY not set",
+                                        "supports_reasoning_effort": true,
+                                        "supports_tiers": true
+                                    },
+                                    {
+                                        "id": "bedrock",
+                                        "label": "AWS Bedrock (API Token)",
+                                        "billing_mode": "api_token",
+                                        "recommended": false,
+                                        "available": false,
+                                        "configured": active_provider == "bedrock",
+                                        "status_detail": "AWS credentials missing",
+                                        "supports_reasoning_effort": false,
+                                        "supports_tiers": false
+                                    },
+                                    {
+                                        "id": "custom",
+                                        "label": "Custom OpenAI-Compatible",
+                                        "billing_mode": "api_token",
+                                        "recommended": false,
+                                        "available": true,
+                                        "configured": active_provider == "custom",
+                                        "status_detail": "Custom base URL supported",
+                                        "supports_reasoning_effort": false,
+                                        "supports_tiers": false
+                                    }
+                                ]
+                            }),
+                        )
+                    }
+                    ("POST", "/api/v2/settings/preview") => {
+                        *st.last_settings_preview.lock().unwrap() = Some(req_json.clone());
+                        let cur = st.settings_state.lock().unwrap().clone();
+                        let cur_digest = cur
+                            .get("config_digest")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let expected_digest = req_json
+                            .get("expected_config_digest")
+                            .and_then(Value::as_str);
+                        if st.settings_conflict.load(Ordering::SeqCst)
+                            || expected_digest.is_some_and(|d| d != cur_digest)
+                        {
+                            (
+                                "409 Conflict",
+                                json!({
+                                    "ok": false,
+                                    "error": {
+                                        "code": "stale_digest",
+                                        "message": "Global settings changed on disk; refresh before saving."
+                                    }
+                                }),
+                            )
+                        } else {
+                            let mut diff_keys = Vec::new();
+                            if let Some(obj) = req_json.as_object() {
+                                for (k, v) in obj {
+                                    if k == "expected_config_digest" {
+                                        continue;
+                                    }
+                                    if k == "clear_fields" {
+                                        if let Some(arr) = v.as_array() {
+                                            for cf in arr {
+                                                if let Some(s) = cf.as_str() {
+                                                    diff_keys.push(s.to_string());
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        diff_keys.push(k.clone());
+                                    }
+                                }
+                            }
+                            *st.settings_pending_patch.lock().unwrap() = Some(req_json.clone());
+                            let rev_n = st.settings_rev.load(Ordering::SeqCst) + 1;
+                            (
+                                "200 OK",
+                                json!({
+                                    "api_version": "2.0",
+                                    "preview_id": format!("prev-settings-{rev_n}"),
+                                    "expires_at": "2026-12-07T23:00:00Z",
+                                    "actor": "operator",
+                                    "requires_confirmation": true,
+                                    "summary": format!("Update {} global setting(s)", diff_keys.len()),
+                                    "diff_keys": diff_keys,
+                                    "expected_config_digest": cur_digest
+                                }),
+                            )
+                        }
+                    }
+                    ("POST", "/api/v2/settings/confirm") => {
+                        *st.last_settings_confirm.lock().unwrap() = Some(req_json.clone());
+                        if st.settings_conflict.load(Ordering::SeqCst) {
+                            (
+                                "409 Conflict",
+                                json!({
+                                    "ok": false,
+                                    "error": {
+                                        "code": "stale_digest",
+                                        "message": "Global settings changed on disk; refresh before saving."
+                                    }
+                                }),
+                            )
+                        } else {
+                            let patch = st
+                                .settings_pending_patch
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .unwrap_or(json!({}));
+                            let mut settings = st.settings_state.lock().unwrap();
+                            let mut updated_keys = Vec::new();
+                            if let (Some(obj), Some(patch_obj)) =
+                                (settings.as_object_mut(), patch.as_object())
+                            {
+                                for (k, v) in patch_obj {
+                                    if k == "expected_config_digest" {
+                                        continue;
+                                    }
+                                    if k == "clear_fields" {
+                                        if let Some(arr) = v.as_array() {
+                                            for cf in arr {
+                                                if let Some(field) = cf.as_str() {
+                                                    obj.insert(field.to_string(), Value::Null);
+                                                    updated_keys.push(field.to_string());
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        obj.insert(k.clone(), v.clone());
+                                        updated_keys.push(k.clone());
+                                    }
+                                }
+                                let rev_n = st.settings_rev.fetch_add(1, Ordering::SeqCst) + 1;
+                                let next_digest = format!("{:02x}", rev_n).repeat(32);
+                                obj.insert("config_digest".to_string(), json!(next_digest));
+                            }
+                            (
+                                "200 OK",
+                                json!({
+                                    "api_version": "2.0",
+                                    "updated_keys": updated_keys,
+                                    "settings": settings.clone()
+                                }),
+                            )
+                        }
+                    }
                     ("GET", path) if path.starts_with("/api/v2/events") => {
                         let frame = json!({
                             "api_version": "2.0",
@@ -1151,7 +1404,8 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
     assert!(mock.last_prd_revise.lock().unwrap().is_some());
     assert!(mock.last_exec_req.lock().unwrap().is_some());
 
-    bridge.shutdown();
+    bridge.send(RuntimeCommand::Shutdown);
+    drop(bridge);
 }
 
 #[gpui::test]
@@ -1722,4 +1976,436 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         assert!(s.cas_modal.is_none());
         assert!(s.editor_focus.is_none());
     });
+}
+
+#[test]
+fn settings_draft_diff_clear_fields_and_api_guard() {
+    let server: anvil_client::GlobalSettingsResponseV2 =
+        serde_json::from_value(initial_mock_settings()).unwrap();
+    let mut draft = SettingsDraft::from_settings(&server);
+    assert!(draft.build_preview_request(&server).is_none());
+
+    // Whitespace-only strings normalize to clear_fields when previously set; unchanged whitespace stays no-op.
+    draft.default_actor = "  operator  ".into();
+    assert!(draft.build_preview_request(&server).is_none());
+
+    draft.llm_model = "   ".into();
+    draft.default_actor = String::new();
+    draft.llm_tier = None;
+    draft.score_ceiling = None;
+    draft.llm_reasoning_effort = LlmReasoningEffortV2::High;
+    draft.auto_expand = false;
+    draft.auto_expand_threshold = 2;
+
+    let req = draft
+        .build_preview_request(&server)
+        .expect("diff should produce preview request");
+    assert_eq!(req.expected_config_digest.as_deref(), Some(server.config_digest.as_str()));
+    assert_eq!(req.llm_reasoning_effort, Some(LlmReasoningEffortV2::High));
+    assert_eq!(req.auto_expand, Some(false));
+    assert_eq!(req.auto_expand_threshold, Some(2));
+    assert!(req.llm_model.is_none());
+    assert!(req.default_actor.is_none());
+    assert!(req.llm_tier.is_none());
+    assert!(req.score_ceiling.is_none());
+    assert!(req.llm_provider.is_none());
+    assert_eq!(
+        req.clear_fields,
+        vec![
+            ClearableSettingFieldV2::ScoreCeiling,
+            ClearableSettingFieldV2::LlmTier,
+            ClearableSettingFieldV2::LlmModel,
+            ClearableSettingFieldV2::DefaultActor,
+        ]
+    );
+
+    // Clearing provider + bedrock/custom fields works cleanly too.
+    draft.llm_provider = None;
+    let req2 = draft.build_preview_request(&server).unwrap();
+    assert!(req2.clear_fields.contains(&ClearableSettingFieldV2::LlmProvider));
+
+    // llm_allow_api guard blocks API-token providers until opted in.
+    let mut modal_state = SettingsModalState {
+        draft: Some(SettingsDraft::from_settings(&server)),
+        ..Default::default()
+    };
+    assert!(!modal_state.is_api_provider_blocked());
+    for api_provider in [
+        LlmProviderNameV2::Openai,
+        LlmProviderNameV2::Anthropic,
+        LlmProviderNameV2::Bedrock,
+        LlmProviderNameV2::Custom,
+    ] {
+        modal_state.draft.as_mut().unwrap().llm_provider = Some(api_provider);
+        assert!(modal_state.is_api_provider_blocked());
+    }
+    modal_state.draft.as_mut().unwrap().llm_allow_api = true;
+    assert!(!modal_state.is_api_provider_blocked());
+}
+
+async fn pump_until(
+    cx: &mut TestAppContext,
+    shell_entity: &gpui::Entity<WorkbenchShell>,
+    bridge: &Arc<AnvilRuntimeBridge>,
+    pred: fn(&anvil_desktop::state::AppState) -> bool,
+) -> bool {
+    let executor = cx.background_executor.clone();
+    for _ in 0..50 {
+        executor.timer(Duration::from_millis(20)).await;
+        cx.update(|app| {
+            shell_entity.update(app, |shell, cx| {
+                while let Ok(ev) = bridge.events_rx.try_recv() {
+                    shell.handle_runtime_event(ev, cx);
+                }
+            });
+        });
+        cx.run_until_parked();
+        let done = cx.read(|app| pred(shell_entity.read(app).state.read(app)));
+        if done {
+            return true;
+        }
+    }
+    false
+}
+
+#[gpui::test]
+async fn gpui_t003_settings_load_preview_confirm_and_conflict_recovery(cx: &mut TestAppContext) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (base_url, mock) = rt.block_on(spawn_roundtrip_mock());
+
+    let tmp = TempDirGuard::new("gpui-settings");
+    let store = DraftStore::new(tmp.path());
+    let bridge = Arc::new(
+        AnvilRuntimeBridge::start_with_drafts(AnvilClientConfig::local(&base_url), store)
+            .expect("start bridge"),
+    );
+
+    cx.update(register_keybindings);
+    let design = DesignSystem::from_embedded().unwrap();
+    let (shell_entity, window_cx) = cx.add_window_view(|window, cx| {
+        let view = WorkbenchShell::with_bridge_manual_pump(
+            design,
+            Arc::clone(&bridge),
+            NotificationDispatcher::with_backend(Arc::new(RecordingNotificationBackend::default())),
+            cx,
+        );
+        let focus = gpui::Focusable::focus_handle(&view, cx);
+        window.focus(&focus, cx);
+        view
+    });
+    let window = window_cx.window_handle();
+
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.catalog.is_some() && s.snapshot.is_some()
+        })
+        .await,
+        "initial catalog + snapshot loaded"
+    );
+
+    // 1. Open Global Settings via Command Palette -> fetches GET /api/v2/settings + GET /api/v2/harnesses.
+    cx.dispatch_action(window, TogglePalette);
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "s e t t i n g s");
+    cx.dispatch_action(window, PaletteConfirm);
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.settings.is_open && !s.settings.loading && s.settings.harnesses.is_some()
+        })
+        .await,
+        "settings + harnesses loaded"
+    );
+
+    // Verify subscription vs opt-in API-token grouping and missing CLI status detail.
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(!s.palette_open);
+        let harnesses = s.settings.harnesses.as_ref().unwrap();
+        let sub_ids: Vec<HarnessIdV2> = harnesses
+            .harnesses
+            .iter()
+            .filter(|h| h.billing_mode == HarnessBillingModeV2::Subscription)
+            .map(|h| h.id)
+            .collect();
+        let api_ids: Vec<HarnessIdV2> = harnesses
+            .harnesses
+            .iter()
+            .filter(|h| h.billing_mode == HarnessBillingModeV2::ApiToken)
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(
+            sub_ids,
+            vec![HarnessIdV2::AgentSdk, HarnessIdV2::Codex, HarnessIdV2::Agy]
+        );
+        assert_eq!(
+            api_ids,
+            vec![
+                HarnessIdV2::Openai,
+                HarnessIdV2::Anthropic,
+                HarnessIdV2::Bedrock,
+                HarnessIdV2::Custom
+            ]
+        );
+        let codex = harnesses
+            .harnesses
+            .iter()
+            .find(|h| h.id == HarnessIdV2::Codex)
+            .unwrap();
+        assert!(!codex.available);
+        assert!(codex.status_detail.contains("not found"));
+    });
+
+    // 2. While Settings modal is open, NextTask / ViewColumns / SaveDraft / TogglePalette are blocked.
+    cx.dispatch_action(window, NextTask);
+    cx.dispatch_action(window, ViewColumns);
+    cx.dispatch_action(window, SaveDraft);
+    cx.dispatch_action(window, TogglePalette);
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.left_view, LeftViewMode::Stages);
+        assert!(!s.palette_open);
+        assert!(!s.save_in_flight);
+    });
+
+    // 3. llm_allow_api guard blocks selecting API-token providers while disabled.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_settings_provider(LlmProviderNameV2::Openai, cx);
+        });
+    });
+    cx.read(|app| {
+        let draft = shell_entity
+            .read(app)
+            .state
+            .read(app)
+            .settings
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!(draft.llm_provider, Some(LlmProviderNameV2::AgentSdk));
+    });
+
+    // 4. Switch to subscription provider + guardrails + clear DefaultActor & replace LlmModel via keystrokes.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_settings_provider(LlmProviderNameV2::Agy, cx);
+            shell.set_settings_tier(Some(LlmTierNameV2::Opus), cx);
+            shell.set_settings_effort(LlmReasoningEffortV2::High, cx);
+            shell.toggle_settings_auto_expand(cx);
+            shell.set_settings_auto_expand_threshold(2, cx);
+            shell.set_settings_score_ceiling(Some(5), cx);
+            shell.focus_settings_field(SettingsTextField::DefaultActor, cx);
+        });
+    });
+    cx.run_until_parked();
+    // Clear "operator" (8 chars) using Backspace keystrokes.
+    cx.simulate_keystrokes(
+        window,
+        "backspace backspace backspace backspace backspace backspace backspace backspace",
+    );
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.focus_settings_field(SettingsTextField::LlmModel, cx);
+        });
+    });
+    cx.run_until_parked();
+    // Clear "claude-sonnet-4-5" (17 chars) and type "gemini-2.5-pro".
+    for _ in 0..17 {
+        cx.simulate_keystrokes(window, "backspace");
+    }
+    cx.simulate_keystrokes(window, "g e m i n i - 2 . 5 - p r o");
+
+    cx.read(|app| {
+        let draft = shell_entity
+            .read(app)
+            .state
+            .read(app)
+            .settings
+            .draft
+            .as_ref()
+            .unwrap();
+        assert_eq!(draft.llm_provider, Some(LlmProviderNameV2::Agy));
+        assert_eq!(draft.llm_tier, Some(LlmTierNameV2::Opus));
+        assert_eq!(draft.llm_reasoning_effort, LlmReasoningEffortV2::High);
+        assert!(!draft.auto_expand);
+        assert_eq!(draft.auto_expand_threshold, 2);
+        assert_eq!(draft.score_ceiling, Some(5));
+        assert_eq!(draft.default_actor, "");
+        assert_eq!(draft.llm_model, "gemini-2.5-pro");
+    });
+
+    // 5. Preview -> Discard -> Preview -> Confirm persistence roundtrip.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.preview_settings_update(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.settings.busy && s.settings.pending_preview.is_some()
+        })
+        .await,
+        "settings preview loaded"
+    );
+    let preview_req = mock.last_settings_preview.lock().unwrap().clone().unwrap();
+    assert_eq!(preview_req["llm_provider"], json!("agy"));
+    assert_eq!(preview_req["clear_fields"], json!(["default_actor"]));
+    assert!(preview_req.get("llm_allow_api").is_none());
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.discard_settings_preview(cx);
+        });
+    });
+    cx.read(|app| {
+        assert!(
+            shell_entity
+                .read(app)
+                .state
+                .read(app)
+                .settings
+                .pending_preview
+                .is_none()
+        );
+    });
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.preview_settings_update(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.settings.busy && s.settings.pending_preview.is_some()
+        })
+        .await
+    );
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.confirm_settings_update(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.settings.busy
+                && s.settings.pending_preview.is_none()
+                && s.settings.status_message.is_some()
+        })
+        .await,
+        "settings confirm persisted"
+    );
+    assert!(mock.last_settings_confirm.lock().unwrap().is_some());
+
+    // Close via Escape (ExitEditor) and reopen to verify persisted reload from server.
+    cx.dispatch_action(window, ExitEditor);
+    cx.read(|app| {
+        assert!(!shell_entity.read(app).state.read(app).settings.is_open);
+    });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_settings_modal(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            s.settings.is_open && !s.settings.loading
+        })
+        .await
+    );
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let loaded = s.settings.settings.as_ref().unwrap();
+        assert_eq!(loaded.llm_provider, Some(LlmProviderNameV2::Agy));
+        assert_eq!(loaded.llm_model.as_deref(), Some("gemini-2.5-pro"));
+        assert_eq!(loaded.default_actor, None);
+        assert_eq!(loaded.score_ceiling, Some(5));
+        assert!(!loaded.auto_expand);
+        assert_eq!(loaded.auto_expand_threshold, 2);
+    });
+
+    // 6. Opt in to llm_allow_api -> hit 409 stale_digest -> Refresh recovers -> Confirm succeeds.
+    mock.settings_conflict.store(true, Ordering::SeqCst);
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.toggle_settings_allow_api(cx);
+            shell.set_settings_provider(LlmProviderNameV2::Custom, cx);
+            shell.focus_settings_field(SettingsTextField::CustomBaseUrl, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "h t t p s : / / e x a m p l e . t e s t / v 1");
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.preview_settings_update(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.settings.busy && s.settings.conflict_detected
+        })
+        .await,
+        "409 conflict surfaced"
+    );
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.settings.conflict_detected);
+        assert!(s.settings.pending_preview.is_none());
+        assert!(s.settings.error_message.as_deref().unwrap().contains("409"));
+    });
+
+    // Recover by refreshing settings and re-applying opt-in custom provider.
+    mock.settings_conflict.store(false, Ordering::SeqCst);
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_settings_modal(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.settings.loading && !s.settings.conflict_detected
+        })
+        .await,
+        "refresh cleared 409 conflict"
+    );
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.toggle_settings_allow_api(cx);
+            shell.set_settings_provider(LlmProviderNameV2::Custom, cx);
+            shell.preview_settings_update(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.settings.busy && s.settings.pending_preview.is_some()
+        })
+        .await
+    );
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.confirm_settings_update(cx);
+        });
+    });
+    assert!(
+        pump_until(cx, &shell_entity, &bridge, |s| {
+            !s.settings.busy
+                && s.settings.pending_preview.is_none()
+                && s.settings.status_message.is_some()
+        })
+        .await
+    );
+    cx.read(|app| {
+        let loaded = shell_entity
+            .read(app)
+            .state
+            .read(app)
+            .settings
+            .settings
+            .as_ref()
+            .unwrap();
+        assert!(loaded.llm_allow_api);
+        assert_eq!(loaded.llm_provider, Some(LlmProviderNameV2::Custom));
+    });
+
+    bridge.send(RuntimeCommand::Shutdown);
+    drop(bridge);
 }

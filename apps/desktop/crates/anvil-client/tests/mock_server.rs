@@ -323,6 +323,86 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
                     "git_diff": { "available": false }
                 }),
             ),
+            ("GET", "/api/v2/settings") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "exists": true,
+                    "writable": true,
+                    "llm_provider": "agent-sdk",
+                    "llm_allow_api": false,
+                    "llm_model": null,
+                    "llm_tier": null,
+                    "llm_reasoning_effort": "medium",
+                    "auto_expand": true,
+                    "auto_expand_threshold": 4,
+                    "score_ceiling": null,
+                    "default_actor": "fakoli",
+                    "bedrock_region": null,
+                    "bedrock_profile": null,
+                    "custom_base_url": null,
+                    "custom_api_key_env": null,
+                    "config_digest": "e".repeat(64)
+                }),
+            ),
+            ("GET", "/api/v2/harnesses") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "active_provider": "agent-sdk",
+                    "llm_allow_api": false,
+                    "harnesses": [{
+                        "id": "agent-sdk",
+                        "label": "Claude Code (Subscription)",
+                        "billing_mode": "subscription",
+                        "recommended": true,
+                        "available": true,
+                        "configured": true,
+                        "status_detail": "claude CLI available",
+                        "supports_reasoning_effort": true,
+                        "supports_tiers": true
+                    }]
+                }),
+            ),
+            ("POST", "/api/v2/settings/preview") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "preview_id": "s".repeat(43),
+                    "expires_at": "2026-12-07T23:00:00Z",
+                    "actor": "fakoli",
+                    "requires_confirmation": true,
+                    "summary": "Update 1 global setting(s): llm_provider",
+                    "diff_keys": ["llm_provider"],
+                    "expected_config_digest": "e".repeat(64)
+                }),
+            ),
+            ("POST", "/api/v2/settings/confirm") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "updated_keys": ["llm_provider"],
+                    "settings": {
+                        "api_version": "2.0",
+                        "exists": true,
+                        "writable": true,
+                        "llm_provider": "agy",
+                        "llm_allow_api": false,
+                        "llm_model": null,
+                        "llm_tier": null,
+                        "llm_reasoning_effort": "medium",
+                        "auto_expand": true,
+                        "auto_expand_threshold": 4,
+                        "score_ceiling": null,
+                        "default_actor": "fakoli",
+                        "bedrock_region": null,
+                        "bedrock_profile": null,
+                        "custom_base_url": null,
+                        "custom_api_key_env": null,
+                        "config_digest": "f".repeat(64)
+                    }
+                }),
+            ),
             ("GET", "/api/v2/inbox") => ServerReply::Json(
                 200,
                 json!({
@@ -573,6 +653,26 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
 
     let inbox = client.get_inbox().await.unwrap();
     assert_eq!(inbox.summary.repositories_ok, 1);
+
+    let settings = client.get_settings().await.unwrap();
+    assert_eq!(settings.llm_provider, Some(LlmProviderNameV2::AgentSdk));
+    let harnesses = client.get_harnesses().await.unwrap();
+    assert_eq!(harnesses.harnesses[0].id, HarnessIdV2::AgentSdk);
+    let sp = client
+        .preview_settings_update(&SettingsUpdatePreviewRequestV2 {
+            llm_provider: Some(LlmProviderNameV2::Agy),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let so = client
+        .confirm_settings_update(&SettingsConfirmRequestV2 {
+            preview_id: sp.preview_id,
+            confirmed: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(so.settings.llm_provider, Some(LlmProviderNameV2::Agy));
 
     // 409 outcome_unknown is surfaced explicitly on task T009, while 200 OK succeeds on T008
     let task_prev = client

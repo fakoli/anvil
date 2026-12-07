@@ -6,10 +6,12 @@ use anvil_client::{
     ActionConfirmation, AnvilClient, AnvilClientConfig, AnvilClientError, BundlesResponseV2,
     CatalogResponseV2, CloseResolution, ConfirmTaskActionOutcomeV2, ExecutionConfirmation,
     ExecutionPreviewRequest, ExecutionStatusResponseV2, FrontierSubscription, FrontierUpdate,
-    InboxResponseV2, MetadataPreviewRequest, PrdActionConfirmRequestV2, PrdActionPreviewRequestV2,
-    PrdDocumentResponseV2, PrdReviseRequestV2, PreviewResponseV2, RepositorySnapshotResponseV2,
-    SseBackoffConfig, TaskActionPreviewRequestV2, TaskInspectionResponseV2, TaskReviseRequestV2,
-    spawn_frontier_subscriber,
+    GlobalSettingsResponseV2, HarnessesResponseV2, InboxResponseV2, MetadataPreviewRequest,
+    PrdActionConfirmRequestV2, PrdActionPreviewRequestV2, PrdDocumentResponseV2,
+    PrdReviseRequestV2, PreviewResponseV2, RepositorySnapshotResponseV2,
+    SettingsConfirmRequestV2, SettingsPreviewResponseV2, SettingsUpdateOutcomeV2,
+    SettingsUpdatePreviewRequestV2, SseBackoffConfig, TaskActionPreviewRequestV2,
+    TaskInspectionResponseV2, TaskReviseRequestV2, spawn_frontier_subscriber,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -61,6 +63,11 @@ pub enum RuntimeCommand {
         reason: Option<String>,
         resolution: Option<CloseResolution>,
         duplicate_of: Option<String>,
+    },
+    LoadSettings,
+    PreviewSettingsUpdate(Box<SettingsUpdatePreviewRequestV2>),
+    ConfirmSettingsUpdate {
+        preview_id: String,
     },
     Shutdown,
 }
@@ -119,6 +126,19 @@ pub enum RuntimeEvent {
     CasActionError {
         target: Option<CasPreviewTarget>,
         preview_id: Option<String>,
+        is_conflict: bool,
+        message: String,
+    },
+    SettingsLoaded {
+        settings: Box<GlobalSettingsResponseV2>,
+        harnesses: HarnessesResponseV2,
+    },
+    SettingsPreviewLoaded(SettingsPreviewResponseV2),
+    SettingsConfirmed {
+        outcome: Box<SettingsUpdateOutcomeV2>,
+        harnesses: Option<HarnessesResponseV2>,
+    },
+    SettingsError {
         is_conflict: bool,
         message: String,
     },
@@ -684,6 +704,87 @@ async fn handle_command(
                 shutdown,
             )
             .await;
+        }
+        RuntimeCommand::LoadSettings => {
+            let (set_res, har_res) = tokio::join!(client.get_settings(), client.get_harnesses());
+            match (set_res, har_res) {
+                (Ok(settings), Ok(harnesses)) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::SettingsLoaded {
+                            settings: Box::new(settings),
+                            harnesses,
+                        },
+                        shutdown,
+                    )
+                    .await;
+                }
+                (Err(err), _) | (_, Err(err)) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::SettingsError {
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                }
+            }
+        }
+        RuntimeCommand::PreviewSettingsUpdate(req) => {
+            match client.preview_settings_update(&req).await {
+                Ok(preview) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::SettingsPreviewLoaded(preview),
+                        shutdown,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::SettingsError {
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                }
+            }
+        }
+        RuntimeCommand::ConfirmSettingsUpdate { preview_id } => {
+            let req = SettingsConfirmRequestV2 {
+                preview_id,
+                confirmed: true,
+            };
+            match client.confirm_settings_update(&req).await {
+                Ok(outcome) => {
+                    let harnesses = client.get_harnesses().await.ok();
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::SettingsConfirmed {
+                            outcome: Box::new(outcome),
+                            harnesses,
+                        },
+                        shutdown,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::SettingsError {
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                }
+            }
         }
     }
     false

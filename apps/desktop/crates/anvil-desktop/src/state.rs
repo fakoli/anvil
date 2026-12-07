@@ -3,6 +3,7 @@
 use crate::agentic_strip::DraftProposal;
 use crate::cas_modal::CasModalState;
 use crate::editor::{EditorFocusField, PrdDraft, RightPaneTab, TaskDraft};
+use crate::settings::SettingsModalState;
 use crate::theme::{DesignSystem, ThemeId, ThemePalette};
 use anvil_client::{
     BundlesResponseV2, CatalogResponseV2, ExecutionStatusResponseV2, FrontierEventV2,
@@ -135,6 +136,7 @@ pub enum PaletteAction {
     SelectRepository(String),
     SelectTask(String),
     OpenPrdEditor,
+    OpenSettings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +188,7 @@ pub struct AppState {
     pub active_capabilities_status: Option<ExecutionStatusResponseV2>,
     pub decision_inputs: BTreeMap<(String, String, String), String>,
     pub active_decision_id: Option<String>,
+    pub settings: SettingsModalState,
 }
 
 impl AppState {
@@ -233,6 +236,7 @@ impl AppState {
             active_capabilities_status: None,
             decision_inputs: BTreeMap::new(),
             active_decision_id: None,
+            settings: SettingsModalState::default(),
         }
     }
 
@@ -795,6 +799,11 @@ impl AppState {
                 label: "PRD: Edit Active PRD".into(),
                 subtitle: "Open PRD markdown & decisions in Right Pane".into(),
                 action: PaletteAction::OpenPrdEditor,
+            },
+            PaletteItem {
+                label: "Settings: Global Settings & Harnesses".into(),
+                subtitle: "Configure subscription CLI harnesses, guardrails, and ~/.config/anvil/config.yaml".into(),
+                action: PaletteAction::OpenSettings,
             },
         ];
 

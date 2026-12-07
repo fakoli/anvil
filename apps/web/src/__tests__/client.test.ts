@@ -187,8 +187,19 @@ describe("AnvilApiClient", () => {
       preview_id: "p".repeat(43),
       confirmed: true,
     });
+    await client.getSettings();
+    await client.getHarnesses();
+    await client.previewSettingsUpdate({ llm_provider: "agy" });
+    await client.confirmSettingsUpdate({
+      preview_id: "s".repeat(43),
+      confirmed: true,
+    });
 
-    expect(fetchMock).toHaveBeenCalledTimes(12);
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+    expect(fetchMock.mock.calls[12]?.[0]).toBe("http://127.0.0.1:8780/api/v2/settings");
+    expect(fetchMock.mock.calls[13]?.[0]).toBe("http://127.0.0.1:8780/api/v2/harnesses");
+    expect(fetchMock.mock.calls[14]?.[0]).toBe("http://127.0.0.1:8780/api/v2/settings/preview");
+    expect(fetchMock.mock.calls[15]?.[0]).toBe("http://127.0.0.1:8780/api/v2/settings/confirm");
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
       `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/tasks/default/T001/inspection`,
     );

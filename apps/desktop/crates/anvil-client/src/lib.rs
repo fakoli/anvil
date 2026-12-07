@@ -605,4 +605,26 @@ impl AnvilClient {
         )
         .await
     }
+
+    pub async fn get_settings(&self) -> Result<GlobalSettingsResponseV2, AnvilClientError> {
+        self.get_json("/api/v2/settings").await
+    }
+
+    pub async fn get_harnesses(&self) -> Result<HarnessesResponseV2, AnvilClientError> {
+        self.get_json("/api/v2/harnesses").await
+    }
+
+    pub async fn preview_settings_update(
+        &self,
+        body: &SettingsUpdatePreviewRequestV2,
+    ) -> Result<SettingsPreviewResponseV2, AnvilClientError> {
+        self.post_json("/api/v2/settings/preview", body).await
+    }
+
+    pub async fn confirm_settings_update(
+        &self,
+        body: &SettingsConfirmRequestV2,
+    ) -> Result<SettingsUpdateOutcomeV2, AnvilClientError> {
+        self.post_json("/api/v2/settings/confirm", body).await
+    }
 }

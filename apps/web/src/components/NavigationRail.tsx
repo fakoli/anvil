@@ -15,6 +15,7 @@ export interface NavigationRailProps {
   onSelectRepository: (repositoryId: string) => void;
   onSelectLens: (lens: WorkbenchLens) => void;
   onToggleTheme: () => void;
+  onOpenSettings?: () => void;
 }
 
 const LENS_ITEMS: Array<{ id: WorkbenchLens; label: string }> = [
@@ -34,6 +35,7 @@ export function NavigationRail({
   onSelectRepository,
   onSelectLens,
   onToggleTheme,
+  onOpenSettings,
 }: NavigationRailProps) {
   return (
     <aside className="nav-rail" aria-label="Primary navigation">
@@ -137,6 +139,18 @@ export function NavigationRail({
           <span className="frontier-dot" data-status={frontierStatus} aria-hidden="true" />
           <span>Frontier: {frontierStatus}</span>
         </div>
+
+        {onOpenSettings && (
+          <button
+            type="button"
+            className="theme-toggle"
+            onClick={onOpenSettings}
+            aria-label="Open global settings"
+          >
+            <span>Settings</span>
+            <span>Harnesses</span>
+          </button>
+        )}
 
         <button
           type="button"

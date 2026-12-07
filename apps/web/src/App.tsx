@@ -33,6 +33,7 @@ import { NavigationRail } from "./components/NavigationRail";
 import type { WorkbenchLens } from "./components/NavigationRail";
 import { PrdEditor } from "./components/PrdEditor";
 import { ReviewInbox } from "./components/ReviewInbox";
+import { SettingsModal } from "./components/SettingsModal";
 import { SplitPane } from "./components/SplitPane";
 import { TaskEditor } from "./components/TaskEditor";
 import { useTheme } from "./theme/useTheme";
@@ -117,6 +118,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [casConflict, setCasConflict] = useState<CasConflictState | null>(null);
   const [casLoading, setCasLoading] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [executionByTaskKey, setExecutionByTaskKey] = useState<
     Record<string, ExecutionStatusResponseV2>
   >({});
@@ -1145,7 +1147,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   useEffect(() => {
     const handleGlobalShortcuts = (event: KeyboardEvent) => {
-      if (pendingModal || casConflict) {
+      if (pendingModal || casConflict || settingsOpen) {
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -1206,6 +1208,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     pendingModal,
     casConflict,
     paletteOpen,
+    settingsOpen,
     activeLens,
     boardExpanded,
     visiblePrdTasks,
@@ -1238,6 +1241,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         label: "Open Event Frontier",
         category: "Lens",
         onSelect: () => setActiveLens("events"),
+      },
+      {
+        id: "action-settings",
+        label: "Open Global Settings & Harnesses",
+        category: "Preference",
+        onSelect: () => setSettingsOpen(true),
       },
       {
         id: "action-theme",
@@ -1375,7 +1384,8 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     [],
   );
 
-  const anyModalOpen = pendingModal !== null || casConflict !== null || paletteOpen;
+  const anyModalOpen =
+    pendingModal !== null || casConflict !== null || paletteOpen || settingsOpen;
 
   const currentExecutionKey =
     selectedRepoId && taskInspection
@@ -1465,6 +1475,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
           setActiveLens(lens);
         }}
         onToggleTheme={toggleTheme}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
       <main className="workbench-main">
         <header className="titlebar">
@@ -1547,6 +1558,19 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         open={paletteOpen}
         items={paletteItems}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        client={client}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(outcome) => {
+          setNoticeBanner(
+            outcome.updated_keys.length > 0
+              ? `Saved global settings (${outcome.updated_keys.join(", ")}).`
+              : "Saved global settings.",
+          );
+        }}
       />
     </div>
   );

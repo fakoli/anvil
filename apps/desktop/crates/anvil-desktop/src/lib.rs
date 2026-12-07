@@ -8,6 +8,7 @@ pub mod macos;
 pub mod rail;
 pub mod review_cockpit;
 pub mod runtime;
+pub mod settings;
 pub mod state;
 pub mod theme;
 
@@ -16,10 +17,12 @@ use crate::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasR
 use crate::editor::{DraftKey, EditorFocusField, RightPaneTab};
 use crate::macos::{NotificationDispatcher, PendingReviewMenuModel};
 use crate::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
+use crate::settings::SettingsTextField;
 use crate::state::{ActiveLens, AppState, LeftViewMode, PaletteAction};
 use crate::theme::{DesignSystem, ThemePalette};
 use anvil_client::{
-    AnvilClientConfig, ExecutionPreviewOperation, PrdActionKind, TaskActionKind,
+    AnvilClientConfig, ExecutionPreviewOperation, LlmProviderNameV2, LlmReasoningEffortV2,
+    LlmTierNameV2, PrdActionKind, TaskActionKind,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable,
@@ -33,6 +36,7 @@ pub const WORKBENCH_KEY_CONTEXT: &str = "AnvilWorkbench";
 pub const PALETTE_KEY_CONTEXT: &str = "AnvilPalette";
 pub const EDITOR_KEY_CONTEXT: &str = "AnvilEditor";
 pub const CAS_MODAL_KEY_CONTEXT: &str = "AnvilCasModal";
+pub const SETTINGS_MODAL_KEY_CONTEXT: &str = "AnvilSettingsModal";
 
 actions!(
     anvil_desktop,
@@ -421,6 +425,24 @@ impl WorkbenchShell {
                     }
                     state.last_error = Some(message);
                 }
+                RuntimeEvent::SettingsLoaded {
+                    settings,
+                    harnesses,
+                } => {
+                    state.settings.apply_loaded(*settings, harnesses);
+                }
+                RuntimeEvent::SettingsPreviewLoaded(preview) => {
+                    state.settings.apply_preview(preview);
+                }
+                RuntimeEvent::SettingsConfirmed { outcome, harnesses } => {
+                    state.settings.apply_confirmed(*outcome, harnesses);
+                }
+                RuntimeEvent::SettingsError {
+                    is_conflict,
+                    message,
+                } => {
+                    state.settings.apply_error(is_conflict, message);
+                }
                 RuntimeEvent::Frontier(update) => {
                     state.apply_frontier_update(update);
                 }
@@ -804,7 +826,7 @@ impl WorkbenchShell {
 
     pub fn save_active_draft(&mut self, cx: &mut Context<Self>) {
         let cmd = self.state.update(cx, |s, cx| {
-            if s.palette_open || s.cas_modal.is_some() || s.save_in_flight {
+            if s.palette_open || s.cas_modal.is_some() || s.settings.is_open || s.save_in_flight {
                 return None;
             }
             if s.editing_prd {
@@ -1195,6 +1217,216 @@ impl WorkbenchShell {
         cx.notify();
     }
 
+    pub fn open_settings_modal(&mut self, cx: &mut Context<Self>) {
+        let should_load = self.state.update(cx, |s, cx| {
+            if s.cas_modal.is_some() || s.settings.busy {
+                return false;
+            }
+            s.palette_open = false;
+            s.repo_dropdown_open = false;
+            s.editor_focus = None;
+            s.active_decision_id = None;
+            s.settings.open();
+            cx.notify();
+            true
+        });
+        if should_load && let Some(bridge) = &self.bridge {
+            bridge.send(RuntimeCommand::LoadSettings);
+        }
+        cx.notify();
+    }
+
+    pub fn close_settings_modal(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.settings.close();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn set_settings_provider(
+        &mut self,
+        provider: LlmProviderNameV2,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            let allow_api = s.settings.draft.as_ref().is_some_and(|d| d.llm_allow_api);
+            if crate::settings::is_api_token_provider(provider) && !allow_api {
+                return;
+            }
+            if let Some(draft) = &mut s.settings.draft {
+                draft.llm_provider = Some(provider);
+                s.settings.mark_dirty();
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_settings_allow_api(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            if let Some(draft) = &mut s.settings.draft {
+                draft.llm_allow_api = !draft.llm_allow_api;
+                s.settings.mark_dirty();
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn set_settings_tier(&mut self, tier: Option<LlmTierNameV2>, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            if let Some(draft) = &mut s.settings.draft {
+                draft.llm_tier = tier;
+                s.settings.mark_dirty();
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn set_settings_effort(
+        &mut self,
+        effort: LlmReasoningEffortV2,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            if let Some(draft) = &mut s.settings.draft {
+                draft.llm_reasoning_effort = effort;
+                s.settings.mark_dirty();
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn toggle_settings_auto_expand(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            if let Some(draft) = &mut s.settings.draft {
+                draft.auto_expand = !draft.auto_expand;
+                s.settings.mark_dirty();
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn set_settings_auto_expand_threshold(
+        &mut self,
+        threshold: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            if let Some(draft) = &mut s.settings.draft {
+                draft.auto_expand_threshold = threshold.clamp(1, 5);
+                s.settings.mark_dirty();
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn set_settings_score_ceiling(&mut self, ceiling: Option<u64>, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            if let Some(draft) = &mut s.settings.draft {
+                draft.score_ceiling = ceiling.map(|c| c.clamp(1, 5));
+                s.settings.mark_dirty();
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn focus_settings_field(&mut self, field: SettingsTextField, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return;
+            }
+            s.settings.active_text_field = Some(field);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn discard_settings_preview(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if s.settings.busy {
+                return;
+            }
+            s.settings.pending_preview = None;
+            s.settings.error_message = None;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    pub fn preview_settings_update(&mut self, cx: &mut Context<Self>) {
+        let req = self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() {
+                return None;
+            }
+            if s.settings.is_api_provider_blocked() {
+                s.settings.error_message =
+                    Some("Enable llm_allow_api before selecting an API-token provider.".to_string());
+                cx.notify();
+                return None;
+            }
+            let (Some(server), Some(draft)) = (&s.settings.settings, &s.settings.draft) else {
+                return None;
+            };
+            let req = draft.build_preview_request(server)?;
+            s.settings.busy = true;
+            s.settings.conflict_detected = false;
+            s.settings.error_message = None;
+            s.settings.status_message = None;
+            cx.notify();
+            Some(req)
+        });
+        if let (Some(bridge), Some(preview_req)) = (&self.bridge, req) {
+            bridge.send(RuntimeCommand::PreviewSettingsUpdate(Box::new(preview_req)));
+        }
+        cx.notify();
+    }
+
+    pub fn confirm_settings_update(&mut self, cx: &mut Context<Self>) {
+        let preview_id = self.state.update(cx, |s, cx| {
+            if s.settings.busy || !s.settings.is_writable() || s.settings.conflict_detected {
+                return None;
+            }
+            let preview_id = s.settings.pending_preview.as_ref()?.preview_id.clone();
+            s.settings.busy = true;
+            s.settings.error_message = None;
+            s.settings.status_message = None;
+            cx.notify();
+            Some(preview_id)
+        });
+        if let (Some(bridge), Some(id)) = (&self.bridge, preview_id) {
+            bridge.send(RuntimeCommand::ConfirmSettingsUpdate { preview_id: id });
+        }
+        cx.notify();
+    }
+
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.toggle_theme();
@@ -1213,7 +1445,7 @@ impl WorkbenchShell {
 
     pub fn toggle_palette(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            if s.cas_modal.is_some() {
+            if s.cas_modal.is_some() || s.settings.is_open {
                 return;
             }
             s.toggle_palette();
@@ -1317,6 +1549,23 @@ impl WorkbenchShell {
                             return true;
                         }
                     }
+                }
+                return false;
+            }
+
+            if s.settings.is_open {
+                if is_backspace {
+                    if s.settings.pop_char() {
+                        cx.notify();
+                        return true;
+                    }
+                    return false;
+                }
+                if let Some(ch) = typed_char
+                    && s.settings.push_char(ch)
+                {
+                    cx.notify();
+                    return true;
                 }
                 return false;
             }
@@ -1435,6 +1684,7 @@ impl WorkbenchShell {
             PaletteAction::SelectRepository(repo) => self.select_repo(repo, cx),
             PaletteAction::SelectTask(task) => self.select_task(task, cx),
             PaletteAction::OpenPrdEditor => self.open_prd_editor(cx),
+            PaletteAction::OpenSettings => self.open_settings_modal(cx),
         }
     }
 }
@@ -1476,6 +1726,7 @@ impl Render for WorkbenchShell {
             None
         };
         let cas_overlay = cas_modal::render_cas_modal(&state, palette, cx);
+        let settings_overlay = settings::render_settings_modal(&state, palette, cx);
 
         let titlebar = div()
             .id("workbench-titlebar")
@@ -1612,6 +1863,8 @@ impl Render for WorkbenchShell {
             PALETTE_KEY_CONTEXT
         } else if state.cas_modal.is_some() {
             CAS_MODAL_KEY_CONTEXT
+        } else if state.settings.is_open {
+            SETTINGS_MODAL_KEY_CONTEXT
         } else if state.editor_focus.is_some() || state.active_decision_id.is_some() {
             EDITOR_KEY_CONTEXT
         } else {
@@ -1635,6 +1888,7 @@ impl Render for WorkbenchShell {
                 let target = shell.state.update(cx, |s, cx| {
                     if !s.palette_open
                         && s.cas_modal.is_none()
+                        && !s.settings.is_open
                         && s.editor_focus.is_none()
                         && s.active_decision_id.is_none()
                     {
@@ -1674,6 +1928,7 @@ impl Render for WorkbenchShell {
                 let target = shell.state.update(cx, |s, cx| {
                     if !s.palette_open
                         && s.cas_modal.is_none()
+                        && !s.settings.is_open
                         && s.editor_focus.is_none()
                         && s.active_decision_id.is_none()
                     {
@@ -1746,6 +2001,8 @@ impl Render for WorkbenchShell {
                         }
                         s.cas_modal = None;
                         s.active_decision_id = None;
+                    } else if s.settings.is_open {
+                        s.settings.close();
                     } else if s.editor_focus.is_some() || s.active_decision_id.is_some() {
                         s.editor_focus = None;
                         s.active_decision_id = None;
@@ -1771,6 +2028,7 @@ impl Render for WorkbenchShell {
                 let s = shell.state.read(cx);
                 if !s.palette_open
                     && s.cas_modal.is_none()
+                    && !s.settings.is_open
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -1781,6 +2039,7 @@ impl Render for WorkbenchShell {
                 let s = shell.state.read(cx);
                 if !s.palette_open
                     && s.cas_modal.is_none()
+                    && !s.settings.is_open
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -1791,6 +2050,7 @@ impl Render for WorkbenchShell {
                 let s = shell.state.read(cx);
                 if !s.palette_open
                     && s.cas_modal.is_none()
+                    && !s.settings.is_open
                     && s.editor_focus.is_none()
                     && s.active_decision_id.is_none()
                 {
@@ -1808,6 +2068,9 @@ impl Render for WorkbenchShell {
 
         if let Some(overlay) = palette_overlay {
             shell_div = shell_div.child(overlay);
+        }
+        if let Some(settings) = settings_overlay {
+            shell_div = shell_div.child(settings);
         }
         if let Some(cas) = cas_overlay {
             shell_div = shell_div.child(cas);
@@ -2124,6 +2387,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("ctrl-enter", ConfirmCas, Some(CAS_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ClosePalette, Some(PALETTE_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(CAS_MODAL_KEY_CONTEXT)),
+        KeyBinding::new("escape", ExitEditor, Some(SETTINGS_MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("escape", ExitEditor, Some(WORKBENCH_KEY_CONTEXT)),
         KeyBinding::new("up", PaletteUp, Some(PALETTE_KEY_CONTEXT)),
