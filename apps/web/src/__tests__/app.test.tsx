@@ -96,10 +96,24 @@ describe("App shell", () => {
             native_writer: true,
             writable: true,
           },
-          snapshot: { tasks: [] },
-          task_revisions: {},
+          snapshot: {
+            prds: [{ ref: { prd_id: "default" }, title: "Core PRD", status: "approved" }],
+            tasks: [
+              {
+                ref: { prd_id: "default", task_id: "T001" },
+                local_id: "T001",
+                prd_ref: { prd_id: "default" },
+                title: `Task at ${observedAt}`,
+                status: "ready",
+                priority: "high",
+                dependency_refs: [],
+                acceptance_criteria: ["Clean shell"],
+              },
+            ],
+          },
+          task_revisions: { "default:T001": 1 },
           task_editability: {},
-          workflow: { enabled: true, versions: {} },
+          workflow: { enabled: true, versions: {}, actions: {} },
         });
       }
       return jsonResponse({});
@@ -118,8 +132,8 @@ describe("App shell", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("anvil-core — Stages & Columns")).toBeTruthy();
-      expect(screen.getByText(/Project anvil-ui-v2 loaded at 2026-12-07T15:00:00Z/)).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Agile stages" })).toBeTruthy();
+      expect(screen.getByText(/Task at 2026-12-07T15:00:00Z/)).toBeTruthy();
       expect(screen.getByLabelText("3 pending items")).toBeTruthy();
     });
     expect(screen.getByText("write: operator")).toBeTruthy();
@@ -183,11 +197,12 @@ describe("App shell", () => {
 
     await waitFor(() => {
       expect(screen.getByLabelText("6 pending items")).toBeTruthy();
-      expect(screen.getByText(/Project anvil-ui-v2 loaded at 2026-12-07T15:05:00Z/)).toBeTruthy();
+      expect(screen.getByText(/Task at 2026-12-07T15:05:00Z/)).toBeTruthy();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Review Inbox/i }));
-    expect(screen.getByText(/4 task\(s\) in review, 2 open PRD decision\(s\)/)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Cross-repository Review Inbox" })).toBeTruthy();
+    expect(screen.getByText(/4 task\(s\) awaiting review/)).toBeTruthy();
   });
 
   it("discards out-of-order responses on rapid repo switching and renders API errors cleanly", async () => {
@@ -244,10 +259,24 @@ describe("App shell", () => {
             native_writer: true,
             writable: true,
           },
-          snapshot: { tasks: [] },
-          task_revisions: {},
+          snapshot: {
+            prds: [{ ref: { prd_id: "default" }, title: "Beta PRD", status: "approved" }],
+            tasks: [
+              {
+                ref: { prd_id: "default", task_id: "TB1" },
+                local_id: "TB1",
+                prd_ref: { prd_id: "default" },
+                title: "Beta task marker",
+                status: "ready",
+                priority: "medium",
+                dependency_refs: [],
+                acceptance_criteria: [],
+              },
+            ],
+          },
+          task_revisions: { "default:TB1": 1 },
           task_editability: {},
-          workflow: { enabled: false, versions: {} },
+          workflow: { enabled: false, versions: {}, actions: {} },
         });
       }
       return jsonResponse({});
@@ -264,7 +293,7 @@ describe("App shell", () => {
     // Switch quickly to repo-beta before slow repo-alpha resolves
     fireEvent.click(screen.getByRole("button", { name: "repo-beta" }));
     await waitFor(() => {
-      expect(screen.getByText(/Project proj-beta loaded/)).toBeTruthy();
+      expect(screen.getByText("Beta task marker")).toBeTruthy();
     });
     // Inbox error banner must remain visible even after snapshot succeeds
     expect(screen.getByRole("alert").textContent).toContain("Inbox snapshot temporarily busy.");
@@ -284,14 +313,28 @@ describe("App shell", () => {
             native_writer: true,
             writable: true,
           },
-          snapshot: { tasks: [] },
+          snapshot: {
+            prds: [{ ref: { prd_id: "default" }, title: "Alpha PRD", status: "draft" }],
+            tasks: [
+              {
+                ref: { prd_id: "default", task_id: "TA1" },
+                local_id: "TA1",
+                prd_ref: { prd_id: "default" },
+                title: "Stale alpha marker",
+                status: "ready",
+                priority: "medium",
+                dependency_refs: [],
+                acceptance_criteria: [],
+              },
+            ],
+          },
           task_revisions: {},
           task_editability: {},
           workflow: { enabled: false, versions: {} },
         }),
       );
     });
-    expect(screen.getByText(/Project proj-beta loaded/)).toBeTruthy();
-    expect(screen.queryByText(/Project proj-alpha loaded/)).toBeNull();
+    expect(screen.getByText("Beta task marker")).toBeTruthy();
+    expect(screen.queryByText("Stale alpha marker")).toBeNull();
   });
 });
