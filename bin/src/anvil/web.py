@@ -199,17 +199,29 @@ def _kill_reader(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def _reader_output(repository: Repository, *, mutation: bool = False) -> bytes:
+def _reader_output(
+    repository: Repository,
+    *,
+    mutation: bool = False,
+    stdin_bytes: bytes | None = None,
+) -> bytes:
     slots = _WRITER_SLOTS if mutation else _READER_SLOTS
     if not slots.acquire(blocking=False):
         raise WebError("busy", "All readers are busy. Try again shortly.")
     try:
-        return _bounded_reader_output(repository, mutation=mutation)
+        if stdin_bytes is None:
+            return _bounded_reader_output(repository, mutation=mutation)
+        return _bounded_reader_output(repository, mutation=mutation, stdin_bytes=stdin_bytes)
     finally:
         slots.release()
 
 
-def _bounded_reader_output(repository: Repository, *, mutation: bool = False) -> bytes:
+def _bounded_reader_output(
+    repository: Repository,
+    *,
+    mutation: bool = False,
+    stdin_bytes: bytes | None = None,
+) -> bytes:
     environment = os.environ.copy()
     for key in list(environment):
         if key in {"ANVIL_ROOT", "ANVIL_PRD", "ANVIL_STATE_LAYOUT", "PYTHONPATH"} or key.startswith(
@@ -237,7 +249,7 @@ def _bounded_reader_output(repository: Repository, *, mutation: bool = False) ->
                 ),
                 cwd=repository.root,
                 env=environment,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 start_new_session=os.name == "posix",
@@ -248,6 +260,24 @@ def _bounded_reader_output(repository: Repository, *, mutation: bool = False) ->
                 "reader_unavailable", "Cannot start the configured snapshot reader"
             ) from error
         output = bytearray()
+        writer: threading.Thread | None = None
+        if stdin_bytes is not None:
+
+            def write_stdin() -> None:
+                assert process.stdin is not None
+                try:
+                    process.stdin.write(stdin_bytes)
+                    process.stdin.flush()
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+
+            writer = threading.Thread(target=write_stdin, daemon=True)
+            writer.start()
 
         def read_stdout() -> None:
             assert process.stdout is not None
@@ -266,12 +296,16 @@ def _bounded_reader_output(repository: Repository, *, mutation: bool = False) ->
             _kill_reader(process)
             process.wait(timeout=2)
             reader.join(timeout=1)
+            if writer is not None:
+                writer.join(timeout=1)
             raise WebError(
                 "reader_timeout", "Configured snapshot reader exceeded 20 seconds"
             ) from error
         finally:
             if process.poll() is None:
                 _kill_reader(process)
+            if writer is not None:
+                writer.join(timeout=1)
         reader.join(timeout=1)
         if reader.is_alive():
             _kill_reader(process)
@@ -614,25 +648,30 @@ def _native_writer(repository: Repository) -> bool:
 def _action_worker(
     repository: Repository, actor: str, operation: str, request: Any = None
 ) -> dict[str, Any]:
+    payload_bytes = json.dumps(
+        {
+            "repository": repository.model_dump(),
+            "actor": actor,
+            "request": request,
+        }
+    ).encode("utf-8")
     arguments = [
         sys.executable,
         "-I",
         "-m",
         "anvil.web_actions",
         operation,
-        json.dumps(
-            {
-                "repository": repository.model_dump(),
-                "actor": actor,
-                "request": request,
-            }
-        ),
+        "--stdin",
     ]
     worker = repository.model_copy(update={"reader_argv": arguments})
     try:
-        response = json.loads(_reader_output(
-            worker, mutation=operation in (_DISPATCH_OPERATIONS | _EXECUTION_MUTATIONS),
-        ))
+        response = json.loads(
+            _reader_output(
+                worker,
+                mutation=operation in (_DISPATCH_OPERATIONS | _EXECUTION_MUTATIONS),
+                stdin_bytes=payload_bytes,
+            )
+        )
         if not isinstance(response, dict):
             raise ValueError("Invalid worker envelope")
         if response.get("ok") is False:

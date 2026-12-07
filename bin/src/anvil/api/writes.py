@@ -226,6 +226,8 @@ def _validate_prd_task(prd_id: str, task_id: str) -> tuple[str, str, str]:
     if ":" in prd_id:
         raise ApiV2Error("invalid_identifier", "Invalid prd_id identifier.", status_code=400)
     task_id = validate_identifier(unquote(task_id), field="task_id")
+    if ":" in task_id:
+        raise ApiV2Error("invalid_identifier", "Invalid task_id identifier.", status_code=400)
     stored_id = task_id if prd_id == "default" else f"{prd_id}:{task_id}"
     return prd_id, task_id, stored_id
 
@@ -351,13 +353,20 @@ def dispatch_api_v2_post(
                 "task_revise",
                 {"prd_id": prd_id, "task_id": task_id, **req.model_dump(exclude_none=True)},
             )
-            response_bytes = (
-                build_task_inspection(
-                    repository, prd_id, task_id, allow_writes=True, actor=actor
+            try:
+                response_bytes = (
+                    build_task_inspection(
+                        repository, prd_id, task_id, allow_writes=True, actor=actor
+                    )
+                    .model_dump_json()
+                    .encode("utf-8")
                 )
-                .model_dump_json()
-                .encode("utf-8")
-            )
+            except (ApiV2Error, WebError) as exc:
+                raise WebError(
+                    "outcome_unknown",
+                    "Revision was dispatched, but the updated view could not be confirmed. "
+                    "Refresh before retrying.",
+                ) from exc
         elif (match := _PRD_REVISE_RE.fullmatch(request_path)) is not None:
             repository = lookup_writable_repo(match[1])
             prd_id = validate_identifier(unquote(match[2]), field="prd_id")
@@ -372,9 +381,16 @@ def dispatch_api_v2_post(
                 "prd_revise",
                 {"prd_id": prd_id, **prd_req.model_dump(exclude_none=True)},
             )
-            response_bytes = (
-                build_prd_document(repository, prd_id).model_dump_json().encode("utf-8")
-            )
+            try:
+                response_bytes = (
+                    build_prd_document(repository, prd_id).model_dump_json().encode("utf-8")
+                )
+            except (ApiV2Error, WebError) as exc:
+                raise WebError(
+                    "outcome_unknown",
+                    "PRD revision was dispatched, but the updated document could not be confirmed. "
+                    "Refresh before retrying.",
+                ) from exc
         elif (match := _TASK_ACTION_RE.fullmatch(request_path)) is not None:
             repository = lookup_writable_repo(match[1])
             prd_id, task_id, stored_id = _validate_prd_task(match[2], match[3])
@@ -512,9 +528,16 @@ def dispatch_api_v2_post(
                         "binding": binding,
                     },
                 )
-                response_bytes = (
-                    build_prd_document(repository, prd_id).model_dump_json().encode("utf-8")
-                )
+                try:
+                    response_bytes = (
+                        build_prd_document(repository, prd_id).model_dump_json().encode("utf-8")
+                    )
+                except (ApiV2Error, WebError) as exc:
+                    raise WebError(
+                        "outcome_unknown",
+                        "PRD action was dispatched, but the updated document could not be "
+                        "confirmed. Refresh before retrying.",
+                    ) from exc
         elif (match := _BUNDLE_CLAIM_RE.fullmatch(request_path)) is not None:
             repository = lookup_writable_repo(match[1])
             bundle_id = _validate_bundle_id(match[2])
@@ -571,14 +594,14 @@ def dispatch_api_v2_post(
                     )
                 result = action_worker(repository, actor, "execution_preview", exec_req)
                 binding = result.pop("binding")
+                inspection_id = retain_inspection(repository, binding)
+                binding["inspection_id"] = inspection_id
                 preview_id = _store_preview(
                     previews=previews,
                     preview_lock=preview_lock,
                     repository=repository,
                     binding=binding,
                 )
-                inspection_id = retain_inspection(repository, binding)
-                binding["inspection_id"] = inspection_id
                 result.update(preview_id=preview_id, inspection_id=inspection_id)
                 response_bytes = json.dumps(result).encode("utf-8")
             else:
@@ -611,14 +634,14 @@ def dispatch_api_v2_post(
                     meta_prev.model_dump(exclude_none=True),
                 )
                 binding = result.pop("binding")
+                inspection_id = retain_inspection(repository, binding)
+                binding["inspection_id"] = inspection_id
                 preview_id = _store_preview(
                     previews=previews,
                     preview_lock=preview_lock,
                     repository=repository,
                     binding=binding,
                 )
-                inspection_id = retain_inspection(repository, binding)
-                binding["inspection_id"] = inspection_id
                 result.update(preview_id=preview_id, inspection_id=inspection_id)
                 response_bytes = json.dumps(result).encode("utf-8")
             else:

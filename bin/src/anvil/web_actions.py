@@ -13,9 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from anvil.cli._helpers import (
+    _DEFAULT_PRD_IDS,
     PrdSourceIngestError,
+    _lease_manager_kwargs,
+    _load_config_optional,
     _open_backend,
+    _reap_stale_claims,
     _resolve_state_dir,
+    _TyperClickException,
     ingest_prd_source_for_id,
     replace_prd_source_for_id,
 )
@@ -27,7 +32,7 @@ from anvil.project_snapshot import (
 )
 from anvil.redaction import redact_secrets
 from anvil.state.backend import EventRejected
-from anvil.state.models import ClaimStatus, PRDStatus, Task, TaskStatus
+from anvil.state.models import ClaimStatus, EventDraft, PRDStatus, Task, TaskStatus
 from anvil.state.sqlite import SqliteBackend, query_only_transaction
 from anvil.task_actions import available_task_actions, revise_task, transition_task
 from anvil.web import (
@@ -702,6 +707,7 @@ def _invoke_cli(
     expect_json: bool = True,
 ) -> tuple[int, str, str, dict[str, Any] | None]:
     import click
+    import typer
 
     from anvil.cli import app
 
@@ -710,9 +716,14 @@ def _invoke_cli(
     exit_code = 0
     with redirect_stdout(stdout), redirect_stderr(stderr):
         try:
-            app(args=arguments, standalone_mode=False)
-        except click.exceptions.Exit as exc:
+            returned = app(args=arguments, standalone_mode=False)
+            if isinstance(returned, int) and not isinstance(returned, bool):
+                exit_code = returned
+        except (typer.Exit, click.exceptions.Exit) as exc:
             exit_code = int(exc.exit_code)
+        except (_TyperClickException, click.exceptions.ClickException) as exc:
+            exit_code = int(getattr(exc, "exit_code", 1))
+            stderr.write(str(exc))
         except SystemExit as exc:
             code = exc.code
             exit_code = 0 if code in (None, 0) else (int(code) if isinstance(code, int) else 1)
@@ -796,6 +807,10 @@ def revise_prd_action(
     repository: Repository, actor: str, request: dict[str, Any],
 ) -> dict[str, Any]:
     _ = actor
+    from anvil.planning.prd_persistence import (
+        PrdRevisionError,
+        build_prd_persistence_plan,
+    )
     from anvil.planning.template import parse_prd
 
     prd_id = str(request["prd_id"])
@@ -804,33 +819,6 @@ def revise_prd_action(
     expected_source_digest = request.get("expected_source_digest")
     parse_prd_id = "prd" if prd_id == "default" else prd_id
     state_dir = _resolve_state_dir(Path(repository.root))
-
-    with _read_backend(repository) as (backend, _, __):
-        prd = backend.get_prd(prd_id)
-        if prd is None:
-            raise WebError("prd_not_found", "Campaign does not exist.")
-        if prd.revision != expected_revision:
-            raise WebError(
-                "revision_conflict",
-                "PRD revision changed since your last read. Refresh and retry.",
-            )
-        if expected_source_digest is not None and prd.source_sha256 != expected_source_digest:
-            raise WebError(
-                "revision_conflict",
-                "PRD source digest changed since your last read. Refresh and retry.",
-            )
-        try:
-            current = ingest_prd_source_for_id(state_dir, parse_prd_id)
-        except PrdSourceIngestError as exc:
-            raise WebError(
-                "prd_source_stale",
-                _sanitize_message(exc.message, repository, state_dir),
-            ) from None
-        if not prd.content_available or prd.source_sha256 != current.source_sha256:
-            raise WebError(
-                "revision_conflict",
-                "PRD source on disk does not match the parsed revision. Refresh before saving.",
-            )
 
     parsed_result = parse_prd(markdown, prd_id=parse_prd_id)
     if parsed_result.errors:
@@ -845,61 +833,112 @@ def revise_prd_action(
             f"PRD parse failed with {len(parsed_result.errors)} error(s): {first_err}",
         )
 
+    backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:
-        updated_source = replace_prd_source_for_id(
-            state_dir,
-            parse_prd_id,
-            expected_sha256=current.source_sha256,
-            markdown=markdown,
-        )
-    except PrdSourceIngestError as exc:
-        code = "revision_conflict" if exc.code == "source_changed" else (
-            "invalid_request" if exc.code == "source_limit_exceeded" else exc.code
-        )
-        raise WebError(code, _sanitize_message(exc.message, repository, state_dir)) from None
+        with backend.claim_operation_lock():
+            project = backend.get_project()
+            if project is None or project.id != repository.project_id:
+                raise WebError("project_identity_changed", "Repository identity changed.")
+            prd = backend.get_prd(prd_id)
+            if prd is None:
+                raise WebError("prd_not_found", "Campaign does not exist.")
+            if prd.revision != expected_revision:
+                raise WebError(
+                    "revision_conflict",
+                    "PRD revision changed since your last read. Refresh and retry.",
+                )
+            if (
+                expected_source_digest is not None
+                and prd.source_sha256 != expected_source_digest
+            ):
+                raise WebError(
+                    "revision_conflict",
+                    "PRD source digest changed since your last read. Refresh and retry.",
+                )
+            try:
+                current = ingest_prd_source_for_id(state_dir, parse_prd_id)
+            except PrdSourceIngestError as exc:
+                raise WebError(
+                    "prd_source_stale",
+                    _sanitize_message(exc.message, repository, state_dir),
+                ) from None
+            if not prd.content_available or prd.source_sha256 != current.source_sha256:
+                raise WebError(
+                    "revision_conflict",
+                    "PRD source on disk does not match the parsed revision. Refresh before saving.",
+                )
 
-    exit_code, _out, err_text, parsed_json = _invoke_cli(
-        ["prd", "parse", "--prd", parse_prd_id, "--json", "--cwd", repository.root],
-        expect_json=True,
-    )
-    if exit_code != 0 or not parsed_json or parsed_json.get("ok") is not True:
-        try:
-            replace_prd_source_for_id(
-                state_dir,
-                parse_prd_id,
-                expected_sha256=updated_source.source_sha256,
-                markdown=current.markdown,
-            )
-        except PrdSourceIngestError:
-            raise WebError(
-                "outcome_unknown",
-                "PRD parse failed and restoring previous source could not be confirmed.",
-            ) from None
-        if parsed_json and isinstance(parsed_json.get("error"), dict):
-            err_info = parsed_json["error"]
-            err_code = str(err_info.get("code") or "parse_error")
-            if err_code == "invalid_revision":
-                err_code = "revision_conflict"
-            err_msg = _sanitize_message(
-                str(err_info.get("message") or "PRD parse failed."),
-                repository,
-                state_dir,
-            )
-            raise WebError(err_code, err_msg)
-        raise WebError(
-            "parse_error",
-            _sanitize_message(err_text, repository, state_dir, fallback="PRD parse failed."),
-        )
+            try:
+                updated_source = replace_prd_source_for_id(
+                    state_dir,
+                    parse_prd_id,
+                    expected_sha256=current.source_sha256,
+                    markdown=markdown,
+                )
+            except PrdSourceIngestError as exc:
+                code = (
+                    "revision_conflict"
+                    if exc.code == "source_changed"
+                    else ("invalid_request" if exc.code == "source_limit_exceeded" else exc.code)
+                )
+                raise WebError(
+                    code, _sanitize_message(exc.message, repository, state_dir),
+                ) from None
+
+            try:
+                persistence = build_prd_persistence_plan(
+                    backend,
+                    parsed_result,
+                    updated_source,
+                    project_id=project.id,
+                    is_default=(prd_id == "default"),
+                    actor="anvil-cli",
+                    clock=SystemClock(),
+                    project_root=Path(repository.root),
+                )
+                if persistence.draft is not None:
+                    backend.append(persistence.draft)
+            except BaseException as exc:
+                try:
+                    replace_prd_source_for_id(
+                        state_dir,
+                        parse_prd_id,
+                        expected_sha256=updated_source.source_sha256,
+                        markdown=current.markdown,
+                    )
+                except BaseException:
+                    raise WebError(
+                        "outcome_unknown",
+                        "PRD parse failed and restoring previous source could not be confirmed.",
+                    ) from None
+                if isinstance(exc, (PrdRevisionError, EventRejected)):
+                    raise WebError(
+                        "revision_conflict",
+                        _sanitize_message(
+                            str(exc), repository, state_dir, fallback="PRD revision conflict.",
+                        ),
+                    ) from None
+                if isinstance(exc, WebError):
+                    raise
+                raise
+    finally:
+        backend.close()
     return {"ok": True, "prd_id": prd_id}
 
 
 def preview_task_lock_action(
     repository: Repository, actor: str, request: dict[str, Any],
 ) -> dict[str, Any]:
+    from anvil.planning.prd_persistence import (
+        PrdClaimBindingError,
+        require_canonical_prd_claim_binding,
+    )
+
     prd_id = str(request["prd_id"])
     task_id = str(request["task_id"])
     action = str(request["action"])
     stored_id = task_id if prd_id == "default" else f"{prd_id}:{task_id}"
+    state_dir = _resolve_state_dir(Path(repository.root))
     with _read_backend(repository) as (backend, _, __):
         task = backend.get_task(stored_id)
         if task is None or task.prd_id != prd_id:
@@ -917,6 +956,18 @@ def preview_task_lock_action(
         if action == "claim":
             if active is not None or task.status != TaskStatus.ready:
                 raise WebError("claim_conflict", "Task is not ready and unlocked for claiming.")
+            try:
+                require_canonical_prd_claim_binding(state_dir, backend.get_prd(task.prd_id))
+            except PrdClaimBindingError as exc:
+                raise WebError(
+                    "prd_source_unapproved",
+                    _sanitize_message(
+                        str(exc),
+                        repository,
+                        state_dir,
+                        fallback="Owning PRD is not approved and synchronized.",
+                    ),
+                ) from None
             title = "Claim task lock"
             details = [
                 f"{task.prd_id} / {task_id}: {task.title}",
@@ -962,6 +1013,11 @@ def execute_task_lock_action(
     repository: Repository, actor: str, request: dict[str, Any],
 ) -> dict[str, Any]:
     from anvil.claims.manager import ClaimError, ClaimManager
+    from anvil.planning.prd_persistence import (
+        PrdClaimBindingError,
+        require_canonical_prd_claim_binding,
+    )
+    from anvil.roots.registry import RootSetError, RootSetRegistry
 
     binding = request["binding"]
     action = str(binding["action"])
@@ -994,13 +1050,62 @@ def execute_task_lock_action(
     state_dir = _resolve_state_dir(Path(repository.root))
     backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:
+        if action == "claim":
+            _reap_stale_claims(backend)
+            cfg = _load_config_optional(state_dir)
+            manager = ClaimManager(
+                backend,
+                SystemClock(),
+                actor=actor,
+                project_root=Path(repository.root),
+                **_lease_manager_kwargs(cfg),
+            )
+            task_row = backend.get_task(binding["task_id"])
+            if task_row is None:
+                raise WebError("task_not_found", "Task no longer exists.")
+            try:
+                with RootSetRegistry().ordinary_claim_coordinator(Path(repository.root)):
+                    with backend.claim_operation_lock():
+                        require_canonical_prd_claim_binding(
+                            state_dir, backend.get_prd(task_row.prd_id),
+                        )
+                        result = manager.claim(
+                            binding["task_id"],
+                            expected_files=list(task_row.likely_files),
+                            operation_locked=True,
+                            pre_log_check=lambda: require_canonical_prd_claim_binding(
+                                state_dir, backend.get_prd(task_row.prd_id),
+                            ),
+                        )
+                return {"ok": True, "action": "claim", "claim_id": result.claim.id}
+            except PrdClaimBindingError as exc:
+                raise WebError(
+                    "prd_source_unapproved",
+                    _sanitize_message(
+                        str(exc),
+                        repository,
+                        state_dir,
+                        fallback="Owning PRD is not approved and synchronized.",
+                    ),
+                ) from None
+            except RootSetError as exc:
+                raise WebError(
+                    exc.code,
+                    _sanitize_message(
+                        str(exc), repository, state_dir, fallback="Task lock refused.",
+                    ),
+                ) from None
+            except (ClaimError, EventRejected) as error:
+                raise WebError(
+                    "claim_conflict",
+                    _sanitize_message(
+                        str(error), repository, state_dir, fallback="Task lock refused.",
+                    ),
+                ) from None
         manager = ClaimManager(
             backend, SystemClock(), actor=actor, project_root=Path(repository.root),
         )
         try:
-            if action == "claim":
-                result = manager.claim(binding["task_id"])
-                return {"ok": True, "action": "claim", "claim_id": result.claim.id}
             manager.release(str(binding["claim_id"]), reason=request.get("reason"))
             return {"ok": True, "action": "release", "claim_id": binding["claim_id"]}
         except (ClaimError, EventRejected) as error:
@@ -1056,7 +1161,7 @@ def preview_prd_action(
                 )
             title = "Mark PRD reviewed"
             details = [
-                f"Campaign: {prd.prd_id if hasattr(prd, 'prd_id') else prd.id} ({prd.title})",
+                f"Campaign: {prd.id} ({prd.title})",
                 f"Status transition: {prd.status.value} -> reviewed",
                 f"Reviewer: {actor}",
             ]
@@ -1072,9 +1177,19 @@ def preview_prd_action(
                 f"Approver: {actor}",
             ]
         elif action == "resolve_decision":
+            if prd.status == PRDStatus.rejected:
+                raise WebError(
+                    "transition_refused",
+                    "Cannot resolve decisions on a rejected PRD.",
+                )
             if not decision_id:
                 raise WebError("invalid_request", "Decision ID is required.")
             parsed = parse_prd(canonical.markdown, prd_id=parse_prd_id)
+            if parsed.errors:
+                raise WebError(
+                    "parse_error",
+                    "PRD source has parse errors; fix them before resolving decisions.",
+                )
             tasks = backend.list_tasks(prd_id=prd.id)
             decisions = find_unresolved_decisions(
                 canonical.markdown, prd=parsed.prd, tasks=tasks or None,
@@ -1119,33 +1234,139 @@ def execute_prd_action(
     parse_prd_id = "prd" if prd_id == "default" else prd_id
     state_dir = _resolve_state_dir(Path(repository.root))
 
-    with _read_backend(repository) as (backend, _, __):
-        prd = backend.get_prd(prd_id)
-        if (
-            prd is None
-            or prd.revision != binding["expected_revision"]
-            or prd.status.value != binding["expected_status"]
-            or prd.source_sha256 != binding["expected_source_sha256"]
-        ):
-            raise WebError("stale_preview", "PRD changed since preview. Refresh and preview again.")
-
     if action in {"review", "approve"}:
         notes = request.get("notes") if request.get("notes") is not None else binding.get("notes")
-        args = ["prd", "review"]
-        if action == "approve":
-            args.append("--approve")
-        args += ["--reviewer", actor, "--prd", parse_prd_id, "--cwd", repository.root]
-        if notes:
-            args += ["--notes", str(notes)]
-        exit_code, _out, err_text, _parsed = _invoke_cli(args, expect_json=False)
-        if exit_code != 0:
-            raise WebError(
-                "prd_review_refused",
-                _sanitize_message(err_text, repository, state_dir, fallback="PRD review refused."),
-            )
+        backend = _open_backend(state_dir, project_root=Path(repository.root))
+        try:
+            with backend.claim_operation_lock():
+                project = backend.get_project()
+                if project is None or project.id != repository.project_id:
+                    raise WebError("project_identity_changed", "Repository identity changed.")
+                prd = backend.get_prd(prd_id)
+                if (
+                    prd is None
+                    or prd.revision != binding["expected_revision"]
+                    or prd.status.value != binding["expected_status"]
+                    or prd.source_sha256 != binding["expected_source_sha256"]
+                ):
+                    raise WebError(
+                        "stale_preview", "PRD changed since preview. Refresh and preview again."
+                    )
+                try:
+                    canonical = ingest_prd_source_for_id(state_dir, parse_prd_id)
+                except PrdSourceIngestError as exc:
+                    raise WebError(
+                        "prd_source_stale",
+                        _sanitize_message(exc.message, repository, state_dir),
+                    ) from None
+                if (
+                    not prd.content_available
+                    or prd.source_bytes != canonical.source_bytes
+                    or prd.source_sha256 != canonical.source_sha256
+                    or prd.material_sha256 is None
+                    or prd.content_event_id is None
+                ):
+                    raise WebError(
+                        "stale_preview",
+                        "Canonical PRD source is not synchronized with the parsed revision.",
+                    )
+
+                def _scope(payload: dict[str, object]) -> dict[str, object]:
+                    if prd.id not in _DEFAULT_PRD_IDS:
+                        payload["prd_id"] = prd.id
+                    return payload
+
+                now = SystemClock().now()
+                if action == "approve":
+                    if prd.status != PRDStatus.reviewed:
+                        raise WebError(
+                            "prd_review_refused",
+                            "PRD must be in reviewed status before approval.",
+                        )
+                    draft = EventDraft(
+                        timestamp=now,
+                        actor="anvil-cli",
+                        action="prd.approved",
+                        target_kind="prd",
+                        target_id=project.id,
+                        payload_json=_scope(
+                            {
+                                "project_id": project.id,
+                                "expected_revision": prd.revision,
+                                "expected_status": prd.status.value,
+                                "binding_version": 1,
+                                "source_sha256": prd.source_sha256,
+                                "material_sha256": prd.material_sha256,
+                                "content_event_id": prd.content_event_id,
+                                "review_event_id": prd.review_event_id,
+                                "approver": actor,
+                            }
+                        ),
+                    )
+                else:
+                    if prd.status != PRDStatus.draft:
+                        raise WebError(
+                            "prd_review_refused",
+                            "PRD must be in draft status before review.",
+                        )
+                    draft = EventDraft(
+                        timestamp=now,
+                        actor="anvil-cli",
+                        action="prd.reviewed",
+                        target_kind="prd",
+                        target_id=project.id,
+                        payload_json=_scope(
+                            {
+                                "project_id": project.id,
+                                "expected_revision": prd.revision,
+                                "expected_status": prd.status.value,
+                                "binding_version": 1,
+                                "source_sha256": prd.source_sha256,
+                                "material_sha256": prd.material_sha256,
+                                "content_event_id": prd.content_event_id,
+                                "reviewer": actor,
+                                "notes": str(notes) if notes is not None else None,
+                            }
+                        ),
+                    )
+                try:
+                    backend.append(draft)
+                except EventRejected as exc:
+                    raise WebError(
+                        "prd_review_refused",
+                        _sanitize_message(
+                            str(exc), repository, state_dir, fallback="PRD review refused.",
+                        ),
+                    ) from None
+        finally:
+            backend.close()
         return {"ok": True, "prd_id": prd_id, "action": action}
 
     if action == "resolve_decision":
+        with _read_backend(repository) as (backend, _, __):
+            prd = backend.get_prd(prd_id)
+            if (
+                prd is None
+                or prd.revision != binding["expected_revision"]
+                or prd.status.value != binding["expected_status"]
+                or prd.source_sha256 != binding["expected_source_sha256"]
+            ):
+                raise WebError(
+                    "stale_preview", "PRD changed since preview. Refresh and preview again."
+                )
+            try:
+                canonical = ingest_prd_source_for_id(state_dir, parse_prd_id)
+            except PrdSourceIngestError as exc:
+                raise WebError(
+                    "prd_source_stale",
+                    _sanitize_message(exc.message, repository, state_dir),
+                ) from None
+            if canonical.source_sha256 != binding["expected_source_sha256"]:
+                raise WebError(
+                    "stale_preview",
+                    "PRD source on disk changed since preview. Refresh and preview again.",
+                )
+
         resolution = request.get("resolution")
         if resolution is None:
             resolution = binding.get("resolution")
@@ -1206,7 +1427,8 @@ def main() -> None:
     operation = ""
     try:
         operation, encoded = sys.argv[1:]
-        request = json.loads(encoded)
+        raw_payload = sys.stdin.read(655_360) if encoded == "--stdin" else encoded
+        request = json.loads(raw_payload)
         repository = Repository.model_validate(request["repository"])
         actor = request["actor"]
         if not isinstance(actor, str) or not actor.strip() or len(actor) > 256:

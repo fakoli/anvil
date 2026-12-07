@@ -1096,9 +1096,16 @@ def test_bundle_claim_and_execution_preview_confirm_and_outcome_unknown(
     # 2. Execution & metadata preview -> confirm with stubbed _reader_output (tests worker dispatch contract)
     run_id = "e" * 32
 
-    def fake_reader_output(worker: web.Repository, *, mutation: bool = False) -> str:
+    def fake_reader_output(
+        worker: web.Repository, *, mutation: bool = False, stdin_bytes: bytes | None = None
+    ) -> str:
         operation = worker.reader_argv[4]
-        payload = json.loads(worker.reader_argv[5])
+        raw_arg = (
+            stdin_bytes.decode("utf-8")
+            if stdin_bytes is not None and worker.reader_argv[5] == "--stdin"
+            else worker.reader_argv[5]
+        )
+        payload = json.loads(raw_arg)
         if operation == "execution_preview":
             return json.dumps(
                 {
@@ -1222,3 +1229,263 @@ def test_bundle_claim_and_execution_preview_confirm_and_outcome_unknown(
         assert st_unk == 409 and isinstance(err_unk, dict)
         assert err_unk["error"]["code"] == "outcome_unknown"
         assert web_actions._DISPATCH_OPERATIONS is web._DISPATCH_OPERATIONS
+
+
+def test_large_prd_revise_over_stdin_and_lock_canonical_prd_and_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    prd_id = env["named_prd_id"]  # starts in draft (not approved)
+    prd_file = prd_source_path(env["state_dir"], prd_id)
+    events_path = env["state_dir"] / "events.jsonl"
+
+    # Seed a ready task inside the named (unapproved) PRD so we can test canonical PRD claim guard.
+    clock = FrozenClock(datetime(2026, 12, 7, 11, 5, tzinfo=UTC))
+    backend = _new_backend(env["state_dir"], env["repo_root"], clock)
+    try:
+        named_feat_id = f"{prd_id}:F001"
+        backend.append(
+            _event(
+                "feature.created",
+                {
+                    "id": named_feat_id,
+                    "prd_id": prd_id,
+                    "title": "Unapproved Feature",
+                    "description": "Feature on draft PRD",
+                },
+                kind="feature",
+                target=named_feat_id,
+            )
+        )
+        named_task_id = f"{prd_id}:T050"
+        backend.append(
+            _event(
+                "task.created",
+                {
+                    "id": named_task_id,
+                    "prd_id": prd_id,
+                    "feature_id": named_feat_id,
+                    "title": "Unapproved PRD task",
+                    "description": "Owned by draft PRD.",
+                    "priority": "medium",
+                    "task_type": "feature",
+                    "dependencies": [],
+                    "conflict_groups": [],
+                    "acceptance_criteria": ["Done"],
+                    "implementation_notes": [],
+                    "verification": {"commands": ["echo ok"], "manual_steps": [], "required_evidence": []},
+                    "likely_files": ["docs/named.md"],
+                    "created_at": "2026-12-07T11:05:00Z",
+                    "updated_at": "2026-12-07T11:05:00Z",
+                },
+                kind="task",
+                target=named_task_id,
+            )
+        )
+        for from_st, to_st in (("proposed", "drafted"), ("drafted", "reviewed"), ("reviewed", "ready")):
+            backend.append(
+                _event(
+                    "task.status_changed",
+                    {"task_id": named_task_id, "from": from_st, "to": to_st},
+                    kind="task",
+                    target=named_task_id,
+                )
+            )
+    finally:
+        backend.close()
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # 1. Task claim preview on a task whose owning PRD is NOT approved -> 409 prd_source_unapproved
+        st_s, snap = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/snapshot")
+        assert st_s == 200 and isinstance(snap, dict)
+        st_unapp, err_unapp = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/{prd_id}/T050/preview",
+            {"action": "claim", "task_version": snap["workflow"]["versions"][named_task_id]},
+            token=token,
+        )
+        assert st_unapp == 409 and isinstance(err_unapp, dict)
+        assert err_unapp["error"]["code"] == "prd_source_unapproved"
+
+        # 2. >200 KiB PRD /revise exceeds Linux MAX_ARG_STRLEN (128 KiB) but succeeds cleanly via stdin.
+        st_doc, doc = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/prds/{prd_id}")
+        assert st_doc == 200 and isinstance(doc, dict)
+        large_md = _sample_prd_markdown(
+            title="Large Stdin PRD",
+            summary="Large body. " + ("A" * 200_000),
+            decision_line=" Lock uses [NEEDS DECISION: Confirm lock semantics?].",
+        )
+        st_big, updated_big = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": doc["revision"],
+                "expected_source_digest": doc["source_digest"],
+                "markdown": large_md,
+            },
+            token=token,
+        )
+        assert st_big == 200 and isinstance(updated_big, dict)
+        assert len(updated_big["markdown"] or "") > 200_000
+
+        # 3. Preview review, then externally mutate prd.md before confirm -> confirm refuses (409 stale_preview).
+        st_pr, prev_rev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/preview",
+            {
+                "action": "review",
+                "expected_revision": updated_big["revision"],
+                "expected_status": "draft",
+            },
+            token=token,
+        )
+        assert st_pr == 200 and isinstance(prev_rev, dict)
+        saved_disk = prd_file.read_bytes()
+        prd_file.write_text(large_md + "\n<!-- external drift -->\n", encoding="utf-8")
+        st_drift, err_drift = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/confirm",
+            {"preview_id": prev_rev["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_drift == 409 and isinstance(err_drift, dict)
+        assert err_drift["error"]["code"] == "stale_preview"
+        prd_file.write_bytes(saved_disk)
+
+        # 4. Simulate PrdRevisionError during persistence inside revise_prd_action -> rolls back disk!
+        # Replace R001 with R002 (retires R001), then re-introduce R001 (rejected by build_prd_persistence_plan).
+        md_r2 = (
+            _sample_prd_markdown(title="Replace Req", summary="Swap requirement.")
+            .replace("R001: Support CAS task revisions", "R002: Replacement requirement")
+            .replace("**Requirements:** R001", "**Requirements:** R002")
+        )
+        st_r2, doc_r2 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": updated_big["revision"],
+                "expected_source_digest": updated_big["source_digest"],
+                "markdown": md_r2,
+            },
+            token=token,
+        )
+        assert st_r2 == 200 and isinstance(doc_r2, dict)
+        disk_before_rollback = prd_file.read_bytes()
+        events_before_rollback = events_path.read_bytes()
+        md_readd_retired = _sample_prd_markdown(
+            title="Re-add Retired",
+            summary="Should trigger PrdRevisionError and roll back.",
+        )
+        st_rb, err_rb = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": doc_r2["revision"],
+                "expected_source_digest": doc_r2["source_digest"],
+                "markdown": md_readd_retired,
+            },
+            token=token,
+        )
+        assert st_rb == 409 and isinstance(err_rb, dict)
+        assert err_rb["error"]["code"] == "revision_conflict"
+        assert prd_file.read_bytes() == disk_before_rollback
+        assert events_path.read_bytes() == events_before_rollback
+
+
+def test_cli_exit_capture_colon_task_id_and_post_commit_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+
+    # Verify _invoke_cli properly captures Typer's non-zero int exit code even without --json.
+    exit_code, _out, _err, _parsed = web_actions._invoke_cli(
+        ["prd", "review", "--prd", "nonexistent-prd", "--cwd", str(env["repo_root"])],
+        expect_json=False,
+    )
+    assert exit_code != 0
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # Reject ':' inside URL task_id with 400 invalid_identifier.
+        st_col, err_col = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/other:T001/preview",
+            {"action": "claim", "task_version": "0" * 64},
+            token=token,
+        )
+        assert st_col == 400 and isinstance(err_col, dict)
+        assert err_col["error"]["code"] == "invalid_identifier"
+
+        # Verify expected_files is recorded on real task claim via v2 lock action.
+        st_s, snap = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/snapshot")
+        assert st_s == 200 and isinstance(snap, dict)
+        t_ready = env["secondary_task_id"]
+        st_p, prev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {"action": "claim", "task_version": snap["workflow"]["versions"][f"default:{t_ready}"]},
+            token=token,
+        )
+        assert st_p == 200 and isinstance(prev, dict)
+        st_c, conf = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_c == 200 and isinstance(conf, dict) and conf["action"] == "claim"
+        claim_id = conf["claim_id"]
+
+        # Release that claim before testing post-commit projection read failure -> outcome_unknown.
+        backend = _new_backend(
+            env["state_dir"], env["repo_root"], FrozenClock(datetime(2026, 12, 7, 11, 10, tzinfo=UTC))
+        )
+        try:
+            claim = backend.get_claim(claim_id)
+            assert claim is not None
+            assert claim.expected_files == ["bin/src/anvil/web.py"]
+        finally:
+            backend.close()
+
+        # Post-commit build_task_inspection failure must surface 409 outcome_unknown.
+        t_draft = env["primary_task_id"]
+        st_i, insp_draft = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/inspection"
+        )
+        assert st_i == 200 and isinstance(insp_draft, dict)
+        draft_updated_at = insp_draft["task"]["updated_at"]
+
+        import anvil.api.writes as api_writes
+
+        def broken_inspection(*args: Any, **kwargs: Any) -> Any:
+            raise api_writes.ApiV2Error("snapshot_failed", "Projection read failed", status_code=502)
+
+        monkeypatch.setattr(api_writes, "build_task_inspection", broken_inspection)
+        st_rev, err_rev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/revise",
+            {
+                "expected_revision": 1,
+                "expected_status": "drafted",
+                "expected_updated_at": draft_updated_at,
+                "title": "Committed but read fails",
+            },
+            token=token,
+        )
+        assert st_rev == 409 and isinstance(err_rev, dict)
+        assert err_rev["error"]["code"] == "outcome_unknown"
