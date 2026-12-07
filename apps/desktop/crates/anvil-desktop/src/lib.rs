@@ -1970,6 +1970,17 @@ pub fn register_keybindings(cx: &mut App) {
 }
 
 pub fn open_workbench(cx: &mut App, config: DesktopLaunchConfig) {
+    // `gpui_ce_macos 0.3.0` keeps `MacPlatform`'s `parking_lot::Mutex` locked across
+    // `finish_launching` (`did_finish_launching`), so synchronous `set_menus` /
+    // `open_window` calls inside the callback deadlock on the main thread. Defer
+    // onto the foreground executor so the launch mutex drops before initialization.
+    cx.spawn(async move |cx| {
+        cx.update(|cx| open_workbench_now(cx, config));
+    })
+    .detach();
+}
+
+fn open_workbench_now(cx: &mut App, config: DesktopLaunchConfig) {
     register_keybindings(cx);
     macos::sync_app_menus(cx, &PendingReviewMenuModel::default());
     let design = DesignSystem::from_embedded().expect("embedded design tokens valid");
