@@ -225,26 +225,37 @@ pub fn render_agentic_strip(
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .child(
-                            div()
+                        .child({
+                            let btn = div()
                                 .id("agentic-apply-proposal-btn")
                                 .px(px(8.0))
                                 .py(px(3.0))
                                 .rounded(px(palette.radius_px))
-                                .bg(palette.accent)
+                                .bg(if proposal.applied {
+                                    palette.bg_card
+                                } else {
+                                    palette.accent
+                                })
                                 .text_size(px(state.design.typography.xs))
-                                .text_color(palette.accent_fg)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|shell, _, _, cx| shell.apply_draft_proposal(cx)),
-                                )
+                                .text_color(if proposal.applied {
+                                    palette.ink_muted
+                                } else {
+                                    palette.accent_fg
+                                })
                                 .child(if proposal.applied {
                                     "Applied"
                                 } else {
                                     "Apply to Draft"
-                                }),
-                        )
+                                });
+                            if !proposal.applied {
+                                btn.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|shell, _, _, cx| shell.apply_draft_proposal(cx)),
+                                )
+                            } else {
+                                btn
+                            }
+                        })
                         .child(
                             div()
                                 .id("agentic-dismiss-proposal-btn")

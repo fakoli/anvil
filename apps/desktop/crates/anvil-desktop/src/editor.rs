@@ -13,9 +13,12 @@ use gpui::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_DRAFT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Upper bound on any single persisted local draft file (`2 MiB`).
 pub const MAX_DRAFT_BYTES: usize = 2 * 1024 * 1024;
@@ -118,7 +121,20 @@ impl TaskDraft {
         }
     }
 
-    pub fn build_revise_request(&self) -> TaskReviseRequestV2 {
+    pub fn build_revise_request(
+        &self,
+        baseline: Option<&TaskInspectionResponseV2>,
+    ) -> TaskReviseRequestV2 {
+        let criteria = filter_non_blank(&self.acceptance_criteria);
+        let verification = filter_non_blank(&self.verification_commands);
+        let files = filter_non_blank(&self.likely_files);
+        let base_verification = baseline
+            .map(Self::from_inspection)
+            .map(|b| filter_non_blank(&b.verification_commands));
+        let send_verification = match base_verification {
+            Some(base_cmds) if base_cmds == verification => None,
+            _ => Some(verification),
+        };
         TaskReviseRequestV2 {
             expected_revision: self.base_revision,
             expected_status: self.base_status.clone(),
@@ -126,15 +142,32 @@ impl TaskDraft {
             title: Some(self.title.clone()),
             description: Some(self.description.clone()),
             priority: Some(self.priority),
-            acceptance_criteria: Some(self.acceptance_criteria.clone()),
-            verification_commands: Some(self.verification_commands.clone()),
-            likely_files: Some(self.likely_files.clone()),
+            acceptance_criteria: Some(criteria),
+            verification_commands: send_verification,
+            likely_files: Some(files),
             note: if self.note.trim().is_empty() {
                 None
             } else {
                 Some(self.note.clone())
             },
         }
+    }
+
+    pub fn rebase_onto_inspection(&mut self, insp: &TaskInspectionResponseV2) {
+        self.base_revision = insp.revision;
+        self.base_status = insp
+            .task
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.base_status)
+            .to_string();
+        self.base_updated_at = insp
+            .task
+            .get("updated_at")
+            .and_then(Value::as_str)
+            .unwrap_or(&self.base_updated_at)
+            .to_string();
+        self.dirty = true;
     }
 
     pub fn append_char(&mut self, field: EditorFocusField, ch: char) {
@@ -215,6 +248,12 @@ impl PrdDraft {
         }
     }
 
+    pub fn rebase_onto_document(&mut self, doc: &PrdDocumentResponseV2) {
+        self.base_revision = doc.revision;
+        self.base_source_digest = doc.source_digest.clone();
+        self.dirty = true;
+    }
+
     pub fn append_char(&mut self, ch: char) {
         self.markdown.push(ch);
         self.dirty = true;
@@ -269,7 +308,8 @@ impl DraftStore {
                 .join("anvil-desktop")
                 .join("drafts");
         }
-        std::env::temp_dir().join("anvil-desktop-drafts")
+        let seq = TMP_DRAFT_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("anvil-desktop-drafts-{}-{seq}", std::process::id()))
     }
 
     fn key_path(&self, key: &DraftKey) -> PathBuf {
@@ -346,18 +386,11 @@ impl DraftStore {
                 "draft exceeds maximum allowed size ({MAX_DRAFT_BYTES} bytes)"
             ));
         }
-        fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
+        ensure_private_dir(&self.root)?;
         let target = self.key_path(key);
-        let nonce = fnv1a_64(bytes, std::process::id() as u64);
-        let tmp_name = format!(
-            ".tmp_{}_{:016x}",
-            std::process::id(),
-            nonce
-        );
+        let seq = TMP_DRAFT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".tmp_{}_{}", std::process::id(), seq);
         let tmp_path = self.root.join(tmp_name);
-        if tmp_path.exists() {
-            let _ = fs::remove_file(&tmp_path);
-        }
 
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
@@ -381,16 +414,35 @@ impl DraftStore {
 
     fn read_bounded(&self, key: &DraftKey) -> Result<Option<Vec<u8>>, String> {
         let path = self.key_path(key);
-        if !path.exists() {
-            return Ok(None);
+        let link_meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err("refusing to read non-regular or symlinked draft file".to_string());
         }
-        let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
-        if meta.len() > MAX_DRAFT_BYTES as u64 {
-            return Err(format!(
-                "stored draft exceeded byte limit ({MAX_DRAFT_BYTES} bytes)"
-            ));
+
+        let file = fs::File::open(&path).map_err(|e| e.to_string())?;
+        let file_meta = file.metadata().map_err(|e| e.to_string())?;
+        if !file_meta.is_file() {
+            return Err("refusing to read non-regular draft target".to_string());
         }
-        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if file_meta.dev() != link_meta.dev() || file_meta.ino() != link_meta.ino() {
+                return Err("draft file changed during open".to_string());
+            }
+            if file_meta.nlink() != 1 {
+                return Err("refusing to read hardlinked draft file".to_string());
+            }
+        }
+
+        let mut bytes = Vec::new();
+        file.take((MAX_DRAFT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
         if bytes.len() > MAX_DRAFT_BYTES {
             return Err(format!(
                 "stored draft exceeded byte limit ({MAX_DRAFT_BYTES} bytes)"
@@ -406,6 +458,87 @@ impl DraftStore {
     pub fn root_dir(&self) -> &Path {
         &self.root
     }
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    if let Some(parent) = dir.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        let mut pb = DirBuilder::new();
+        pb.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            pb.mode(0o700);
+        }
+        pb.create(parent).map_err(|e| e.to_string())?;
+    }
+
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("draft directory must be a non-symlink directory".to_string());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                if meta.mode() & 0o077 != 0 {
+                    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+                        .map_err(|e| e.to_string())?;
+                    let updated = fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+                    if updated.mode() & 0o077 != 0 {
+                        return Err("draft directory permissions exceed 0700".to_string());
+                    }
+                }
+                if let Ok(uid) = current_process_uid()
+                    && meta.uid() != uid
+                {
+                    return Err("draft directory is not owned by the current user".to_string());
+                }
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(dir) {
+                Ok(()) => {}
+                Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return ensure_private_dir(dir);
+                }
+                Err(create_err) => return Err(create_err.to_string()),
+            }
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn current_process_uid() -> Result<u32, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let seq = TMP_DRAFT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let probe = std::env::temp_dir().join(format!(".anvil_uid_probe_{}_{}", std::process::id(), seq));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true).mode(0o600);
+    let file = opts.open(&probe).map_err(|e| e.to_string())?;
+    let uid = file.metadata().map(|m| m.uid()).map_err(|e| e.to_string());
+    drop(file);
+    let _ = fs::remove_file(&probe);
+    uid
+}
+
+fn filter_non_blank(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn fnv1a_64(bytes: &[u8], seed: u64) -> u64 {
@@ -499,8 +632,16 @@ fn render_prd_editor(
     let Some(draft) = &state.prd_draft else {
         return render_empty_doc("Select a PRD to view or edit markdown.", palette);
     };
-    let focused = state.editor_focus == Some(EditorFocusField::PrdMarkdown);
-    let dirty_badge = if draft.dirty {
+    let editable = state
+        .active_prd
+        .as_ref()
+        .map(|p| p.content_available)
+        .unwrap_or(true);
+    let can_save = editable && draft.dirty && !state.save_in_flight;
+    let focused = editable && state.editor_focus == Some(EditorFocusField::PrdMarkdown);
+    let dirty_badge = if state.save_in_flight {
+        format!("Saving PRD revision v{} -> v{}...", draft.base_revision, draft.base_revision + 1)
+    } else if draft.dirty {
         format!("Unsaved draft (base v{}) · Cmd+S to save", draft.base_revision)
     } else {
         format!("v{} synced", draft.base_revision)
@@ -508,18 +649,63 @@ fn render_prd_editor(
 
     let mut container = div().flex().flex_col().gap(px(state.design.spacing.md));
 
-    if let Some(conflict) = &state.editor_conflict {
+    if !editable {
         container = container.child(
             div()
                 .p(px(state.design.spacing.sm))
                 .rounded(px(palette.radius_px))
                 .border_1()
-                .border_color(palette.status_danger)
-                .bg(palette.status_danger_bg)
+                .border_color(palette.status_warn)
+                .bg(palette.status_warn_bg)
                 .text_size(px(state.design.typography.xs))
-                .text_color(palette.status_danger)
-                .child(conflict.clone()),
+                .text_color(palette.status_warn)
+                .child("PRD markdown content is unavailable for editing on this repository."),
         );
+    }
+
+    if let Some(conflict) = &state.editor_conflict {
+        let latest_rev = state
+            .active_prd
+            .as_ref()
+            .map(|p| p.revision)
+            .unwrap_or(draft.base_revision);
+        let mut bar = div()
+            .p(px(state.design.spacing.sm))
+            .rounded(px(palette.radius_px))
+            .border_1()
+            .border_color(palette.status_danger)
+            .bg(palette.status_danger_bg)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.status_danger)
+                    .child(conflict.clone()),
+            );
+        if latest_rev > draft.base_revision {
+            bar = bar.child(
+                div()
+                    .id("prd-rebase-draft-btn")
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(palette.radius_px))
+                    .border_1()
+                    .border_color(palette.status_danger)
+                    .bg(palette.bg_card)
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.ink_primary)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|shell, _, _, cx| shell.rebase_active_draft(cx)),
+                    )
+                    .child(format!("Rebase Draft onto Latest v{latest_rev}")),
+            );
+        }
+        container = container.child(bar);
     }
 
     container = container.child(
@@ -560,32 +746,43 @@ fn render_prd_editor(
                             )
                             .child("Discard Draft"),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let save_btn = div()
                             .id("prd-save-version-btn")
                             .px(px(10.0))
                             .py(px(4.0))
                             .rounded(px(palette.radius_px))
-                            .bg(palette.accent)
+                            .bg(if can_save {
+                                palette.accent
+                            } else {
+                                palette.bg_card
+                            })
                             .text_size(px(state.design.typography.xs))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.accent_fg)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|shell, _, _, cx| shell.save_active_draft(cx)),
-                            )
+                            .text_color(if can_save {
+                                palette.accent_fg
+                            } else {
+                                palette.ink_muted
+                            })
                             .child(format!(
                                 "Save New Version (v{} -> v{})",
                                 draft.base_revision,
                                 draft.base_revision + 1
-                            )),
-                    ),
+                            ));
+                        if can_save {
+                            save_btn.cursor_pointer().on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|shell, _, _, cx| shell.save_active_draft(cx)),
+                            )
+                        } else {
+                            save_btn
+                        }
+                    }),
             ),
     );
 
-    container = container.child(
-        div()
+    container = container.child({
+        let field = div()
             .id("prd-markdown-field")
             .p(px(state.design.spacing.md))
             .rounded(px(palette.radius_px))
@@ -596,21 +793,24 @@ fn render_prd_editor(
                 palette.border_subtle
             })
             .bg(palette.bg_input)
-            .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|shell, _, _, cx| {
-                    shell.set_editor_focus(Some(EditorFocusField::PrdMarkdown), cx);
-                }),
-            )
             .text_size(px(state.design.typography.base))
             .text_color(palette.ink_primary)
             .child(if draft.markdown.is_empty() {
                 "Click here and type PRD markdown...".to_string()
             } else {
                 draft.markdown.clone()
-            }),
-    );
+            });
+        if editable {
+            field.cursor_text().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|shell, _, _, cx| {
+                    shell.set_editor_focus(Some(EditorFocusField::PrdMarkdown), cx);
+                }),
+            )
+        } else {
+            field
+        }
+    });
 
     container.into_any_element()
 }
@@ -652,21 +852,55 @@ fn render_task_editor(
     }
 
     if let Some(conflict) = &state.editor_conflict {
-        container = container.child(
-            div()
-                .p(px(state.design.spacing.sm))
-                .rounded(px(palette.radius_px))
-                .border_1()
-                .border_color(palette.status_danger)
-                .bg(palette.status_danger_bg)
-                .text_size(px(state.design.typography.xs))
-                .text_color(palette.status_danger)
-                .child(conflict.clone()),
-        );
+        let latest_rev = state
+            .active_inspection
+            .as_ref()
+            .map(|i| i.revision)
+            .unwrap_or(draft.base_revision);
+        let mut bar = div()
+            .p(px(state.design.spacing.sm))
+            .rounded(px(palette.radius_px))
+            .border_1()
+            .border_color(palette.status_danger)
+            .bg(palette.status_danger_bg)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.status_danger)
+                    .child(conflict.clone()),
+            );
+        if latest_rev > draft.base_revision {
+            bar = bar.child(
+                div()
+                    .id("task-rebase-draft-btn")
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(palette.radius_px))
+                    .border_1()
+                    .border_color(palette.status_danger)
+                    .bg(palette.bg_card)
+                    .text_size(px(state.design.typography.xs))
+                    .text_color(palette.ink_primary)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|shell, _, _, cx| shell.rebase_active_draft(cx)),
+                    )
+                    .child(format!("Rebase Draft onto Latest v{latest_rev}")),
+            );
+        }
+        container = container.child(bar);
     }
 
+    let can_save = editable && draft.dirty && !state.save_in_flight;
     // Header actions: dirty status + priority pill + Discard Draft + Save vN -> vN+1
-    let status_text = if draft.dirty {
+    let status_text = if state.save_in_flight {
+        format!("Saving v{} -> v{}...", draft.base_revision, draft.base_revision + 1)
+    } else if draft.dirty {
         format!(
             "Local draft unsaved (base v{}) · Cmd+S",
             draft.base_revision
@@ -696,8 +930,8 @@ fn render_task_editor(
                             })
                             .child(status_text),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let prio = div()
                             .id("task-priority-cycle")
                             .px(px(8.0))
                             .py(px(2.0))
@@ -706,14 +940,21 @@ fn render_task_editor(
                             .border_color(palette.border_strong)
                             .bg(palette.bg_card)
                             .text_size(px(state.design.typography.xs))
-                            .text_color(palette.ink_primary)
-                            .cursor_pointer()
-                            .on_mouse_down(
+                            .text_color(if editable {
+                                palette.ink_primary
+                            } else {
+                                palette.ink_muted
+                            })
+                            .child(format!("priority: {}", priority_label(draft.priority)));
+                        if editable {
+                            prio.cursor_pointer().on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|shell, _, _, cx| shell.cycle_task_priority(cx)),
                             )
-                            .child(format!("priority: {}", priority_label(draft.priority))),
-                    ),
+                        } else {
+                            prio
+                        }
+                    }),
             )
             .child(
                 div()
@@ -738,27 +979,38 @@ fn render_task_editor(
                             )
                             .child("Discard Draft"),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let save_btn = div()
                             .id("task-save-version-btn")
                             .px(px(10.0))
                             .py(px(4.0))
                             .rounded(px(palette.radius_px))
-                            .bg(palette.accent)
+                            .bg(if can_save {
+                                palette.accent
+                            } else {
+                                palette.bg_card
+                            })
                             .text_size(px(state.design.typography.xs))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.accent_fg)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|shell, _, _, cx| shell.save_active_draft(cx)),
-                            )
+                            .text_color(if can_save {
+                                palette.accent_fg
+                            } else {
+                                palette.ink_muted
+                            })
                             .child(format!(
                                 "Save New Version (v{} -> v{})",
                                 draft.base_revision,
                                 draft.base_revision + 1
-                            )),
-                    ),
+                            ));
+                        if can_save {
+                            save_btn.cursor_pointer().on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|shell, _, _, cx| shell.save_active_draft(cx)),
+                            )
+                        } else {
+                            save_btn
+                        }
+                    }),
             ),
     );
 
@@ -843,7 +1095,12 @@ fn render_editable_section(
     palette: &ThemePalette,
     cx: &mut Context<WorkbenchShell>,
 ) -> AnyElement {
-    let focused = state.editor_focus == Some(field);
+    let editable = state
+        .active_inspection
+        .as_ref()
+        .map(|i| i.editable)
+        .unwrap_or(true);
+    let focused = editable && state.editor_focus == Some(field);
     let field_idx = match field {
         EditorFocusField::TaskTitle => 0usize,
         EditorFocusField::TaskDescription => 1,
@@ -869,8 +1126,8 @@ fn render_editable_section(
                 })
                 .child(label.to_string()),
         )
-        .child(
-            div()
+        .child({
+            let box_div = div()
                 .id(("editor-field", field_idx))
                 .p(px(state.design.spacing.sm))
                 .rounded(px(palette.radius_px))
@@ -881,15 +1138,18 @@ fn render_editable_section(
                     palette.border_subtle
                 })
                 .bg(palette.bg_input)
-                .cursor_text()
-                .on_mouse_down(
+                .text_size(px(state.design.typography.base))
+                .text_color(palette.ink_primary)
+                .child(content);
+            if editable {
+                box_div.cursor_text().on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |shell, _, _, cx| shell.set_editor_focus(Some(field), cx)),
                 )
-                .text_size(px(state.design.typography.base))
-                .text_color(palette.ink_primary)
-                .child(content),
-        )
+            } else {
+                box_div
+            }
+        })
         .into_any_element()
 }
 

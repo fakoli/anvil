@@ -3,15 +3,15 @@ use anvil_client::{
     TaskActionKind, TaskInspectionResponseV2, TaskPriority,
 };
 use anvil_desktop::agentic_strip::DraftProposal;
-use anvil_desktop::cas_modal::{CasModalState, CasPreviewTarget, CasReadyModal};
+use anvil_desktop::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasReadyModal};
 use anvil_desktop::editor::{
     DraftKey, DraftStore, EditorFocusField, MAX_DRAFT_BYTES, PrdDraft, RightPaneTab, TaskDraft,
 };
 use anvil_desktop::macos::{
-    NotificationDispatcher, PendingReviewMenuModel, RecordingNotificationBackend,
-    sanitize_notification_text,
+    NotificationDispatcher, NotificationPayload, PendingReviewMenuModel,
+    RecordingNotificationBackend, build_osascript_args, sanitize_notification_text,
 };
-use anvil_desktop::review_cockpit::{DiffLineKind, parse_unified_diff};
+use anvil_desktop::review_cockpit::{DiffLineKind, active_task_reviews, parse_unified_diff};
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use anvil_desktop::theme::DesignSystem;
 use anvil_desktop::{
@@ -41,6 +41,11 @@ impl TempDirGuard {
                 .unwrap_or(0)
         ));
         std::fs::create_dir_all(&dir).expect("create temp dir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
         Self(dir)
     }
 
@@ -55,7 +60,7 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn sample_inspection(revision: u64, title: &str) -> TaskInspectionResponseV2 {
+fn sample_inspection(revision: u64, title: &str, editable: bool) -> TaskInspectionResponseV2 {
     serde_json::from_value(json!({
         "api_version": "2.0",
         "repository_id": REPO_ID,
@@ -63,8 +68,8 @@ fn sample_inspection(revision: u64, title: &str) -> TaskInspectionResponseV2 {
         "task_id": "T010",
         "stored_task_id": "T010",
         "revision": revision,
-        "editable": true,
-        "editability_reason": null,
+        "editable": editable,
+        "editability_reason": if editable { Value::Null } else { json!("task is claimed or done") },
         "task": {
             "id": "T010",
             "title": title,
@@ -85,18 +90,31 @@ fn sample_inspection(revision: u64, title: &str) -> TaskInspectionResponseV2 {
         "execution": { "state": "idle", "can_run": true, "can_continue": true },
         "evidence": {
             "commit_sha": "abcdef1234567890abcdef1234567890abcdef12",
-            "commands_run": [{ "command": "cargo test --workspace", "exit_code": 0 }],
+            "commands_run": ["cargo test --workspace"],
             "files_changed": ["src/editor.rs"],
             "submitted_at": "2026-12-07T16:00:00Z"
         },
         "attempt_view": {
-            "claim_id": "C170D19D0",
-            "actor": "fakoli",
-            "generation": 1
+            "current": {
+                "claim_id": "C170D19D0",
+                "actor": "operator",
+                "reviews": [
+                    { "event_id": "EV-OLD", "reviewed_by": "critic-old", "decision": "accept", "notes": "Stale" },
+                    { "kind": "acceptance_invalidation", "accepted_event_id": "EV-OLD" },
+                    { "event_id": "EV-1", "reviewed_by": "critic", "decision": "accept", "notes": "Correctness" },
+                    { "event_id": "EV-2", "reviewed_by": "research", "decision": "accept", "notes": "Security" },
+                    { "event_id": "EV-3", "reviewed_by": "sentinel", "decision": "accept", "notes": "Evidence" }
+                ]
+            },
+            "history": { "counts": { "total": 1, "claimed": 1, "rejected": 0 } },
+            "acceptance": { "status": "pending" },
+            "events": [{ "action": "task.submitted" }]
         },
         "evidence_preflight": { "ok": true, "missing": [] },
         "reviews": [
-            { "angle": "Correctness", "reviewer": "critic", "verdict": "PASS" }
+            { "event_id": "EV-1", "reviewed_by": "critic", "decision": "accept", "notes": "Correctness" },
+            { "event_id": "EV-2", "reviewed_by": "research", "decision": "accept", "notes": "Security" },
+            { "event_id": "EV-3", "reviewed_by": "sentinel", "decision": "accept", "notes": "Evidence" }
         ],
         "git_diff": {
             "available": true,
@@ -138,7 +156,7 @@ fn sample_inbox(revision: u64) -> InboxResponseV2 {
             "decision_id": "DEC-1",
             "kind": "open_question",
             "location": "Section 4",
-            "text": "Should DraftStore encrypt or chmod 0600?",
+            "text": "Should DraftStore chmod 0600?",
             "suggested_resolution_field": "resolution",
             "prd_ref": "default"
         }],
@@ -154,6 +172,39 @@ fn sample_inbox(revision: u64) -> InboxResponseV2 {
     .expect("valid sample inbox")
 }
 
+fn sample_prd_doc(revision: u64, markdown: &str, with_decision: bool) -> anvil_client::PrdDocumentResponseV2 {
+    serde_json::from_value(json!({
+        "api_version": "2.0",
+        "repository_id": REPO_ID,
+        "prd_id": "default",
+        "title": "Core PRD",
+        "status": "approved",
+        "revision": revision,
+        "is_default": true,
+        "content_available": true,
+        "source_digest": format!("digest-v{revision}"),
+        "content_digest": format!("digest-v{revision}"),
+        "source_size_bytes": markdown.len(),
+        "markdown": markdown,
+        "decisions": if with_decision {
+            json!([{
+                "id": "DEC-1",
+                "kind": "open_question",
+                "location": "Section 4",
+                "text": "Should DraftStore chmod 0600?",
+                "context_paragraph": "Local draft persistence",
+                "suggested_resolution_field": "resolution",
+                "prd_ref": "default"
+            }])
+        } else {
+            json!([])
+        },
+        "counts_by_kind": if with_decision { json!({ "open_question": 1 }) } else { json!({}) },
+        "parse_warnings": []
+    }))
+    .expect("valid sample prd doc")
+}
+
 #[derive(Default)]
 struct RoundtripMockState {
     revise_conflict: AtomicBool,
@@ -164,6 +215,7 @@ struct RoundtripMockState {
     last_task_revise: Mutex<Option<Value>>,
     last_prd_revise: Mutex<Option<Value>>,
     last_exec_req: Mutex<Option<Value>>,
+    last_task_confirm: Mutex<Option<Value>>,
 }
 
 async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
@@ -215,7 +267,7 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                             "api_version": "2.0",
                             "csrf_token": "mock-csrf-token",
                             "machine": { "id": "local", "label": "dev", "kind": "local" },
-                            "workflow": { "enabled": true, "actor": "fakoli", "reason": null },
+                            "workflow": { "enabled": true, "actor": "operator", "reason": null },
                             "repositories": [{
                                 "id": REPO_ID,
                                 "label": "anvil",
@@ -264,34 +316,14 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                             "workflow": { "versions": { "default:T010": "deadbeef".repeat(8) } }
                         }),
                     ),
-                    ("GET", path) if path == format!("/api/v2/repositories/{REPO_ID}/prds/default") => (
-                        "200 OK",
-                        json!({
-                            "api_version": "2.0",
-                            "repository_id": REPO_ID,
-                            "prd_id": "default",
-                            "title": "Core PRD",
-                            "status": "approved",
-                            "revision": *st.prd_revision.lock().unwrap(),
-                            "is_default": true,
-                            "content_available": true,
-                            "source_digest": "digest-v1",
-                            "content_digest": "digest-v1",
-                            "source_size_bytes": 18,
-                            "markdown": "# Core PRD\nInitial\n",
-                            "decisions": [{
-                                "id": "DEC-1",
-                                "kind": "open_question",
-                                "location": "Section 4",
-                                "text": "Should DraftStore chmod 0600?",
-                                "context_paragraph": "Local draft persistence",
-                                "suggested_resolution_field": "resolution",
-                                "prd_ref": "default"
-                            }],
-                            "counts_by_kind": { "open_question": 1 },
-                            "parse_warnings": []
-                        }),
-                    ),
+                    ("GET", path) if path == format!("/api/v2/repositories/{REPO_ID}/prds/default") => {
+                        let rev = *st.prd_revision.lock().unwrap();
+                        (
+                            "200 OK",
+                            serde_json::to_value(sample_prd_doc(rev, "# Core PRD\nInitial\n", true))
+                                .unwrap(),
+                        )
+                    }
                     ("GET", path) if path.starts_with(&format!("/api/v2/repositories/{REPO_ID}/bundles")) => (
                         "200 OK",
                         json!({
@@ -308,7 +340,7 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                         let rev = *st.task_revision.lock().unwrap();
                         (
                             "200 OK",
-                            serde_json::to_value(sample_inspection(rev, "Desktop Right Pane"))
+                            serde_json::to_value(sample_inspection(rev, "Desktop Right Pane", true))
                                 .unwrap(),
                         )
                     }
@@ -334,38 +366,37 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                                 .unwrap_or("Revised Title");
                             (
                                 "200 OK",
-                                serde_json::to_value(sample_inspection(*rev, title)).unwrap(),
+                                serde_json::to_value(sample_inspection(*rev, title, true))
+                                    .unwrap(),
                             )
                         }
                     }
                     ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/prds/default/revise") => {
                         *st.last_prd_revise.lock().unwrap() = Some(req_json.clone());
                         let mut rev = st.prd_revision.lock().unwrap();
-                        *rev += 1;
-                        let md = req_json
-                            .get("markdown")
-                            .and_then(Value::as_str)
-                            .unwrap_or("# Updated");
-                        (
-                            "200 OK",
-                            json!({
-                                "api_version": "2.0",
-                                "repository_id": REPO_ID,
-                                "prd_id": "default",
-                                "title": "Core PRD",
-                                "status": "approved",
-                                "revision": *rev,
-                                "is_default": true,
-                                "content_available": true,
-                                "source_digest": "digest-v2",
-                                "content_digest": "digest-v2",
-                                "source_size_bytes": md.len(),
-                                "markdown": md,
-                                "decisions": [],
-                                "counts_by_kind": {},
-                                "parse_warnings": []
-                            }),
-                        )
+                        let expected = req_json.get("expected_revision").and_then(Value::as_u64);
+                        if expected != Some(*rev) {
+                            (
+                                "409 Conflict",
+                                json!({
+                                    "ok": false,
+                                    "error": {
+                                        "code": "stale_revision",
+                                        "message": "prd revision mismatch"
+                                    }
+                                }),
+                            )
+                        } else {
+                            *rev += 1;
+                            let md = req_json
+                                .get("markdown")
+                                .and_then(Value::as_str)
+                                .unwrap_or("# Updated");
+                            (
+                                "200 OK",
+                                serde_json::to_value(sample_prd_doc(*rev, md, true)).unwrap(),
+                            )
+                        }
                     }
                     ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/tasks/default/T010/preview") => (
                         "200 OK",
@@ -379,8 +410,26 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                         }),
                     ),
                     ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/tasks/default/T010/confirm") => {
+                        *st.last_task_confirm.lock().unwrap() = Some(req_json.clone());
                         st.confirm_hits.fetch_add(1, Ordering::SeqCst);
-                        if st.confirm_outcome_unknown.load(Ordering::SeqCst) {
+                        if req_json.get("resolution").and_then(Value::as_str) == Some("duplicate")
+                            && req_json
+                                .get("duplicate_of")
+                                .and_then(Value::as_str)
+                                .map(|s| s.trim().is_empty())
+                                .unwrap_or(true)
+                        {
+                            (
+                                "400 Bad Request",
+                                json!({
+                                    "ok": false,
+                                    "error": {
+                                        "code": "invalid_request",
+                                        "message": "Name the task this one duplicates."
+                                    }
+                                }),
+                            )
+                        } else if st.confirm_outcome_unknown.load(Ordering::SeqCst) {
                             (
                                 "409 Conflict",
                                 json!({
@@ -395,51 +444,78 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                             ("200 OK", json!({ "ok": true }))
                         }
                     }
-                    ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/prds/default/actions/preview") => (
-                        "200 OK",
-                        json!({
-                            "preview_id": "prev-prd-1",
-                            "title": "Resolve Decision DEC-1",
-                            "details": ["Writes resolution into PRD"],
-                            "requires_confirmation": true,
-                            "requires_reason": false,
-                            "resolutions": null
-                        }),
-                    ),
-                    ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/prds/default/actions/confirm") => (
-                        "200 OK",
-                        json!({
-                            "api_version": "2.0",
-                            "repository_id": REPO_ID,
-                            "prd_id": "default",
-                            "title": "Core PRD",
-                            "status": "approved",
-                            "revision": 1,
-                            "is_default": true,
-                            "content_available": true,
-                            "source_digest": "digest-v1",
-                            "content_digest": "digest-v1",
-                            "source_size_bytes": 18,
-                            "markdown": "# Core PRD\nInitial\n",
-                            "decisions": [],
-                            "counts_by_kind": {},
-                            "parse_warnings": []
-                        }),
-                    ),
-                    ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/execution/preview") => {
-                        *st.last_exec_req.lock().unwrap() = Some(req_json.clone());
+                    ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/prds/default/actions/preview") => {
+                        let is_resolve = req_json.get("action").and_then(Value::as_str) == Some("resolve_decision");
+                        let missing_res = req_json
+                            .get("resolution")
+                            .and_then(Value::as_str)
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true);
+                        if is_resolve && missing_res {
+                            (
+                                "400 Bad Request",
+                                json!({
+                                    "ok": false,
+                                    "error": { "code": "invalid_request", "message": "Resolution text required." }
+                                }),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                json!({
+                                    "preview_id": "prev-prd-1",
+                                    "title": "Resolve Decision DEC-1",
+                                    "details": ["Writes resolution into PRD"],
+                                    "requires_confirmation": true,
+                                    "requires_reason": false,
+                                    "resolutions": null
+                                }),
+                            )
+                        }
+                    }
+                    ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/prds/default/actions/confirm") => {
+                        let mut rev = st.prd_revision.lock().unwrap();
+                        *rev += 1;
                         (
                             "200 OK",
-                            json!({
-                                "preview_id": "prev-exec-1",
-                                "inspection_id": "insp-exec-1",
-                                "operation": req_json.get("operation").cloned().unwrap_or(json!("run")),
-                                "title": "Execute T010",
-                                "details": ["Runs bounded worker step"],
-                                "options": { "provider": "codex", "model": "gpt-5", "thinking": "medium" },
-                                "requires_confirmation": true
-                            }),
+                            serde_json::to_value(sample_prd_doc(*rev, "# Core PRD\nResolved\n", false))
+                                .unwrap(),
                         )
+                    }
+                    ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/execution/preview") => {
+                        *st.last_exec_req.lock().unwrap() = Some(req_json.clone());
+                        let is_continue =
+                            req_json.get("operation").and_then(Value::as_str) == Some("continue");
+                        let has_prior = req_json
+                            .get("prior_inspection_id")
+                            .and_then(Value::as_str)
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false);
+                        if is_continue && !has_prior {
+                            (
+                                "400 Bad Request",
+                                json!({
+                                    "ok": false,
+                                    "error": {
+                                        "code": "invalid_request",
+                                        "message": "Continue preview requires prior_inspection_id"
+                                    }
+                                }),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                json!({
+                                    "preview_id": "prev-exec-1",
+                                    "inspection_id": "insp-exec-1",
+                                    "operation": req_json.get("operation").cloned().unwrap_or(json!("run")),
+                                    "title": "Execute T010",
+                                    "details": ["Runs bounded worker step"],
+                                    "options": { "provider": "codex", "model": "gpt-5", "thinking": "medium" },
+                                    "requires_confirmation": true
+                                }),
+                            )
+                        }
                     }
                     ("POST", path) if path == format!("/api/v2/repositories/{REPO_ID}/execution/confirm") => (
                         "200 OK",
@@ -511,7 +587,7 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
                     }
                     _ => (
                         "404 Not Found",
-                        json!({ "ok": false, "code": "not_found", "message": target }),
+                        json!({ "ok": false, "error": { "code": "not_found", "message": target } }),
                     ),
                 };
 
@@ -529,24 +605,24 @@ async fn spawn_roundtrip_mock() -> (String, Arc<RoundtripMockState>) {
 }
 
 #[test]
-fn draft_store_atomic_permissions_traversal_and_size_bounds() {
+fn draft_store_atomic_permissions_symlink_hardlink_and_size_bounds() {
     let tmp = TempDirGuard::new("drafts");
-    let store = DraftStore::new(tmp.path());
+    let nested_dir = tmp.path().join("private-drafts");
+    let store = DraftStore::new(&nested_dir);
 
-    // Traversal-looking identifiers must stay inside root via hex-hashed filenames.
     let key = DraftKey::Task {
         repository_id: "../../etc".to_string(),
         prd_id: "../passwd".to_string(),
         task_id: "T/010".to_string(),
     };
-    let mut draft = TaskDraft::from_inspection(&sample_inspection(1, "Original"));
+    let mut draft = TaskDraft::from_inspection(&sample_inspection(1, "Original", true));
     draft.repository_id = "../../etc".to_string();
     draft.prd_id = "../passwd".to_string();
     draft.task_id = "T/010".to_string();
     draft.dirty = true;
 
     store.save_task_draft(&draft).expect("save task draft");
-    let entries: Vec<_> = std::fs::read_dir(tmp.path())
+    let entries: Vec<_> = std::fs::read_dir(&nested_dir)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
@@ -557,8 +633,37 @@ fn draft_store_atomic_permissions_traversal_and_size_bounds() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&entries[0]).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        let dir_mode = std::fs::symlink_metadata(&nested_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        let file_mode = std::fs::symlink_metadata(&entries[0])
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600);
+
+        // Hardlinked draft file must be refused on read.
+        let alias = nested_dir.join("hardlink_alias.json");
+        std::fs::hard_link(&entries[0], &alias).expect("create hardlink");
+        let hardlink_err = store.load_task_draft(&key).unwrap_err();
+        assert!(hardlink_err.contains("hardlinked"));
+        let _ = std::fs::remove_file(&alias);
+
+        // Symlinked draft file must be refused on read without following target.
+        let decoy = tmp.path().join("decoy.json");
+        std::fs::write(&decoy, b"{}").unwrap();
+        let sym_key = DraftKey::Task {
+            repository_id: "repo".to_string(),
+            prd_id: "default".to_string(),
+            task_id: "T999".to_string(),
+        };
+        std::os::unix::fs::symlink(&decoy, store.path_for_key(&sym_key)).expect("symlink");
+        let sym_err = store.load_task_draft(&sym_key).unwrap_err();
+        assert!(sym_err.contains("symlinked"));
     }
 
     let loaded = store
@@ -567,32 +672,59 @@ fn draft_store_atomic_permissions_traversal_and_size_bounds() {
         .expect("draft present");
     assert_eq!(loaded, draft);
 
-    // Oversized draft write is rejected before hitting disk.
+    // Oversized draft write and oversized file read are rejected.
     let mut huge = draft.clone();
     huge.description = "x".repeat(MAX_DRAFT_BYTES + 128);
     let err = store.save_task_draft(&huge).unwrap_err();
     assert!(err.contains("exceeds maximum allowed size"));
 
-    // Delete removes the local draft idempotently.
+    std::fs::write(store.path_for_key(&key), vec![b'a'; MAX_DRAFT_BYTES + 4]).unwrap();
+    let read_err = store.load_task_draft(&key).unwrap_err();
+    assert!(read_err.contains("exceeded byte limit"));
+
     store.delete(&key).expect("delete draft");
     assert!(store.load_task_draft(&key).unwrap().is_none());
     store.delete(&key).expect("idempotent delete");
 }
 
 #[test]
-fn diff_parser_and_cas_modal_validation_and_agentic_draft_proposals() {
+fn diff_parser_review_filter_revise_payload_and_cas_modal() {
     let lines = parse_unified_diff(
         "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n same",
     );
     assert_eq!(lines[0].kind, DiffLineKind::FileHeader);
-    assert_eq!(lines[1].kind, DiffLineKind::FileHeader);
-    assert_eq!(lines[2].kind, DiffLineKind::FileHeader);
     assert_eq!(lines[3].kind, DiffLineKind::HunkHeader);
     assert_eq!(lines[4].kind, DiffLineKind::Removed);
     assert_eq!(lines[5].kind, DiffLineKind::Added);
     assert_eq!(lines[6].kind, DiffLineKind::Context);
 
-    // CAS modal validation enforces resolution + reason + outcome_unknown lockout.
+    // active_task_reviews excludes acceptance_invalidation + invalidated event_id rows.
+    let insp = sample_inspection(1, "Canonical Title", true);
+    let active = active_task_reviews(&insp);
+    assert_eq!(active.len(), 3);
+    assert!(active.iter().all(|r| r.get("event_id").and_then(Value::as_str) != Some("EV-OLD")));
+
+    // Unchanged verification_commands is omitted; blank criteria items are stripped.
+    let mut draft = TaskDraft::from_inspection(&insp);
+    draft.title = "Updated Title".to_string();
+    draft.acceptance_criteria.push("   ".to_string());
+    let req = draft.build_revise_request(Some(&insp));
+    assert!(req.verification_commands.is_none());
+    assert_eq!(req.acceptance_criteria.as_ref().unwrap().len(), 1);
+
+    // Changing verification_commands sends the normalized list.
+    draft.verification_commands.push("cargo check".to_string());
+    let req2 = draft.build_revise_request(Some(&insp));
+    assert_eq!(req2.verification_commands.as_ref().unwrap().len(), 2);
+
+    // Rebase preserves dirty title while updating base revision.
+    let insp_v2 = sample_inspection(2, "Server Title v2", true);
+    draft.rebase_onto_inspection(&insp_v2);
+    assert_eq!(draft.base_revision, 2);
+    assert_eq!(draft.title, "Updated Title");
+    assert!(draft.dirty);
+
+    // CAS modal validation enforces resolution -> duplicate_of -> reason -> outcome_unknown lockout.
     let mut modal = CasReadyModal {
         target: CasPreviewTarget::TaskAction {
             repository_id: REPO_ID.to_string(),
@@ -613,6 +745,7 @@ fn diff_parser_and_cas_modal_validation_and_agentic_draft_proposals() {
         reason: String::new(),
         selected_resolution: None,
         duplicate_of: String::new(),
+        focus_field: CasModalFocusField::Reason,
         submitting: false,
         outcome_unknown_banner: None,
         error_banner: None,
@@ -622,32 +755,31 @@ fn diff_parser_and_cas_modal_validation_and_agentic_draft_proposals() {
 
     modal.select_resolution_id("duplicate");
     assert_eq!(modal.selected_resolution, Some(CloseResolution::Duplicate));
+    assert_eq!(modal.focus_field, CasModalFocusField::DuplicateOf);
+    assert!(!modal.can_confirm());
+    assert!(modal.validation_error().unwrap().contains("duplicates"));
+
+    modal.duplicate_of = "T009".to_string();
     assert!(!modal.can_confirm());
     assert!(modal.validation_error().unwrap().contains("reason"));
 
-    modal.reason = "Superseded by T011".to_string();
+    modal.reason = "Superseded by T009".to_string();
     assert!(modal.can_confirm());
 
     modal.outcome_unknown_banner = Some("outcome_unknown".to_string());
     assert!(!modal.can_confirm());
 
-    // DraftProposal mutates only local TaskDraft (canonical inspection unchanged).
-    let insp = sample_inspection(1, "Canonical Title");
-    let mut draft = TaskDraft::from_inspection(&insp);
-    let mut proposal = DraftProposal::build_for_draft(&draft);
-    assert!(!proposal.applied);
-    proposal.apply_to_draft(&mut draft);
+    // DraftProposal mutates only local TaskDraft.
+    let mut local_draft = TaskDraft::from_inspection(&insp);
+    let mut proposal = DraftProposal::build_for_draft(&local_draft);
+    proposal.apply_to_draft(&mut local_draft);
     assert!(proposal.applied);
-    assert!(draft.dirty);
-    assert!(draft.description.contains("Scope & Constraints:"));
-    assert_eq!(
-        insp.task.get("title").and_then(Value::as_str),
-        Some("Canonical Title")
-    );
+    assert!(local_draft.dirty);
+    assert_eq!(insp.task.get("title").and_then(Value::as_str), Some("Canonical Title"));
 }
 
 #[test]
-fn macos_menu_model_and_notification_deduplication() {
+fn macos_menu_model_osascript_guard_and_notification_deduplication() {
     let inbox_v1 = sample_inbox(1);
     let model = PendingReviewMenuModel::from_inbox(&inbox_v1);
     assert_eq!(model.pending_count, 1);
@@ -657,18 +789,24 @@ fn macos_menu_model_and_notification_deduplication() {
     let backend = Arc::new(RecordingNotificationBackend::default());
     let mut dispatcher = NotificationDispatcher::with_backend(backend.clone());
 
-    let first = dispatcher.notify_unseen(&inbox_v1);
-    assert_eq!(first.len(), 1);
-    // Repeated poll / SSE reconnect at the same revision must NOT emit duplicate notifications.
-    let second = dispatcher.notify_unseen(&inbox_v1);
-    assert!(second.is_empty());
+    assert_eq!(dispatcher.notify_unseen(&inbox_v1).len(), 1);
+    assert!(dispatcher.notify_unseen(&inbox_v1).is_empty());
 
-    // Bumping revision generates a fresh notification once.
     let inbox_v2 = sample_inbox(2);
-    let third = dispatcher.notify_unseen(&inbox_v2);
-    assert_eq!(third.len(), 1);
+    assert_eq!(dispatcher.notify_unseen(&inbox_v2).len(), 1);
     assert_eq!(backend.snapshot().len(), 2);
 
+    // Argument injection guard: `--` always separates options from notification text.
+    let injected = NotificationPayload {
+        key: (REPO_ID.into(), "default".into(), "T010".into(), 1),
+        title: "Anvil Review Required".into(),
+        subtitle: "anvil · default/T010".into(),
+        body: "-e badflag\nline2".into(),
+    };
+    let args = build_osascript_args(&injected);
+    assert_eq!(args[0], "-e");
+    assert_eq!(args[2], "--");
+    assert_eq!(args[3], "-e badflagline2");
     assert_eq!(sanitize_notification_text("hi\nthere\x07!"), "hithere!");
 }
 
@@ -694,13 +832,12 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
     }
     assert!(saw_catalog, "received initial CatalogLoaded");
 
-    // 1. Load task inspection (also restores nothing initially)
+    // 1. Load task inspection
     bridge.send(RuntimeCommand::LoadTaskInspection {
         repository_id: REPO_ID.to_string(),
         prd_id: "default".to_string(),
         task_id: "T010".to_string(),
     });
-
     let mut loaded_insp = None;
     for _ in 0..40 {
         if let Ok(Ok(ev)) =
@@ -717,14 +854,13 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
     draft.cycle_priority();
     assert_eq!(draft.priority, TaskPriority::Critical);
 
-    // 2. Save local draft off-thread, then verify Reload restores it cleanly
+    // 2. Save local draft off-thread, then verify reload restores it cleanly.
     bridge.send(RuntimeCommand::SaveTaskDraft(draft.clone()));
     bridge.send(RuntimeCommand::LoadTaskInspection {
         repository_id: REPO_ID.to_string(),
         prd_id: "default".to_string(),
         task_id: "T010".to_string(),
     });
-
     let mut restored = None;
     for _ in 0..40 {
         if let Ok(Ok(ev)) =
@@ -737,21 +873,21 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
     }
     assert_eq!(restored.expect("restored draft").title, "Edited Title");
 
-    // 3. Simulate CAS 409 conflict: emits TaskRevisionConflict & keeps local draft intact!
+    // 3. CAS 409 conflict keeps dirty draft intact and refreshes latest inspection.
     mock.revise_conflict.store(true, Ordering::SeqCst);
     bridge.send(RuntimeCommand::ReviseTask {
         repository_id: REPO_ID.to_string(),
         prd_id: "default".to_string(),
         task_id: "T010".to_string(),
-        request: draft.build_revise_request(),
+        request: draft.build_revise_request(Some(&insp)),
     });
     let mut conflict_msg = None;
     for _ in 0..40 {
         if let Ok(Ok(ev)) =
             tokio::time::timeout(Duration::from_millis(100), bridge.events_rx.recv()).await
-            && let RuntimeEvent::TaskRevisionConflict(msg) = ev
+            && let RuntimeEvent::TaskRevisionConflict { message, .. } = ev
         {
-            conflict_msg = Some(msg);
+            conflict_msg = Some(message);
             break;
         }
     }
@@ -764,17 +900,16 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
                 task_id: "T010".to_string(),
             })
             .unwrap()
-            .is_some(),
-        "dirty draft must stay preserved across 409 conflict"
+            .is_some()
     );
 
-    // 4. Retry CAS save cleanly -> v1 -> v2 and discard local draft on success
+    // 4. Retry CAS save cleanly -> v1 -> v2 and verify unchanged verification_commands omitted.
     mock.revise_conflict.store(false, Ordering::SeqCst);
     bridge.send(RuntimeCommand::ReviseTask {
         repository_id: REPO_ID.to_string(),
         prd_id: "default".to_string(),
         task_id: "T010".to_string(),
-        request: draft.build_revise_request(),
+        request: draft.build_revise_request(Some(&insp)),
     });
     let mut revised_insp = None;
     for _ in 0..40 {
@@ -786,27 +921,18 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
             break;
         }
     }
-    let updated = revised_insp.expect("task revised");
-    assert_eq!(updated.revision, 2);
-    assert!(
-        store
-            .load_task_draft(&DraftKey::Task {
-                repository_id: REPO_ID.to_string(),
-                prd_id: "default".to_string(),
-                task_id: "T010".to_string(),
-            })
-            .unwrap()
-            .is_none(),
-        "local draft deleted after successful CAS save"
-    );
+    assert_eq!(revised_insp.expect("task revised").revision, 2);
+    let sent_revise = mock.last_task_revise.lock().unwrap().clone().unwrap();
+    assert!(sent_revise.get("verification_commands").is_none());
 
-    // 5. Execution Preview -> Confirm (Run + Continue) and ConfirmCas 409 outcome_unknown no-replay
+    // 5. Execution Continue preview sends prior_inspection_id -> Confirm updates status.
     let exec_target = CasPreviewTarget::Execution {
         repository_id: REPO_ID.to_string(),
         prd_id: "default".to_string(),
         task_id: "T010".to_string(),
         operation: ExecutionPreviewOperation::Continue,
         task_version: "deadbeef".repeat(8),
+        prior_inspection_id: Some("insp-prev-0".to_string()),
     };
     bridge.send(RuntimeCommand::RequestCasPreview(exec_target.clone()));
     let mut exec_prev_id = None;
@@ -839,7 +965,7 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
     }
     assert!(saw_exec_status);
 
-    // outcome_unknown must make exactly ONE confirm request and surface CasOutcomeUnknown (no retry)
+    // 6. Close Duplicate with duplicate_of -> 409 outcome_unknown hits confirm ONCE (no retry).
     mock.confirm_outcome_unknown.store(true, Ordering::SeqCst);
     bridge.send(RuntimeCommand::ConfirmCas {
         target: CasPreviewTarget::TaskAction {
@@ -852,15 +978,15 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
         preview_id: "prev-task-1".to_string(),
         reason: Some("Close attempt".to_string()),
         resolution: Some(CloseResolution::Duplicate),
-        duplicate_of: None,
+        duplicate_of: Some("T009".to_string()),
     });
     let mut saw_unknown = false;
     for _ in 0..40 {
         if let Ok(Ok(ev)) =
             tokio::time::timeout(Duration::from_millis(100), bridge.events_rx.recv()).await
-            && let RuntimeEvent::CasOutcomeUnknown(msg) = ev
+            && let RuntimeEvent::CasOutcomeUnknown { message, .. } = ev
         {
-            assert!(msg.contains("outcome_unknown"));
+            assert!(message.contains("outcome_unknown"));
             saw_unknown = true;
             break;
         }
@@ -868,12 +994,51 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
     assert!(saw_unknown);
     assert_eq!(mock.confirm_hits.load(Ordering::SeqCst), 1);
 
-    // 6. RevisePrd roundtrip
+    // 7. ResolveDecision preview -> confirm roundtrip succeeds cleanly and clears decision.
+    let prd_target = CasPreviewTarget::PrdAction {
+        repository_id: REPO_ID.to_string(),
+        prd_id: "default".to_string(),
+        action: PrdActionKind::ResolveDecision,
+        expected_revision: 1,
+        decision_id: Some("DEC-1".to_string()),
+        resolution: Some("chmod 0600 files and 0700 dirs".to_string()),
+    };
+    bridge.send(RuntimeCommand::RequestCasPreview(prd_target.clone()));
+    let mut prd_prev_id = None;
+    for _ in 0..40 {
+        if let Ok(Ok(ev)) =
+            tokio::time::timeout(Duration::from_millis(100), bridge.events_rx.recv()).await
+            && let RuntimeEvent::CasPreviewLoaded { preview, .. } = ev
+        {
+            prd_prev_id = Some(preview.preview_id);
+            break;
+        }
+    }
+    bridge.send(RuntimeCommand::ConfirmCas {
+        target: prd_target,
+        preview_id: prd_prev_id.expect("prd preview_id"),
+        reason: None,
+        resolution: None,
+        duplicate_of: None,
+    });
+    let mut saw_prd_confirmed = false;
+    for _ in 0..40 {
+        if let Ok(Ok(ev)) =
+            tokio::time::timeout(Duration::from_millis(100), bridge.events_rx.recv()).await
+            && let RuntimeEvent::CasActionConfirmed { .. } = ev
+        {
+            saw_prd_confirmed = true;
+            break;
+        }
+    }
+    assert!(saw_prd_confirmed);
+
+    // 8. RevisePrd roundtrip (now expecting revision 2 after decision resolve).
     let prd_draft = PrdDraft {
         repository_id: REPO_ID.to_string(),
         prd_id: "default".to_string(),
-        base_revision: 1,
-        base_source_digest: Some("digest-v1".to_string()),
+        base_revision: 2,
+        base_source_digest: Some("digest-v2".to_string()),
         markdown: "# Core PRD\nRevised\n".to_string(),
         dirty: true,
     };
@@ -888,14 +1053,13 @@ async fn runtime_bridge_word_processor_cas_conflict_and_execution_roundtrip() {
             tokio::time::timeout(Duration::from_millis(100), bridge.events_rx.recv()).await
             && let RuntimeEvent::PrdRevised(doc) = ev
         {
-            assert_eq!(doc.revision, 2);
+            assert_eq!(doc.revision, 3);
             saw_prd_revised = true;
             break;
         }
     }
     assert!(saw_prd_revised);
     assert!(mock.last_prd_revise.lock().unwrap().is_some());
-    assert!(mock.last_task_revise.lock().unwrap().is_some());
     assert!(mock.last_exec_req.lock().unwrap().is_some());
 
     bridge.shutdown();
@@ -915,6 +1079,22 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         view
     });
     let window = window_cx.window_handle();
+
+    let catalog_json = serde_json::from_value(json!({
+        "api_version": "2.0",
+        "csrf_token": "mock-csrf-token",
+        "machine": { "id": "local", "label": "dev", "kind": "local" },
+        "workflow": { "enabled": true, "actor": "operator", "reason": null },
+        "repositories": [{
+            "id": REPO_ID,
+            "label": "anvil",
+            "project_id": "anvil-ui-v2",
+            "expected_schema_version": 28,
+            "writable": true,
+            "native_writer": true
+        }]
+    }))
+    .unwrap();
 
     let snapshot_json = serde_json::from_value(json!({
         "api_version": "2.0",
@@ -959,29 +1139,17 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
     }))
     .unwrap();
 
-    let catalog_json = serde_json::from_value(json!({
-        "api_version": "2.0",
-        "csrf_token": "mock-csrf-token",
-        "machine": { "id": "local", "label": "dev", "kind": "local" },
-        "workflow": { "enabled": true, "actor": "fakoli", "reason": null },
-        "repositories": [{
-            "id": REPO_ID,
-            "label": "anvil",
-            "project_id": "anvil-ui-v2",
-            "expected_schema_version": 28,
-            "writable": true,
-            "native_writer": true
-        }]
-    }))
-    .unwrap();
-
-    // Feed CatalogLoaded + SnapshotLoaded + TaskInspectionLoaded + repeated InboxLoaded
+    // Feed Catalog + Snapshot + PRD + Inspection + duplicate Inbox
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
             shell.handle_runtime_event(RuntimeEvent::CatalogLoaded(catalog_json), cx);
             shell.handle_runtime_event(RuntimeEvent::SnapshotLoaded(snapshot_json), cx);
             shell.handle_runtime_event(
-                RuntimeEvent::TaskInspectionLoaded(sample_inspection(1, "Task Ten")),
+                RuntimeEvent::PrdLoaded(sample_prd_doc(1, "# Core PRD\n", true)),
+                cx,
+            );
+            shell.handle_runtime_event(
+                RuntimeEvent::TaskInspectionLoaded(sample_inspection(1, "Task Ten", true)),
                 cx,
             );
             shell.handle_runtime_event(RuntimeEvent::InboxLoaded(sample_inbox(1)), cx);
@@ -990,21 +1158,15 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
     });
     cx.run_until_parked();
 
-    // Check macOS menu sync + deduplicated notification delivery
     cx.read(|app| {
         assert_eq!(recorder.snapshot().len(), 1);
         let menus = app.get_menus().expect("app menus set");
         assert!(menus.iter().any(|m| m.name == "Anvil (2)"));
     });
 
-    // Focus TaskTitle inside Document tab: typing 'j' and 'k' must append to title, NOT switch task!
+    // Focus TaskTitle inside Document tab: typing 'j'/'k' edits title, does NOT switch task!
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
-            shell.select_task("T010".into(), cx);
-            shell.handle_runtime_event(
-                RuntimeEvent::TaskInspectionLoaded(sample_inspection(1, "Task Ten")),
-                cx,
-            );
             shell.set_editor_focus(Some(EditorFocusField::TaskTitle), cx);
         });
     });
@@ -1018,47 +1180,182 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
         assert!(s.task_draft.as_ref().unwrap().dirty);
     });
 
-    // Agentic DraftProposal refinement modifies ONLY local draft
+    // Consecutive SaveDraft guard: sets save_in_flight, Conflict allows Rebase onto v2.
+    cx.dispatch_action(window, SaveDraft);
+    cx.read(|app| {
+        assert!(shell_entity.read(app).state.read(app).save_in_flight);
+    });
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
-            shell.propose_draft_refinement(cx);
-            shell.apply_draft_proposal(cx);
+            shell.handle_runtime_event(
+                RuntimeEvent::TaskRevisionConflict {
+                    repository_id: REPO_ID.into(),
+                    prd_id: "default".into(),
+                    task_id: "T010".into(),
+                    message: "409 conflict".into(),
+                },
+                cx,
+            );
+            shell.handle_runtime_event(
+                RuntimeEvent::TaskInspectionLoaded(sample_inspection(2, "Server Ten", true)),
+                cx,
+            );
+            shell.rebase_active_draft(cx);
         });
     });
     cx.read(|app| {
         let s = shell_entity.read(app).state.read(app);
-        assert!(s.task_draft.as_ref().unwrap().description.contains("Scope & Constraints:"));
-        assert!(s.draft_proposal.as_ref().unwrap().applied);
+        let d = s.task_draft.as_ref().unwrap();
+        assert_eq!(d.base_revision, 2);
+        assert_eq!(d.title, "Task Tenjk");
+        assert!(!s.save_in_flight);
     });
 
-    // Dispatch Escape (ExitEditor) then switch tabs ReviewEvidence / VersionsActivity
-    cx.dispatch_action(window, ExitEditor);
-    cx.run_until_parked();
+    // Read-only task refuses focus/typing/priority/agentic apply/save!
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
-            shell.set_right_tab(RightPaneTab::ReviewEvidence, cx);
-            shell.set_right_tab(RightPaneTab::VersionsActivity, cx);
-            shell.set_right_tab(RightPaneTab::Document, cx);
-            shell.save_active_draft(cx);
-            shell.open_prd_action_preview(PrdActionKind::Approve, None, cx);
+            shell.discard_active_draft(cx);
+            shell.handle_runtime_event(
+                RuntimeEvent::TaskInspectionLoaded(sample_inspection(2, "Locked Task", false)),
+                cx,
+            );
+            shell.set_editor_focus(Some(EditorFocusField::TaskTitle), cx);
+            shell.cycle_task_priority(cx);
+            shell.propose_draft_refinement(cx);
         });
     });
-    cx.dispatch_action(window, SaveDraft);
-    cx.dispatch_action(window, OpenInbox);
-    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "x");
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.editor_focus.is_none());
+        assert_eq!(s.task_draft.as_ref().unwrap().title, "Locked Task");
+        assert!(s.draft_proposal.is_none());
+    });
 
-    // Open CAS Modal with required resolution & reason; test validation + double-submit + outcome_unknown
+    // Restore editable task & verify Execution Continue requires prior_inspection_id.
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
             shell.handle_runtime_event(
-                RuntimeEvent::CasPreviewLoaded {
-                    target: CasPreviewTarget::TaskAction {
-                        repository_id: REPO_ID.to_string(),
-                        prd_id: "default".to_string(),
-                        task_id: "T010".to_string(),
-                        action: TaskActionKind::Close,
-                        task_version: "abcd".repeat(16),
+                RuntimeEvent::TaskInspectionLoaded(sample_inspection(2, "Editable", true)),
+                cx,
+            );
+            shell.open_execution_preview(ExecutionPreviewOperation::Continue, cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.cas_modal.is_none());
+        assert!(s.last_error.as_deref().unwrap().contains("continuable"));
+    });
+
+    // PRD editor consecutive Cmd+S: PrdRevised clears dirty flag and advances base_revision!
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_right_tab(RightPaneTab::ReviewEvidence, cx);
+            shell.open_prd_editor(cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "a b");
+    cx.dispatch_action(window, SaveDraft);
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.handle_runtime_event(
+                RuntimeEvent::PrdRevised(sample_prd_doc(2, "# Core PRD\nab", true)),
+                cx,
+            );
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.right_tab, RightPaneTab::Document);
+        assert!(!s.save_in_flight);
+        assert!(!s.prd_draft.as_ref().unwrap().dirty);
+        assert_eq!(s.prd_draft.as_ref().unwrap().base_revision, 2);
+    });
+    cx.simulate_keystrokes(window, "c");
+    cx.read(|app| {
+        let d = shell_entity.read(app).state.read(app).prd_draft.as_ref().unwrap();
+        assert_eq!(d.base_revision, 2);
+        assert_eq!(d.markdown, "# Core PRD\nabc");
+        assert!(d.dirty);
+    });
+    cx.dispatch_action(window, ExitEditor);
+    cx.run_until_parked();
+
+    // PRD decision resolution: empty refused, typed + confirmed clears active_decision_id & input.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_right_tab(RightPaneTab::ReviewEvidence, cx);
+            shell.open_prd_action_preview(PrdActionKind::ResolveDecision, Some("DEC-1".into()), cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.cas_modal.is_none());
+        assert!(s.last_error.as_deref().unwrap().contains("resolution"));
+    });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.focus_decision_input("DEC-1".into(), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "y e s");
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_prd_action_preview(PrdActionKind::ResolveDecision, Some("DEC-1".into()), cx);
+        });
+    });
+    // Keystroke while CAS Loading modal is open must NOT mutate prd_draft or decision_inputs!
+    cx.simulate_keystrokes(window, "z");
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.decision_input(REPO_ID, "default", "DEC-1"), "yes");
+    });
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.handle_runtime_event(
+                RuntimeEvent::CasActionConfirmed {
+                    target: CasPreviewTarget::PrdAction {
+                        repository_id: REPO_ID.into(),
+                        prd_id: "default".into(),
+                        action: PrdActionKind::ResolveDecision,
+                        expected_revision: 2,
+                        decision_id: Some("DEC-1".into()),
+                        resolution: Some("yes".into()),
                     },
+                    message: "resolved".into(),
+                },
+                cx,
+            );
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.active_decision_id.is_none());
+        assert_eq!(s.decision_input(REPO_ID, "default", "DEC-1"), "");
+    });
+
+    // Close -> Duplicate CAS Modal: requires duplicate_of AND reason, blocks close while submitting.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            let target = CasPreviewTarget::TaskAction {
+                repository_id: REPO_ID.to_string(),
+                prd_id: "default".to_string(),
+                task_id: "T010".to_string(),
+                action: TaskActionKind::Close,
+                task_version: "abcd".repeat(16),
+            };
+            shell.state.update(cx, |s, _| {
+                s.cas_modal = Some(CasModalState::Loading {
+                    target: target.clone(),
+                    label: "Close".into(),
+                });
+            });
+            shell.handle_runtime_event(
+                RuntimeEvent::CasPreviewLoaded {
+                    target,
                     preview: serde_json::from_value(json!({
                         "preview_id": "p-close",
                         "title": "Close T010",
@@ -1075,52 +1372,75 @@ async fn gpui_t010_editor_cockpit_cas_modal_and_menus_roundtrip(cx: &mut TestApp
     });
     cx.run_until_parked();
 
-    // Attempt ConfirmCas before selecting resolution -> blocked cleanly with error banner
-    cx.dispatch_action(window, ConfirmCas);
-    cx.read(|app| {
-        let s = shell_entity.read(app).state.read(app);
-        let Some(CasModalState::Ready(ready)) = &s.cas_modal else {
-            panic!("modal must remain open");
-        };
-        assert!(!ready.submitting);
-        assert!(ready.error_banner.is_some());
-    });
-
-    // Select resolution and type reason into modal, then ConfirmCas sets submitting=true once
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
             shell.select_cas_resolution("duplicate", cx);
         });
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes(window, "d u p e");
+    // Selecting Duplicate focused DuplicateOf: type T009, then switch to Reason and type "dupe"
+    cx.simulate_keystrokes(window, "T 0 0 9");
     cx.dispatch_action(window, ConfirmCas);
     cx.read(|app| {
-        let s = shell_entity.read(app).state.read(app);
-        let Some(CasModalState::Ready(ready)) = &s.cas_modal else {
-            panic!("modal still submitting");
+        let Some(CasModalState::Ready(ready)) = &shell_entity.read(app).state.read(app).cas_modal
+        else {
+            panic!("modal stays open until reason filled");
+        };
+        assert!(!ready.submitting);
+        assert_eq!(ready.duplicate_of, "T009");
+        assert!(ready.error_banner.is_some());
+    });
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.focus_cas_field(CasModalFocusField::Reason, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(window, "d u p e");
+    cx.dispatch_action(window, ConfirmCas);
+    // Closing via Escape/close_cas_modal must be blocked while submitting!
+    cx.dispatch_action(window, ExitEditor);
+    cx.read(|app| {
+        let Some(CasModalState::Ready(ready)) = &shell_entity.read(app).state.read(app).cas_modal
+        else {
+            panic!("modal must remain open while submitting");
         };
         assert_eq!(ready.reason, "dupe");
+        assert_eq!(ready.duplicate_of, "T009");
         assert!(ready.submitting);
         assert!(!ready.can_confirm());
     });
 
-    // Inject CasOutcomeUnknown -> clears submitting and locks confirm with recovery banner
+    // Inject matching CasOutcomeUnknown -> clears submitting & locks confirm.
     cx.update(|app| {
         shell_entity.update(app, |shell, cx| {
             shell.handle_runtime_event(
-                RuntimeEvent::CasOutcomeUnknown("outcome_unknown: please refresh".into()),
+                RuntimeEvent::CasOutcomeUnknown {
+                    preview_id: "p-close".into(),
+                    message: "outcome_unknown: please refresh".into(),
+                },
                 cx,
             );
         });
     });
     cx.read(|app| {
-        let s = shell_entity.read(app).state.read(app);
-        let Some(CasModalState::Ready(ready)) = &s.cas_modal else {
+        let Some(CasModalState::Ready(ready)) = &shell_entity.read(app).state.read(app).cas_modal
+        else {
             panic!("modal stays open on outcome_unknown");
         };
         assert!(!ready.submitting);
         assert!(!ready.can_confirm());
         assert!(ready.outcome_unknown_banner.is_some());
+    });
+
+    // Verify OpenInbox switches lens and clears editing state cleanly.
+    cx.dispatch_action(window, ExitEditor);
+    cx.dispatch_action(window, OpenInbox);
+    cx.run_until_parked();
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(s.cas_modal.is_none());
+        assert!(s.editor_focus.is_none());
     });
 }

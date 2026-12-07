@@ -8,7 +8,8 @@ use gpui::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, ParentElement, Styled, div,
     prelude::*, px,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
@@ -130,8 +131,39 @@ pub fn render_versions_activity(state: &AppState, palette: &ThemePalette) -> Any
     if let Some(status) = insp.task.get("status").and_then(Value::as_str) {
         rows.push(format!("Canonical Status: {status}"));
     }
-    if let Some(attempts) = insp.attempt_view.get("attempts").and_then(Value::as_array) {
+    if let Some(counts) = insp
+        .attempt_view
+        .get("history")
+        .and_then(|h| h.get("counts"))
+        .and_then(Value::as_object)
+    {
+        let total = counts.get("total").and_then(Value::as_u64).unwrap_or(0);
+        let claimed = counts.get("claimed").and_then(Value::as_u64).unwrap_or(0);
+        let rejected = counts.get("rejected").and_then(Value::as_u64).unwrap_or(0);
+        rows.push(format!(
+            "History Attempts: {total} total ({claimed} active · {rejected} rejected)"
+        ));
+    } else if let Some(attempts) = insp.attempt_view.get("attempts").and_then(Value::as_array) {
         rows.push(format!("Recorded Attempts: {}", attempts.len()));
+    }
+    if let Some(current_claim) = insp
+        .attempt_view
+        .get("current")
+        .and_then(|c| c.get("claim_id"))
+        .and_then(Value::as_str)
+    {
+        rows.push(format!("Current Claim: {current_claim}"));
+    }
+    if let Some(acceptance) = insp
+        .attempt_view
+        .get("acceptance")
+        .and_then(|a| a.get("status"))
+        .and_then(Value::as_str)
+    {
+        rows.push(format!("Acceptance State: {acceptance}"));
+    }
+    if let Some(events) = insp.attempt_view.get("events").and_then(Value::as_array) {
+        rows.push(format!("Timeline Events: {}", events.len()));
     }
 
     info_card("Versions & Activity", rows, state, palette)
@@ -214,13 +246,13 @@ pub fn render_prd_decisions(
             .into_any_element();
     }
 
+    let repo_id = state.selected_repo_id.as_deref().unwrap_or("");
     for (idx, dec) in prd.decisions.iter().enumerate() {
         let dec_id = dec.id.clone();
         let draft_val = state
-            .decision_inputs
-            .get(&dec.id)
-            .cloned()
-            .unwrap_or_default();
+            .decision_input(repo_id, &prd.prd_id, &dec.id)
+            .to_string();
+        let has_resolution = !draft_val.trim().is_empty();
         let active_dec = state.active_decision_id.as_deref() == Some(dec.id.as_str());
 
         root = root.child(
@@ -251,9 +283,17 @@ pub fn render_prd_decisions(
                                 .px(px(8.0))
                                 .py(px(3.0))
                                 .rounded(px(palette.radius_px))
-                                .bg(palette.accent)
+                                .bg(if has_resolution {
+                                    palette.accent
+                                } else {
+                                    palette.bg_elevated
+                                })
                                 .text_size(px(state.design.typography.xs))
-                                .text_color(palette.accent_fg)
+                                .text_color(if has_resolution {
+                                    palette.accent_fg
+                                } else {
+                                    palette.ink_muted
+                                })
                                 .cursor_pointer()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -317,11 +357,56 @@ pub fn render_prd_decisions(
     root.into_any_element()
 }
 
+/// Extract active current-attempt adversarial reviews excluding invalidation records.
+pub fn active_task_reviews(insp: &TaskInspectionResponseV2) -> Vec<&Map<String, Value>> {
+    let current_reviews: Vec<&Map<String, Value>> = insp
+        .attempt_view
+        .get("current")
+        .and_then(|c| c.get("reviews"))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_object).collect())
+        .filter(|arr: &Vec<&Map<String, Value>>| !arr.is_empty())
+        .unwrap_or_else(|| insp.reviews.iter().collect());
+
+    let mut invalidated_ids = HashSet::<&str>::new();
+    for row in &current_reviews {
+        if row.get("kind").and_then(Value::as_str) == Some("acceptance_invalidation") {
+            if let Some(ev_id) = row.get("accepted_event_id").and_then(Value::as_str) {
+                invalidated_ids.insert(ev_id);
+            }
+            if let Some(list) = row.get("invalidated_event_ids").and_then(Value::as_array) {
+                for id in list.iter().filter_map(Value::as_str) {
+                    invalidated_ids.insert(id);
+                }
+            }
+        }
+    }
+
+    current_reviews
+        .into_iter()
+        .filter(|row| {
+            if row.get("kind").and_then(Value::as_str) == Some("acceptance_invalidation") {
+                return false;
+            }
+            if row.get("invalidated").and_then(Value::as_bool) == Some(true) {
+                return false;
+            }
+            if let Some(ev_id) = row.get("event_id").and_then(Value::as_str)
+                && invalidated_ids.contains(ev_id)
+            {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
 fn render_reviews_section(
     insp: &TaskInspectionResponseV2,
     state: &AppState,
     palette: &ThemePalette,
 ) -> AnyElement {
+    let reviews = active_task_reviews(insp);
     let mut card = div()
         .p(px(state.design.spacing.sm))
         .rounded(px(palette.radius_px))
@@ -346,16 +431,16 @@ fn render_reviews_section(
                 .child(
                     div()
                         .text_size(px(state.design.typography.xs))
-                        .text_color(if insp.reviews.len() >= 3 {
+                        .text_color(if reviews.len() >= 3 {
                             palette.status_pass
                         } else {
                             palette.status_warn
                         })
-                        .child(format!("{}/3 reviews recorded", insp.reviews.len())),
+                        .child(format!("{}/3 reviews recorded", reviews.len())),
                 ),
         );
 
-    if insp.reviews.is_empty() {
+    if reviews.is_empty() {
         card = card.child(
             div()
                 .text_size(px(state.design.typography.xs))
@@ -363,19 +448,21 @@ fn render_reviews_section(
                 .child("No adversarial reviews recorded yet."),
         );
     } else {
-        for rev in &insp.reviews {
+        for rev in reviews {
             let reviewer = rev
-                .get("reviewer")
+                .get("reviewed_by")
+                .or_else(|| rev.get("reviewer"))
                 .or_else(|| rev.get("actor"))
                 .and_then(Value::as_str)
                 .unwrap_or("reviewer");
             let verdict = rev
-                .get("verdict")
-                .or_else(|| rev.get("decision"))
+                .get("decision")
+                .or_else(|| rev.get("verdict"))
                 .and_then(Value::as_str)
                 .unwrap_or("recorded");
             let angle = rev
                 .get("angle")
+                .or_else(|| rev.get("notes"))
                 .or_else(|| rev.get("reason"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
@@ -520,6 +607,7 @@ fn render_git_diff_section(
     }
 
     let parsed_lines = parse_unified_diff(&diff.patch);
+    let client_truncated = parsed_lines.len() > 240;
     let mut patch_box = div()
         .flex()
         .flex_col()
@@ -552,6 +640,13 @@ fn render_git_diff_section(
                 .text_size(px(state.design.typography.xs))
                 .text_color(palette.status_warn)
                 .child("Diff output truncated by server limit."),
+        );
+    } else if client_truncated {
+        patch_box = patch_box.child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_muted)
+                .child("Preview capped at first 240 diff lines in desktop cockpit."),
         );
     }
 

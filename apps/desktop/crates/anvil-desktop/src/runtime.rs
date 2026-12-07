@@ -77,8 +77,17 @@ pub enum RuntimeEvent {
     PrdDraftRestored(PrdDraft),
     TaskRevised(TaskInspectionResponseV2),
     PrdRevised(PrdDocumentResponseV2),
-    TaskRevisionConflict(String),
-    PrdRevisionConflict(String),
+    TaskRevisionConflict {
+        repository_id: String,
+        prd_id: String,
+        task_id: String,
+        message: String,
+    },
+    PrdRevisionConflict {
+        repository_id: String,
+        prd_id: String,
+        message: String,
+    },
     CasPreviewLoaded {
         target: CasPreviewTarget,
         preview: PreviewResponseV2,
@@ -88,11 +97,20 @@ pub enum RuntimeEvent {
         preview: anvil_client::ExecutionPreviewResponseV2,
     },
     CasActionConfirmed {
+        target: CasPreviewTarget,
         message: String,
     },
     ExecutionStatusUpdated(ExecutionStatusResponseV2),
-    CasOutcomeUnknown(String),
-    CasActionError(String),
+    CasOutcomeUnknown {
+        preview_id: String,
+        message: String,
+    },
+    CasActionError {
+        target: Option<CasPreviewTarget>,
+        preview_id: Option<String>,
+        is_conflict: bool,
+        message: String,
+    },
     Frontier(FrontierUpdate),
     Error(String),
 }
@@ -471,6 +489,9 @@ async fn handle_command(
             if let Ok(mut g) = active_prd.lock() {
                 *g = prd_id.clone();
             }
+            if let Ok(mut g) = active_task.lock() {
+                *g = None;
+            }
             fetch_prd_document(client, events_tx, &repository_id, &prd_id, draft_store, shutdown)
                 .await;
         }
@@ -552,7 +573,22 @@ async fn handle_command(
             Err(err) if err.is_conflict() => {
                 let _ = send_event(
                     events_tx,
-                    RuntimeEvent::TaskRevisionConflict(err.to_string()),
+                    RuntimeEvent::TaskRevisionConflict {
+                        repository_id: repository_id.clone(),
+                        prd_id: prd_id.clone(),
+                        task_id: task_id.clone(),
+                        message: err.to_string(),
+                    },
+                    shutdown,
+                )
+                .await;
+                fetch_task_inspection(
+                    client,
+                    events_tx,
+                    &repository_id,
+                    &prd_id,
+                    &task_id,
+                    draft_store,
                     shutdown,
                 )
                 .await;
@@ -580,10 +616,16 @@ async fn handle_command(
             Err(err) if err.is_conflict() => {
                 let _ = send_event(
                     events_tx,
-                    RuntimeEvent::PrdRevisionConflict(err.to_string()),
+                    RuntimeEvent::PrdRevisionConflict {
+                        repository_id: repository_id.clone(),
+                        prd_id: prd_id.clone(),
+                        message: err.to_string(),
+                    },
                     shutdown,
                 )
                 .await;
+                fetch_prd_document(client, events_tx, &repository_id, &prd_id, draft_store, shutdown)
+                    .await;
             }
             Err(err) => {
                 let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
@@ -651,7 +693,12 @@ async fn handle_cas_preview(
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: None,
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;
@@ -689,7 +736,12 @@ async fn handle_cas_preview(
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: None,
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;
@@ -702,13 +754,14 @@ async fn handle_cas_preview(
             task_id,
             operation,
             task_version,
+            prior_inspection_id,
         } => {
             let req = ExecutionPreviewRequest {
                 operation,
                 prd_id,
                 task_id,
                 task_version,
-                prior_inspection_id: None,
+                prior_inspection_id,
                 options: None,
                 wall_seconds: None,
             };
@@ -724,7 +777,12 @@ async fn handle_cas_preview(
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: None,
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;
@@ -748,7 +806,12 @@ async fn handle_cas_preview(
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: None,
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;
@@ -771,7 +834,7 @@ async fn handle_cas_confirm(
     draft_store: &DraftStore,
     shutdown: &mut watch::Receiver<bool>,
 ) {
-    match target {
+    match target.clone() {
         CasPreviewTarget::TaskAction {
             repository_id,
             prd_id,
@@ -779,7 +842,7 @@ async fn handle_cas_confirm(
             ..
         } => {
             let req = ActionConfirmation {
-                preview_id,
+                preview_id: preview_id.clone(),
                 confirmed: true,
                 reason,
                 resolution,
@@ -800,7 +863,10 @@ async fn handle_cas_confirm(
                     };
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionConfirmed { message: msg },
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: msg,
+                        },
                         shutdown,
                     )
                     .await;
@@ -833,9 +899,12 @@ async fn handle_cas_confirm(
                     // Never auto-replay on outcome_unknown; surface and refresh read-only state.
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasOutcomeUnknown(format!(
-                            "HTTP 409 outcome_unknown: {err}. Canonical state refreshed; verify before acting."
-                        )),
+                        RuntimeEvent::CasOutcomeUnknown {
+                            preview_id,
+                            message: format!(
+                                "HTTP 409 outcome_unknown: {err}. Canonical state refreshed; verify before acting."
+                            ),
+                        },
                         shutdown,
                     )
                     .await;
@@ -849,11 +918,26 @@ async fn handle_cas_confirm(
                         shutdown,
                     )
                     .await;
+                    fetch_task_inspection(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &prd_id,
+                        &task_id,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
                 }
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: Some(preview_id),
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;
@@ -867,7 +951,7 @@ async fn handle_cas_confirm(
             ..
         } => {
             let req = PrdActionConfirmRequestV2 {
-                preview_id,
+                preview_id: preview_id.clone(),
                 confirmed: true,
                 notes: reason,
                 resolution: preset_resolution,
@@ -881,8 +965,19 @@ async fn handle_cas_confirm(
                     let _ = send_event(
                         events_tx,
                         RuntimeEvent::CasActionConfirmed {
+                            target,
                             message: format!("PRD {prd_id} action confirmed"),
                         },
+                        shutdown,
+                    )
+                    .await;
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &prd_id,
+                        active_prd,
+                        draft_store,
                         shutdown,
                     )
                     .await;
@@ -894,9 +989,12 @@ async fn handle_cas_confirm(
                 Err(err) if err.is_outcome_unknown() => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasOutcomeUnknown(format!(
-                            "HTTP 409 outcome_unknown: {err}. Refresh canonical PRD state before retrying."
-                        )),
+                        RuntimeEvent::CasOutcomeUnknown {
+                            preview_id,
+                            message: format!(
+                                "HTTP 409 outcome_unknown: {err}. Refresh canonical PRD state before retrying."
+                            ),
+                        },
                         shutdown,
                     )
                     .await;
@@ -913,7 +1011,12 @@ async fn handle_cas_confirm(
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: Some(preview_id),
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;
@@ -924,7 +1027,7 @@ async fn handle_cas_confirm(
             repository_id, ..
         } => {
             let req = ExecutionConfirmation {
-                preview_id,
+                preview_id: preview_id.clone(),
                 confirmed: true,
             };
             match client.confirm_execution(&repository_id, &req).await {
@@ -938,6 +1041,7 @@ async fn handle_cas_confirm(
                     let _ = send_event(
                         events_tx,
                         RuntimeEvent::CasActionConfirmed {
+                            target,
                             message: "Bounded execution dispatched".to_string(),
                         },
                         shutdown,
@@ -947,9 +1051,12 @@ async fn handle_cas_confirm(
                 Err(err) if err.is_outcome_unknown() => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasOutcomeUnknown(format!(
-                            "HTTP 409 outcome_unknown: {err}. Refresh execution state before retrying."
-                        )),
+                        RuntimeEvent::CasOutcomeUnknown {
+                            preview_id,
+                            message: format!(
+                                "HTTP 409 outcome_unknown: {err}. Refresh execution state before retrying."
+                            ),
+                        },
                         shutdown,
                     )
                     .await;
@@ -957,7 +1064,12 @@ async fn handle_cas_confirm(
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: Some(preview_id),
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;
@@ -966,7 +1078,7 @@ async fn handle_cas_confirm(
         }
         CasPreviewTarget::ExecutionMetadata { repository_id } => {
             let req = ExecutionConfirmation {
-                preview_id,
+                preview_id: preview_id.clone(),
                 confirmed: true,
             };
             match client
@@ -983,6 +1095,7 @@ async fn handle_cas_confirm(
                     let _ = send_event(
                         events_tx,
                         RuntimeEvent::CasActionConfirmed {
+                            target,
                             message: "Execution capabilities refreshed".to_string(),
                         },
                         shutdown,
@@ -992,9 +1105,12 @@ async fn handle_cas_confirm(
                 Err(err) if err.is_outcome_unknown() => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasOutcomeUnknown(format!(
-                            "HTTP 409 outcome_unknown: {err}. Refresh canonical state before retrying."
-                        )),
+                        RuntimeEvent::CasOutcomeUnknown {
+                            preview_id,
+                            message: format!(
+                                "HTTP 409 outcome_unknown: {err}. Refresh canonical state before retrying."
+                            ),
+                        },
                         shutdown,
                     )
                     .await;
@@ -1002,7 +1118,12 @@ async fn handle_cas_confirm(
                 Err(err) => {
                     let _ = send_event(
                         events_tx,
-                        RuntimeEvent::CasActionError(err.to_string()),
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: Some(preview_id),
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
                         shutdown,
                     )
                     .await;

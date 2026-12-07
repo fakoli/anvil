@@ -262,7 +262,7 @@ async fn spawn_workbench_mock() -> (String, Arc<AtomicUsize>) {
                                 "writable": true,
                                 "native_writer": true
                             }],
-                            "workflow": { "enabled": true, "actor": "fakoli", "reason": null },
+                            "workflow": { "enabled": true, "actor": "operator", "reason": null },
                             "csrf_token": "csrf-gpui"
                         }),
                     ),

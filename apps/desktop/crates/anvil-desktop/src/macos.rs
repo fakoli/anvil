@@ -125,9 +125,20 @@ impl NotificationBackend for RecordingNotificationBackend {
     }
 }
 
-#[cfg(target_os = "macos")]
-const APPLESCRIPT_NOTIFY: &str =
+pub const APPLESCRIPT_NOTIFY: &str =
     "on run argv\n  display notification (item 1 of argv) with title (item 2 of argv) subtitle (item 3 of argv)\nend run";
+
+/// Build the argv vector for `/usr/bin/osascript` with explicit `--` end-of-options separator.
+pub fn build_osascript_args(payload: &NotificationPayload) -> [String; 6] {
+    [
+        "-e".to_string(),
+        APPLESCRIPT_NOTIFY.to_string(),
+        "--".to_string(),
+        sanitize_notification_text(&payload.body),
+        sanitize_notification_text(&payload.title),
+        sanitize_notification_text(&payload.subtitle),
+    ]
+}
 
 /// macOS native notification dispatcher via argument-vector `osascript` (zero shell interpolation).
 #[derive(Debug, Default)]
@@ -136,14 +147,12 @@ pub struct OsNotificationBackend;
 impl OsNotificationBackend {
     #[cfg(target_os = "macos")]
     fn dispatch_macos(payload: &NotificationPayload) {
-        let body = sanitize_notification_text(&payload.body);
-        let title = sanitize_notification_text(&payload.title);
-        let subtitle = sanitize_notification_text(&payload.subtitle);
+        let args = build_osascript_args(payload);
         let _ = std::thread::Builder::new()
             .name("anvil-macos-notify".to_string())
             .spawn(move || {
                 let _ = std::process::Command::new("/usr/bin/osascript")
-                    .args(["-e", APPLESCRIPT_NOTIFY, &body, &title, &subtitle])
+                    .args(args.iter().map(String::as_str))
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .status();

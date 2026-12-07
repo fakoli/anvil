@@ -12,7 +12,7 @@ pub mod state;
 pub mod theme;
 
 use crate::agentic_strip::DraftProposal;
-use crate::cas_modal::{CasModalState, CasPreviewTarget, CasReadyModal};
+use crate::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasReadyModal};
 use crate::editor::{DraftKey, EditorFocusField, RightPaneTab};
 use crate::macos::{NotificationDispatcher, PendingReviewMenuModel};
 use crate::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
@@ -181,10 +181,21 @@ impl WorkbenchShell {
                         }
                     }
                 }
-                RuntimeEvent::PrdLoaded(doc) | RuntimeEvent::PrdRevised(doc) => {
+                RuntimeEvent::PrdLoaded(doc) => {
                     if state.selected_repo_id.as_deref() == Some(doc.repository_id.as_str())
                         && doc.prd_id == state.selected_prd_id
                     {
+                        state.apply_prd_document(doc);
+                    }
+                }
+                RuntimeEvent::PrdRevised(doc) => {
+                    if state.selected_repo_id.as_deref() == Some(doc.repository_id.as_str())
+                        && doc.prd_id == state.selected_prd_id
+                    {
+                        state.save_in_flight = false;
+                        state.editor_conflict = None;
+                        state.prd_draft = None;
+                        state.status_notice = Some(format!("PRD saved (v{})", doc.revision));
                         state.apply_prd_document(doc);
                     }
                 }
@@ -217,72 +228,148 @@ impl WorkbenchShell {
                         && insp.prd_id == state.selected_prd_id
                         && state.selected_task_id.as_deref() == Some(insp.task_id.as_str())
                     {
+                        state.save_in_flight = false;
                         state.editor_conflict = None;
                         state.task_draft = None;
+                        state.status_notice =
+                            Some(format!("Task {} saved (v{})", insp.task_id, insp.revision));
                         state.apply_task_inspection(insp);
                     }
                 }
-                RuntimeEvent::TaskRevisionConflict(msg)
-                | RuntimeEvent::PrdRevisionConflict(msg) => {
-                    state.editor_conflict = Some(msg);
+                RuntimeEvent::TaskRevisionConflict {
+                    repository_id,
+                    prd_id,
+                    task_id,
+                    message,
+                } => {
+                    state.save_in_flight = false;
+                    if state.selected_repo_id.as_deref() == Some(repository_id.as_str())
+                        && prd_id == state.selected_prd_id
+                        && state.selected_task_id.as_deref() == Some(task_id.as_str())
+                    {
+                        state.editor_conflict = Some(message);
+                    }
+                }
+                RuntimeEvent::PrdRevisionConflict {
+                    repository_id,
+                    prd_id,
+                    message,
+                } => {
+                    state.save_in_flight = false;
+                    if state.selected_repo_id.as_deref() == Some(repository_id.as_str())
+                        && prd_id == state.selected_prd_id
+                    {
+                        state.editor_conflict = Some(message);
+                    }
                 }
                 RuntimeEvent::CasPreviewLoaded { target, preview } => {
-                    state.cas_modal = Some(CasModalState::Ready(Box::new(CasReadyModal {
-                        target,
-                        preview_id: preview.preview_id,
-                        title: preview.title,
-                        details: preview.details,
-                        requires_confirmation: preview.requires_confirmation,
-                        requires_reason: preview.requires_reason,
-                        resolutions: preview.resolutions.unwrap_or_default(),
-                        reason: String::new(),
-                        selected_resolution: None,
-                        duplicate_of: String::new(),
-                        submitting: false,
-                        outcome_unknown_banner: None,
-                        error_banner: None,
-                    })));
+                    let matches_pending = matches!(
+                        &state.cas_modal,
+                        Some(CasModalState::Loading { target: pending, .. }) if pending == &target
+                    );
+                    if matches_pending {
+                        state.cas_modal = Some(CasModalState::Ready(Box::new(CasReadyModal {
+                            target,
+                            preview_id: preview.preview_id,
+                            title: preview.title,
+                            details: preview.details,
+                            requires_confirmation: preview.requires_confirmation,
+                            requires_reason: preview.requires_reason,
+                            resolutions: preview.resolutions.unwrap_or_default(),
+                            reason: String::new(),
+                            selected_resolution: None,
+                            duplicate_of: String::new(),
+                            focus_field: CasModalFocusField::Reason,
+                            submitting: false,
+                            outcome_unknown_banner: None,
+                            error_banner: None,
+                        })));
+                    }
                 }
                 RuntimeEvent::CasExecutionPreviewLoaded { target, preview } => {
-                    state.cas_modal = Some(CasModalState::Ready(Box::new(CasReadyModal {
-                        target,
-                        preview_id: preview.preview_id,
-                        title: preview.title,
-                        details: preview.details,
-                        requires_confirmation: preview.requires_confirmation,
-                        requires_reason: false,
-                        resolutions: Vec::new(),
-                        reason: String::new(),
-                        selected_resolution: None,
-                        duplicate_of: String::new(),
-                        submitting: false,
-                        outcome_unknown_banner: None,
-                        error_banner: None,
-                    })));
+                    let matches_pending = matches!(
+                        &state.cas_modal,
+                        Some(CasModalState::Loading { target: pending, .. }) if pending == &target
+                    );
+                    if matches_pending {
+                        state.cas_modal = Some(CasModalState::Ready(Box::new(CasReadyModal {
+                            target,
+                            preview_id: preview.preview_id,
+                            title: preview.title,
+                            details: preview.details,
+                            requires_confirmation: preview.requires_confirmation,
+                            requires_reason: false,
+                            resolutions: Vec::new(),
+                            reason: String::new(),
+                            selected_resolution: None,
+                            duplicate_of: String::new(),
+                            focus_field: CasModalFocusField::Reason,
+                            submitting: false,
+                            outcome_unknown_banner: None,
+                            error_banner: None,
+                        })));
+                    }
                 }
-                RuntimeEvent::CasActionConfirmed { message } => {
+                RuntimeEvent::CasActionConfirmed { target, message } => {
                     state.cas_modal = None;
-                    state.last_error = Some(message);
+                    state.last_error = None;
+                    state.status_notice = Some(message);
+                    if let CasPreviewTarget::PrdAction {
+                        repository_id,
+                        prd_id,
+                        action: PrdActionKind::ResolveDecision,
+                        decision_id: Some(dec_id),
+                        ..
+                    } = target
+                    {
+                        state
+                            .decision_inputs
+                            .remove(&(repository_id, prd_id, dec_id.clone()));
+                        if state.active_decision_id.as_deref() == Some(dec_id.as_str()) {
+                            state.active_decision_id = None;
+                        }
+                    }
                 }
                 RuntimeEvent::ExecutionStatusUpdated(status) => {
                     state.active_execution_status = Some(status);
                     state.cas_modal = None;
                 }
-                RuntimeEvent::CasOutcomeUnknown(msg) => {
-                    if let Some(CasModalState::Ready(ready)) = &mut state.cas_modal {
+                RuntimeEvent::CasOutcomeUnknown { preview_id, message } => {
+                    if let Some(CasModalState::Ready(ready)) = &mut state.cas_modal
+                        && ready.preview_id == preview_id
+                    {
                         ready.submitting = false;
-                        ready.outcome_unknown_banner = Some(msg.clone());
+                        ready.outcome_unknown_banner = Some(message.clone());
                     }
-                    state.last_error = Some(msg);
+                    state.last_error = Some(message);
                 }
-                RuntimeEvent::CasActionError(msg) => {
-                    if let Some(CasModalState::Ready(ready)) = &mut state.cas_modal {
-                        ready.submitting = false;
-                        ready.error_banner = Some(msg.clone());
-                    } else {
-                        state.cas_modal = None;
+                RuntimeEvent::CasActionError {
+                    target,
+                    preview_id,
+                    is_conflict,
+                    message,
+                } => {
+                    match &mut state.cas_modal {
+                        Some(CasModalState::Ready(ready))
+                            if preview_id
+                                .as_deref()
+                                .is_none_or(|pid| pid == ready.preview_id.as_str()) =>
+                        {
+                            ready.submitting = false;
+                            if is_conflict {
+                                ready.outcome_unknown_banner = Some(message.clone());
+                            } else {
+                                ready.error_banner = Some(message.clone());
+                            }
+                        }
+                        Some(CasModalState::Loading { target: pending, .. })
+                            if target.as_ref().is_none_or(|t| t == pending) =>
+                        {
+                            state.cas_modal = None;
+                        }
+                        _ => {}
                     }
-                    state.last_error = Some(msg);
+                    state.last_error = Some(message);
                 }
                 RuntimeEvent::Frontier(update) => {
                     state.apply_frontier_update(update);
@@ -313,6 +400,8 @@ impl WorkbenchShell {
         let (repo, prd) = self.state.update(cx, |s, cx| {
             s.active_lens = lens;
             s.palette_open = false;
+            s.editor_focus = None;
+            s.active_decision_id = None;
             cx.notify();
             (s.selected_repo_id.clone(), s.selected_prd_id.clone())
         });
@@ -354,11 +443,14 @@ impl WorkbenchShell {
                 s.prd_draft = None;
                 s.editor_focus = None;
                 s.editor_conflict = None;
+                s.save_in_flight = false;
                 s.cas_modal = None;
                 s.draft_proposal = None;
                 s.active_execution_status = None;
                 s.active_decision_id = None;
                 s.selected_task_id = None;
+                s.last_error = None;
+                s.status_notice = None;
                 s.editing_prd = false;
                 s.selected_prd_id = "default".to_string();
             }
@@ -387,8 +479,13 @@ impl WorkbenchShell {
                 s.prd_draft = None;
                 s.editor_focus = None;
                 s.editor_conflict = None;
+                s.save_in_flight = false;
+                s.cas_modal = None;
                 s.draft_proposal = None;
+                s.active_execution_status = None;
                 s.active_decision_id = None;
+                s.last_error = None;
+                s.status_notice = None;
             }
             s.selected_prd_id = prd_id.clone();
             s.editing_prd = false;
@@ -424,8 +521,13 @@ impl WorkbenchShell {
                 s.task_draft = None;
                 s.editor_focus = None;
                 s.editor_conflict = None;
+                s.save_in_flight = false;
+                s.cas_modal = None;
                 s.draft_proposal = None;
+                s.active_execution_status = None;
                 s.active_decision_id = None;
+                s.last_error = None;
+                s.status_notice = None;
             }
             s.selected_task_id = Some(task_id.clone());
             s.editing_prd = false;
@@ -463,7 +565,13 @@ impl WorkbenchShell {
             s.task_draft = None;
             s.editor_focus = None;
             s.editor_conflict = None;
+            s.save_in_flight = false;
+            s.cas_modal = None;
             s.draft_proposal = None;
+            s.active_execution_status = None;
+            s.active_decision_id = None;
+            s.last_error = None;
+            s.status_notice = None;
             s.selected_repo_id = Some(repository_id.clone());
             s.selected_prd_id = prd_id.clone();
             s.selected_task_id = Some(task_id.clone());
@@ -507,6 +615,13 @@ impl WorkbenchShell {
             s.prd_draft = None;
             s.editor_focus = None;
             s.editor_conflict = None;
+            s.save_in_flight = false;
+            s.cas_modal = None;
+            s.draft_proposal = None;
+            s.active_execution_status = None;
+            s.active_decision_id = None;
+            s.last_error = None;
+            s.status_notice = None;
             s.selected_repo_id = Some(repository_id.clone());
             s.selected_prd_id = prd_id.clone();
             s.active_lens = ActiveLens::Workspace;
@@ -534,8 +649,8 @@ impl WorkbenchShell {
     pub fn open_prd_editor(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
             s.editing_prd = true;
+            s.right_tab = RightPaneTab::Document;
             s.palette_open = false;
-            s.editor_focus = Some(EditorFocusField::PrdMarkdown);
             s.editor_conflict = None;
             s.active_decision_id = None;
             if s.prd_draft.is_none()
@@ -543,6 +658,11 @@ impl WorkbenchShell {
             {
                 s.prd_draft = Some(crate::editor::PrdDraft::from_document(doc));
             }
+            s.editor_focus = if s.prd_draft.is_some() && s.active_prd_editable() {
+                Some(EditorFocusField::PrdMarkdown)
+            } else {
+                None
+            };
             cx.notify();
         });
         cx.notify();
@@ -560,9 +680,16 @@ impl WorkbenchShell {
 
     pub fn set_editor_focus(&mut self, field: Option<EditorFocusField>, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            s.editor_focus = field;
-            s.active_decision_id = None;
-            cx.notify();
+            let editable = match field {
+                Some(EditorFocusField::PrdMarkdown) => s.active_prd_editable(),
+                Some(_) => s.active_task_editable(),
+                None => true,
+            };
+            if editable {
+                s.editor_focus = field;
+                s.active_decision_id = None;
+                cx.notify();
+            }
         });
         cx.notify();
     }
@@ -578,6 +705,9 @@ impl WorkbenchShell {
 
     pub fn cycle_task_priority(&mut self, cx: &mut Context<Self>) {
         let draft = self.state.update(cx, |s, cx| {
+            if !s.active_task_editable() {
+                return None;
+            }
             if let Some(d) = &mut s.task_draft {
                 d.cycle_priority();
                 cx.notify();
@@ -593,30 +723,81 @@ impl WorkbenchShell {
     }
 
     pub fn save_active_draft(&mut self, cx: &mut Context<Self>) {
-        let cmd = self.state.read_with(cx, |s, _| {
+        let cmd = self.state.update(cx, |s, cx| {
+            if s.palette_open || s.cas_modal.is_some() || s.save_in_flight {
+                return None;
+            }
             if s.editing_prd {
-                s.prd_draft.as_ref().map(|d| RuntimeCommand::RevisePrd {
+                if !s.active_prd_editable() {
+                    return None;
+                }
+                let d = s.prd_draft.as_ref()?;
+                if !d.dirty {
+                    return None;
+                }
+                s.save_in_flight = true;
+                cx.notify();
+                Some(RuntimeCommand::RevisePrd {
                     repository_id: d.repository_id.clone(),
                     prd_id: d.prd_id.clone(),
                     request: d.build_revise_request(),
                 })
             } else {
-                s.task_draft.as_ref().map(|d| RuntimeCommand::ReviseTask {
+                if !s.active_task_editable() {
+                    return None;
+                }
+                let d = s.task_draft.as_ref()?;
+                if !d.dirty {
+                    return None;
+                }
+                s.save_in_flight = true;
+                let request = d.build_revise_request(s.active_inspection.as_ref());
+                cx.notify();
+                Some(RuntimeCommand::ReviseTask {
                     repository_id: d.repository_id.clone(),
                     prd_id: d.prd_id.clone(),
                     task_id: d.task_id.clone(),
-                    request: d.build_revise_request(),
+                    request,
                 })
             }
         });
         if let (Some(bridge), Some(revise_cmd)) = (&self.bridge, cmd) {
             bridge.send(revise_cmd);
         }
+        cx.notify();
+    }
+
+    pub fn rebase_active_draft(&mut self, cx: &mut Context<Self>) {
+        let updated = self.state.update(cx, |s, cx| {
+            s.editor_conflict = None;
+            if s.editing_prd {
+                if let (Some(d), Some(doc)) = (&mut s.prd_draft, &s.active_prd) {
+                    d.rebase_onto_document(doc);
+                    cx.notify();
+                    return (None, Some(d.clone()));
+                }
+            } else if let (Some(d), Some(insp)) = (&mut s.task_draft, &s.active_inspection) {
+                d.rebase_onto_inspection(insp);
+                cx.notify();
+                return (Some(d.clone()), None);
+            }
+            (None, None)
+        });
+        if let Some(bridge) = &self.bridge {
+            if let Some(td) = updated.0 {
+                bridge.send(RuntimeCommand::SaveTaskDraft(td));
+            }
+            if let Some(pd) = updated.1 {
+                bridge.send(RuntimeCommand::SavePrdDraft(pd));
+            }
+        }
+        cx.notify();
     }
 
     pub fn discard_active_draft(&mut self, cx: &mut Context<Self>) {
         let key = self.state.update(cx, |s, cx| {
             s.editor_conflict = None;
+            s.draft_proposal = None;
             let k = if s.editing_prd {
                 let k = s.prd_draft.as_ref().map(|d| DraftKey::Prd {
                     repository_id: d.repository_id.clone(),
@@ -647,6 +828,9 @@ impl WorkbenchShell {
 
     pub fn propose_draft_refinement(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
+            if !s.active_task_editable() {
+                return;
+            }
             if let Some(d) = &s.task_draft {
                 s.draft_proposal = Some(DraftProposal::build_for_draft(d));
                 cx.notify();
@@ -657,7 +841,12 @@ impl WorkbenchShell {
 
     pub fn apply_draft_proposal(&mut self, cx: &mut Context<Self>) {
         let updated = self.state.update(cx, |s, cx| {
-            if let (Some(proposal), Some(draft)) = (&mut s.draft_proposal, &mut s.task_draft) {
+            if !s.active_task_editable() {
+                return None;
+            }
+            if let (Some(proposal), Some(draft)) = (&mut s.draft_proposal, &mut s.task_draft)
+                && !proposal.applied
+            {
                 proposal.apply_to_draft(draft);
                 cx.notify();
                 Some(draft.clone())
@@ -684,17 +873,19 @@ impl WorkbenchShell {
             let repo_id = s.selected_repo_id.clone()?;
             let prd_id = s.selected_prd_id.clone();
             let task_id = s.selected_task_id.clone()?;
-            let task_version = s
-                .snapshot
-                .as_ref()
-                .and_then(|snap| {
-                    snap.workflow
-                        .get("versions")
-                        .and_then(|v| v.get(format!("{prd_id}:{task_id}").as_str()))
-                        .and_then(|v| v.as_str())
-                })
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "0".repeat(64));
+            let Some(task_version) = s.snapshot.as_ref().and_then(|snap| {
+                snap.workflow
+                    .get("versions")
+                    .and_then(|v| v.get(format!("{prd_id}:{task_id}").as_str()))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            }) else {
+                s.last_error = Some(format!(
+                    "Task {task_id} has no workflow version token; refresh and retry."
+                ));
+                cx.notify();
+                return None;
+            };
             let tgt = CasPreviewTarget::TaskAction {
                 repository_id: repo_id,
                 prd_id,
@@ -725,10 +916,14 @@ impl WorkbenchShell {
             let repo_id = s.selected_repo_id.clone()?;
             let prd = s.active_prd.as_ref()?;
             let resolution = decision_id
-                .as_ref()
-                .and_then(|id| s.decision_inputs.get(id))
-                .map(|r| r.trim().to_string())
+                .as_deref()
+                .map(|id| s.decision_input(&repo_id, &prd.prd_id, id).trim().to_string())
                 .filter(|r| !r.is_empty());
+            if matches!(action, PrdActionKind::ResolveDecision) && resolution.is_none() {
+                s.last_error = Some("Enter a decision resolution before previewing.".to_string());
+                cx.notify();
+                return None;
+            }
             let tgt = CasPreviewTarget::PrdAction {
                 repository_id: repo_id,
                 prd_id: prd.prd_id.clone(),
@@ -759,23 +954,44 @@ impl WorkbenchShell {
             let repo_id = s.selected_repo_id.clone()?;
             let prd_id = s.selected_prd_id.clone();
             let task_id = s.selected_task_id.clone()?;
-            let task_version = s
-                .snapshot
-                .as_ref()
-                .and_then(|snap| {
-                    snap.workflow
-                        .get("versions")
-                        .and_then(|v| v.get(format!("{prd_id}:{task_id}").as_str()))
-                        .and_then(|v| v.as_str())
-                })
-                .map(ToString::to_string)
-                .unwrap_or_else(|| "0".repeat(64));
+            let Some(task_version) = s.snapshot.as_ref().and_then(|snap| {
+                snap.workflow
+                    .get("versions")
+                    .and_then(|v| v.get(format!("{prd_id}:{task_id}").as_str()))
+                    .and_then(|v| v.as_str())
+                    .map(ToString::to_string)
+            }) else {
+                s.last_error = Some(format!(
+                    "Task {task_id} has no workflow version token; refresh and retry."
+                ));
+                cx.notify();
+                return None;
+            };
+            let prior_inspection_id = match operation {
+                ExecutionPreviewOperation::Continue => {
+                    let prior = s.active_execution_status.as_ref().filter(|st| {
+                        st.task_id.as_deref() == Some(task_id.as_str())
+                            && st.continuation.state == anvil_client::ContinuationState::RequiresPreview
+                    });
+                    let Some(st) = prior else {
+                        s.last_error = Some(
+                            "No continuable prior execution inspection is available for this task."
+                                .to_string(),
+                        );
+                        cx.notify();
+                        return None;
+                    };
+                    Some(st.inspection_id.clone())
+                }
+                ExecutionPreviewOperation::Run => None,
+            };
             let tgt = CasPreviewTarget::Execution {
                 repository_id: repo_id,
                 prd_id,
                 task_id,
                 operation,
                 task_version,
+                prior_inspection_id,
             };
             s.cas_modal = Some(CasModalState::Loading {
                 target: tgt.clone(),
@@ -811,9 +1027,25 @@ impl WorkbenchShell {
 
     pub fn select_cas_resolution(&mut self, res_id: &str, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
-            if let Some(CasModalState::Ready(ready)) = &mut s.cas_modal {
+            if let Some(CasModalState::Ready(ready)) = &mut s.cas_modal
+                && !ready.submitting
+                && ready.outcome_unknown_banner.is_none()
+            {
                 ready.select_resolution_id(res_id);
                 ready.error_banner = None;
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn focus_cas_field(&mut self, field: CasModalFocusField, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            if let Some(CasModalState::Ready(ready)) = &mut s.cas_modal
+                && !ready.submitting
+                && ready.outcome_unknown_banner.is_none()
+            {
+                ready.focus_field = field;
                 cx.notify();
             }
         });
@@ -861,7 +1093,11 @@ impl WorkbenchShell {
 
     pub fn close_cas_modal(&mut self, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| {
+            if matches!(&s.cas_modal, Some(CasModalState::Ready(ready)) if ready.submitting) {
+                return;
+            }
             s.cas_modal = None;
+            s.active_decision_id = None;
             cx.notify();
         });
         cx.notify();
@@ -951,25 +1187,49 @@ impl WorkbenchShell {
                 return false;
             }
 
-            if let Some(CasModalState::Ready(ready)) = &mut s.cas_modal
-                && ready.requires_reason
-            {
-                if is_backspace {
-                    ready.reason.pop();
-                    cx.notify();
-                    return true;
-                }
-                if let Some(ch) = typed_char {
-                    ready.reason.push(ch);
-                    ready.error_banner = None;
-                    cx.notify();
-                    return true;
+            if let Some(modal) = &mut s.cas_modal {
+                if let CasModalState::Ready(ready) = modal
+                    && !ready.submitting
+                    && ready.outcome_unknown_banner.is_none()
+                {
+                    let target_dup = ready.needs_duplicate_of()
+                        && (ready.focus_field == CasModalFocusField::DuplicateOf
+                            || !ready.requires_reason);
+                    if target_dup {
+                        if is_backspace {
+                            ready.duplicate_of.pop();
+                            ready.error_banner = None;
+                            cx.notify();
+                            return true;
+                        }
+                        if let Some(ch) = typed_char {
+                            ready.duplicate_of.push(ch);
+                            ready.error_banner = None;
+                            cx.notify();
+                            return true;
+                        }
+                    } else if ready.requires_reason {
+                        if is_backspace {
+                            ready.reason.pop();
+                            ready.error_banner = None;
+                            cx.notify();
+                            return true;
+                        }
+                        if let Some(ch) = typed_char {
+                            ready.reason.push(ch);
+                            ready.error_banner = None;
+                            cx.notify();
+                            return true;
+                        }
+                    }
                 }
                 return false;
             }
 
             if let Some(dec_id) = s.active_decision_id.clone() {
-                let entry = s.decision_inputs.entry(dec_id).or_default();
+                let repo_id = s.selected_repo_id.clone().unwrap_or_default();
+                let prd_id = s.selected_prd_id.clone();
+                let entry = s.decision_inputs.entry((repo_id, prd_id, dec_id)).or_default();
                 if is_backspace {
                     entry.pop();
                     cx.notify();
@@ -985,6 +1245,9 @@ impl WorkbenchShell {
 
             if let Some(field) = s.editor_focus {
                 if field == EditorFocusField::PrdMarkdown {
+                    if !s.active_prd_editable() {
+                        return false;
+                    }
                     if let Some(prd_draft) = &mut s.prd_draft {
                         if is_backspace {
                             prd_draft.backspace();
@@ -999,28 +1262,33 @@ impl WorkbenchShell {
                         cx.notify();
                         return true;
                     }
-                } else if let Some(task_draft) = &mut s.task_draft {
-                    if is_backspace {
-                        task_draft.backspace(field);
-                    } else if is_enter
-                        && matches!(
-                            field,
-                            EditorFocusField::TaskDescription
-                                | EditorFocusField::TaskCriteria
-                                | EditorFocusField::TaskVerification
-                                | EditorFocusField::TaskFiles
-                                | EditorFocusField::TaskNote
-                        )
-                    {
-                        task_draft.append_char(field, '\n');
-                    } else if let Some(ch) = typed_char {
-                        task_draft.append_char(field, ch);
-                    } else {
+                } else {
+                    if !s.active_task_editable() {
                         return false;
                     }
-                    save_task_draft = Some(task_draft.clone());
-                    cx.notify();
-                    return true;
+                    if let Some(task_draft) = &mut s.task_draft {
+                        if is_backspace {
+                            task_draft.backspace(field);
+                        } else if is_enter
+                            && matches!(
+                                field,
+                                EditorFocusField::TaskDescription
+                                    | EditorFocusField::TaskCriteria
+                                    | EditorFocusField::TaskVerification
+                                    | EditorFocusField::TaskFiles
+                                    | EditorFocusField::TaskNote
+                            )
+                        {
+                            task_draft.append_char(field, '\n');
+                        } else if let Some(ch) = typed_char {
+                            task_draft.append_char(field, ch);
+                        } else {
+                            return false;
+                        }
+                        save_task_draft = Some(task_draft.clone());
+                        cx.notify();
+                        return true;
+                    }
                 }
             }
             false
@@ -1266,7 +1534,12 @@ impl Render for WorkbenchShell {
                             s.active_inspection = None;
                             s.task_draft = None;
                             s.editor_conflict = None;
+                            s.save_in_flight = false;
+                            s.cas_modal = None;
                             s.draft_proposal = None;
+                            s.active_execution_status = None;
+                            s.last_error = None;
+                            s.status_notice = None;
                             cx.notify();
                             if let (Some(repo_id), Some(tid)) = (&s.selected_repo_id, next) {
                                 return Some((repo_id.clone(), s.selected_prd_id.clone(), tid));
@@ -1300,7 +1573,12 @@ impl Render for WorkbenchShell {
                             s.active_inspection = None;
                             s.task_draft = None;
                             s.editor_conflict = None;
+                            s.save_in_flight = false;
+                            s.cas_modal = None;
                             s.draft_proposal = None;
+                            s.active_execution_status = None;
+                            s.last_error = None;
+                            s.status_notice = None;
                             cx.notify();
                             if let (Some(repo_id), Some(tid)) = (&s.selected_repo_id, next) {
                                 return Some((repo_id.clone(), s.selected_prd_id.clone(), tid));
@@ -1352,8 +1630,12 @@ impl Render for WorkbenchShell {
             }))
             .on_action(cx.listener(|shell, _: &ExitEditor, _, cx| {
                 shell.state.update(cx, |s, cx| {
-                    if s.cas_modal.is_some() {
+                    if let Some(modal) = &s.cas_modal {
+                        if matches!(modal, CasModalState::Ready(ready) if ready.submitting) {
+                            return;
+                        }
                         s.cas_modal = None;
+                        s.active_decision_id = None;
                     } else if s.editor_focus.is_some() || s.active_decision_id.is_some() {
                         s.editor_focus = None;
                         s.active_decision_id = None;
@@ -1579,8 +1861,21 @@ fn render_right_pane(
                 .border_color(palette.border_subtle)
                 .bg(palette.bg_card)
                 .text_size(px(state.design.typography.xs))
-                .text_color(palette.ink_muted)
+                .text_color(palette.status_danger)
                 .child(err.clone()),
+        );
+    } else if let Some(notice) = &state.status_notice {
+        root = root.child(
+            div()
+                .flex_shrink_0()
+                .px(px(state.design.spacing.md))
+                .py(px(4.0))
+                .border_t_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_card)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.status_pass)
+                .child(notice.clone()),
         );
     }
 

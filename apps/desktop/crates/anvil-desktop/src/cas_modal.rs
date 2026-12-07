@@ -35,6 +35,7 @@ pub enum CasPreviewTarget {
         task_id: String,
         operation: ExecutionPreviewOperation,
         task_version: String,
+        prior_inspection_id: Option<String>,
     },
     ExecutionMetadata {
         repository_id: String,
@@ -50,6 +51,13 @@ pub enum CasModalState {
     Ready(Box<CasReadyModal>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CasModalFocusField {
+    #[default]
+    Reason,
+    DuplicateOf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CasReadyModal {
     pub target: CasPreviewTarget,
@@ -62,20 +70,28 @@ pub struct CasReadyModal {
     pub reason: String,
     pub selected_resolution: Option<CloseResolution>,
     pub duplicate_of: String,
+    pub focus_field: CasModalFocusField,
     pub submitting: bool,
     pub outcome_unknown_banner: Option<String>,
     pub error_banner: Option<String>,
 }
 
 impl CasReadyModal {
+    pub fn needs_duplicate_of(&self) -> bool {
+        self.selected_resolution == Some(CloseResolution::Duplicate)
+    }
+
     pub fn can_confirm(&self) -> bool {
         if self.submitting || self.outcome_unknown_banner.is_some() {
             return false;
         }
-        if self.requires_reason && self.reason.trim().is_empty() {
+        if !self.resolutions.is_empty() && self.selected_resolution.is_none() {
             return false;
         }
-        if !self.resolutions.is_empty() && self.selected_resolution.is_none() {
+        if self.needs_duplicate_of() && self.duplicate_of.trim().is_empty() {
+            return false;
+        }
+        if self.requires_reason && self.reason.trim().is_empty() {
             return false;
         }
         true
@@ -88,6 +104,9 @@ impl CasReadyModal {
         if !self.resolutions.is_empty() && self.selected_resolution.is_none() {
             return Some("Select a close resolution before confirming.");
         }
+        if self.needs_duplicate_of() && self.duplicate_of.trim().is_empty() {
+            return Some("Name the task ID this task duplicates before confirming.");
+        }
         if self.requires_reason && self.reason.trim().is_empty() {
             return Some("A reason is required for this workflow action.");
         }
@@ -96,6 +115,11 @@ impl CasReadyModal {
 
     pub fn select_resolution_id(&mut self, id: &str) {
         self.selected_resolution = parse_close_resolution(id);
+        if self.selected_resolution == Some(CloseResolution::Duplicate) {
+            self.focus_field = CasModalFocusField::DuplicateOf;
+        } else {
+            self.focus_field = CasModalFocusField::Reason;
+        }
     }
 }
 
@@ -185,7 +209,11 @@ pub fn render_cas_modal(
                             div()
                                 .text_size(px(state.design.typography.xs))
                                 .text_color(palette.ink_muted)
-                                .child("CAS Preview -> Confirm"),
+                                .child(if ready.requires_confirmation {
+                                    "CAS Confirmation Required"
+                                } else {
+                                    "CAS Preview -> Confirm"
+                                }),
                         ),
                 );
 
@@ -236,15 +264,58 @@ pub fn render_cas_modal(
                 card = card.child(res_row);
             }
 
+            if ready.needs_duplicate_of() {
+                let dup_focused = ready.focus_field == CasModalFocusField::DuplicateOf;
+                card = card.child(
+                    div()
+                        .id("cas-duplicate-of-box")
+                        .p(px(8.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(if dup_focused {
+                            palette.accent
+                        } else {
+                            palette.border_strong
+                        })
+                        .bg(palette.bg_input)
+                        .cursor_text()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.focus_cas_field(CasModalFocusField::DuplicateOf, cx);
+                            }),
+                        )
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .child(if ready.duplicate_of.is_empty() {
+                            "Duplicate of task ID (e.g. T009)...".to_string()
+                        } else {
+                            format!("Duplicate of: {}", ready.duplicate_of)
+                        }),
+                );
+            }
+
             if ready.requires_reason {
+                let reason_focused = ready.focus_field == CasModalFocusField::Reason;
                 card = card.child(
                     div()
                         .id("cas-reason-box")
                         .p(px(8.0))
                         .rounded(px(palette.radius_px))
                         .border_1()
-                        .border_color(palette.border_strong)
+                        .border_color(if reason_focused {
+                            palette.accent
+                        } else {
+                            palette.border_strong
+                        })
                         .bg(palette.bg_input)
+                        .cursor_text()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.focus_cas_field(CasModalFocusField::Reason, cx);
+                            }),
+                        )
                         .text_size(px(state.design.typography.xs))
                         .text_color(palette.ink_primary)
                         .child(if ready.reason.is_empty() {

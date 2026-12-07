@@ -168,6 +168,7 @@ pub struct AppState {
     pub palette_selected_idx: usize,
     pub editing_prd: bool,
     pub last_error: Option<String>,
+    pub status_notice: Option<String>,
     pub is_dragging_split: bool,
     pub right_tab: RightPaneTab,
     pub active_inspection: Option<TaskInspectionResponseV2>,
@@ -175,10 +176,11 @@ pub struct AppState {
     pub prd_draft: Option<PrdDraft>,
     pub editor_focus: Option<EditorFocusField>,
     pub editor_conflict: Option<String>,
+    pub save_in_flight: bool,
     pub cas_modal: Option<CasModalState>,
     pub draft_proposal: Option<DraftProposal>,
     pub active_execution_status: Option<ExecutionStatusResponseV2>,
-    pub decision_inputs: BTreeMap<String, String>,
+    pub decision_inputs: BTreeMap<(String, String, String), String>,
     pub active_decision_id: Option<String>,
 }
 
@@ -210,6 +212,7 @@ impl AppState {
             palette_selected_idx: 0,
             editing_prd: false,
             last_error: None,
+            status_notice: None,
             is_dragging_split: false,
             right_tab: RightPaneTab::Document,
             active_inspection: None,
@@ -217,12 +220,38 @@ impl AppState {
             prd_draft: None,
             editor_focus: None,
             editor_conflict: None,
+            save_in_flight: false,
             cas_modal: None,
             draft_proposal: None,
             active_execution_status: None,
             decision_inputs: BTreeMap::new(),
             active_decision_id: None,
         }
+    }
+
+    pub fn decision_input(&self, repo_id: &str, prd_id: &str, decision_id: &str) -> &str {
+        self.decision_inputs
+            .get(&(
+                repo_id.to_string(),
+                prd_id.to_string(),
+                decision_id.to_string(),
+            ))
+            .map(String::as_str)
+            .unwrap_or("")
+    }
+
+    pub fn active_task_editable(&self) -> bool {
+        self.active_inspection
+            .as_ref()
+            .map(|i| i.editable)
+            .unwrap_or(true)
+    }
+
+    pub fn active_prd_editable(&self) -> bool {
+        self.active_prd
+            .as_ref()
+            .map(|p| p.content_available)
+            .unwrap_or(true)
     }
 
     pub fn apply_task_inspection(&mut self, insp: TaskInspectionResponseV2) {
@@ -236,6 +265,12 @@ impl AppState {
             self.task_draft = Some(TaskDraft::from_inspection(&insp));
             self.editor_conflict = None;
         }
+        if !insp.editable {
+            if self.editor_focus != Some(EditorFocusField::PrdMarkdown) {
+                self.editor_focus = None;
+            }
+            self.draft_proposal = None;
+        }
         self.active_inspection = Some(insp);
     }
 
@@ -248,6 +283,9 @@ impl AppState {
             if self.editing_prd {
                 self.editor_conflict = None;
             }
+        }
+        if !doc.content_available && self.editor_focus == Some(EditorFocusField::PrdMarkdown) {
+            self.editor_focus = None;
         }
         self.active_prd = Some(doc);
     }
