@@ -712,7 +712,12 @@ def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", closefd=True) as stream:
+        try:
+            stream = os.fdopen(fd, "w", encoding="utf-8", newline="\n", closefd=True)
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
             stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())

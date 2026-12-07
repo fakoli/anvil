@@ -108,10 +108,10 @@
           "rgba_u32": "0xb4becbff"
         },
         "ink_muted": {
-          "hex": "#7c8798",
+          "hex": "#8893a4",
           "alpha": 1.0,
-          "css": "#7c8798",
-          "rgba_u32": "0x7c8798ff"
+          "css": "#8893a4",
+          "rgba_u32": "0x8893a4ff"
         },
         "accent": {
           "hex": "#e5853b",
@@ -305,16 +305,16 @@
           "rgba_u32": "0x34524aff"
         },
         "ink_muted": {
-          "hex": "#587069",
+          "hex": "#4d655e",
           "alpha": 1.0,
-          "css": "#587069",
-          "rgba_u32": "0x587069ff"
+          "css": "#4d655e",
+          "rgba_u32": "0x4d655eff"
         },
         "accent": {
-          "hex": "#b44323",
+          "hex": "#a63a1c",
           "alpha": 1.0,
-          "css": "#b44323",
-          "rgba_u32": "0xb44323ff"
+          "css": "#a63a1c",
+          "rgba_u32": "0xa63a1cff"
         },
         "accent_fg": {
           "hex": "#ffffff",
@@ -323,10 +323,10 @@
           "rgba_u32": "0xffffffff"
         },
         "accent_soft": {
-          "hex": "#b44323",
+          "hex": "#a63a1c",
           "alpha": 0.12,
-          "css": "rgba(180, 67, 35, 0.12)",
-          "rgba_u32": "0xb443231f"
+          "css": "rgba(166, 58, 28, 0.12)",
+          "rgba_u32": "0xa63a1c1f"
         },
         "status_pass": {
           "hex": "#1b6b50",
@@ -347,16 +347,16 @@
           "rgba_u32": "0xf7f5eeff"
         },
         "status_warn": {
-          "hex": "#9a5b08",
+          "hex": "#8b5004",
           "alpha": 1.0,
-          "css": "#9a5b08",
-          "rgba_u32": "0x9a5b08ff"
+          "css": "#8b5004",
+          "rgba_u32": "0x8b5004ff"
         },
         "status_warn_bg": {
-          "hex": "#9a5b08",
+          "hex": "#8b5004",
           "alpha": 0.12,
-          "css": "rgba(154, 91, 8, 0.12)",
-          "rgba_u32": "0x9a5b081f"
+          "css": "rgba(139, 80, 4, 0.12)",
+          "rgba_u32": "0x8b50041f"
         },
         "status_danger": {
           "hex": "#a62c22",

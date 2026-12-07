@@ -2,29 +2,26 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
-import secrets
 import subprocess
 import sys
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import anvil.api.schema_export as schema_export
 import anvil.api.server as api_server
+import anvil.api.sse as api_sse
 import anvil.api.writes as api_writes
-from anvil.api.models import FrontierEventV2, FrontierRepoStateV2
-from anvil.api.reads import (
-    build_bundles,
-    build_catalog,
-    build_inbox,
-    build_prd_document,
-    build_repository_snapshot,
-    build_task_inspection,
-)
+import anvil.execution as anvil_execution
+import anvil.web as web
+import anvil.web_actions as web_actions
 from anvil.cli import app
 from anvil.cli._helpers import _resolve_state_dir
-from anvil.web import WebConfig, enroll_repository, load_config
+from anvil.web import WebConfig, enroll_repository
 from typer.testing import CliRunner
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -59,14 +56,19 @@ def _validate_against_schema(
         return
     for combinator in ("anyOf", "oneOf"):
         if combinator in schema:
+            matches = 0
             errors: list[str] = []
             for option in schema[combinator]:
                 try:
                     _validate_against_schema(instance, option, schemas, path=path)
-                    return
+                    matches += 1
                 except AssertionError as exc:
                     errors.append(str(exc))
-            raise AssertionError(f"{path}: failed {combinator}: {errors}")
+            if combinator == "anyOf":
+                assert matches >= 1, f"{path}: failed anyOf: {errors}"
+            else:
+                assert matches == 1, f"{path}: expected 1 oneOf match, got {matches}: {errors}"
+            return
 
     if "const" in schema:
         assert instance == schema["const"], f"{path}: {instance!r} != const {schema['const']!r}"
@@ -80,8 +82,16 @@ def _validate_against_schema(
         assert isinstance(instance, bool), f"{path}: expected bool, got {type(instance).__name__}"
     elif expected_type == "integer":
         assert isinstance(instance, int) and not isinstance(instance, bool), path
+        if "minimum" in schema:
+            assert instance >= schema["minimum"], path
+        if "maximum" in schema:
+            assert instance <= schema["maximum"], path
     elif expected_type == "number":
         assert isinstance(instance, (int, float)) and not isinstance(instance, bool), path
+        if "minimum" in schema:
+            assert instance >= schema["minimum"], path
+        if "maximum" in schema:
+            assert instance <= schema["maximum"], path
     elif expected_type == "string":
         assert isinstance(instance, str), f"{path}: expected str, got {type(instance).__name__}"
         if "minLength" in schema:
@@ -129,6 +139,62 @@ def _relative_luminance(hex_color: str) -> float:
 def _contrast_ratio(fg_hex: str, bg_hex: str) -> float:
     l1, l2 = sorted((_relative_luminance(fg_hex), _relative_luminance(bg_hex)), reverse=True)
     return (l1 + 0.05) / (l2 + 0.05)
+
+
+def _blend_over(fg_hex: str, alpha: float, bg_hex: str) -> str:
+    channels: list[str] = []
+    for idx in (1, 3, 5):
+        fg_c = int(fg_hex[idx : idx + 2], 16)
+        bg_c = int(bg_hex[idx : idx + 2], 16)
+        blended = round(fg_c * alpha + bg_c * (1.0 - alpha))
+        channels.append(f"{blended:02x}")
+    return "#" + "".join(channels)
+
+
+@contextmanager
+def _running_v2_server(config_path: Path) -> Any:
+    server = web.make_server(
+        config_path,
+        port=0,
+        allow_writes=True,
+        actor="human",
+        sse_poll_interval=0.05,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+
+
+def _http_request(
+    server: web.WebHTTPServer,
+    method: str,
+    path: str,
+    *,
+    body: dict[str, Any] | None = None,
+    csrf_token: str | None = None,
+) -> tuple[int, Any]:
+    origin = f"http://127.0.0.1:{server.server_port}"
+    headers: dict[str, str] = {"Host": f"127.0.0.1:{server.server_port}", "Origin": origin}
+    raw_body: bytes | None = None
+    if body is not None:
+        raw_body = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = str(len(raw_body))
+    if csrf_token is not None:
+        headers["X-Anvil-CSRF"] = csrf_token
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+    try:
+        conn.request(method, path, body=raw_body, headers=headers)
+        resp = conn.getresponse()
+        text = resp.read().decode("utf-8", errors="replace")
+        return resp.status, json.loads(text)
+    finally:
+        conn.close()
 
 
 def test_openapi_contract_is_deterministic_and_drift_free(tmp_path: Path) -> None:
@@ -299,7 +365,9 @@ def test_runtime_payloads_conform_to_openapi_schemas(tmp_path: Path, monkeypatch
         "## Open Questions\nNone identified.\n\n"
         "## Features\n\n### F001: Core\n**Requirements:** R001\nCore.\n\n"
         "## Tasks\n\n### T001: Sample Task\n**Feature:** F001\nSample.\n\n"
-        "**Acceptance criteria:**\n- Valid schema\n\n**Verification:**\n- `pytest -q`\n",
+        "**Acceptance criteria:**\n- Valid schema\n\n**Verification:**\n- `pytest -q`\n\n"
+        "### T002: Bundled Task\n**Feature:** F001\nBundle member.\n\n"
+        "**Acceptance criteria:**\n- Bundle works\n\n**Verification:**\n- `pytest -q`\n",
         encoding="utf-8",
     )
     for args in (
@@ -307,90 +375,234 @@ def test_runtime_payloads_conform_to_openapi_schemas(tmp_path: Path, monkeypatch
         ["prd", "review"],
         ["prd", "review", "--approve"],
         ["plan", "--no-llm", "--json"],
+        ["review", "tasks", "--prd", "default", "--json"],
+        ["bundle", "create", "B001", "T002", "--prd", "default", "--actor", "human", "--json"],
     ):
         res = runner.invoke(app, args)
         assert res.exit_code == 0, f"{args}: {res.output}"
 
+    # Stub only external runtime capability probe so metadata preview/confirm runs in-process over HTTP.
+    monkeypatch.setattr(
+        anvil_execution,
+        "read_execution_capabilities",
+        lambda _: {"registration_sha256": "a" * 64},
+    )
+    monkeypatch.setattr(
+        anvil_execution,
+        "refresh_execution_capabilities",
+        lambda *_args, **_kwargs: {"run_id": "b" * 32},
+    )
+
     config_path = tmp_path / "config" / "web.json"
-    entry = enroll_repository(config_path, repo_root)
-    config = load_config(config_path)
+    entry = enroll_repository(config_path, repo_root).model_copy(
+        update={
+            "reader_argv": [sys.executable, "-I", "-m", "anvil.cli", "project", "snapshot", "--json"],
+        }
+    )
+    web.save_config(config_path, web.WebConfig(repositories=[entry]))
+    repo_id = entry.id
 
     spec = json.loads(_OPENAPI_PATH.read_text(encoding="utf-8"))
     schemas = spec["components"]["schemas"]
+    confirm_task_schema = spec["paths"][
+        "/api/v2/repositories/{repository_id}/tasks/{prd_id}/{task_id}/confirm"
+    ]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
 
-    samples: list[tuple[str, dict[str, Any]]] = [
-        (
-            "CatalogResponseV2",
-            build_catalog(config, allow_writes=True, csrf_token="tok_ascii_123").model_dump(
-                mode="json"
+    with _running_v2_server(config_path) as server:
+        # 1. Live GET endpoints
+        st, catalog = _http_request(server, "GET", "/api/v2/catalog")
+        assert st == 200
+        _validate_against_schema(catalog, schemas["CatalogResponseV2"], schemas, path="catalog")
+        csrf_token = catalog["csrf_token"]
+        assert isinstance(csrf_token, str) and csrf_token
+
+        for path, schema_name in (
+            ("/api/v2/inbox", "InboxResponseV2"),
+            (f"/api/v2/repositories/{repo_id}/snapshot", "RepositorySnapshotResponseV2"),
+            (
+                f"/api/v2/repositories/{repo_id}/tasks/default/T001/inspection",
+                "TaskInspectionResponseV2",
             ),
-        ),
-        ("InboxResponseV2", build_inbox(config).model_dump(mode="json")),
-        (
-            "RepositorySnapshotResponseV2",
-            build_repository_snapshot(entry, allow_writes=True).model_dump(mode="json"),
-        ),
-        (
-            "TaskInspectionResponseV2",
-            build_task_inspection(entry, "default", "T001", allow_writes=True).model_dump(
-                mode="json"
-            ),
-        ),
-        ("PrdDocumentResponseV2", build_prd_document(entry, "default").model_dump(mode="json")),
-        ("BundlesResponseV2", build_bundles(entry).model_dump(mode="json")),
-        (
-            "FrontierEventV2",
-            FrontierEventV2(
-                observed_at="2026-12-07T14:00:00Z",
-                repositories=[
-                    FrontierRepoStateV2(
-                        repository_id=entry.id,
-                        available=True,
-                        event_count=1,
-                        frontier_sha256="a" * 64,
-                        size_bytes=128,
-                    )
-                ],
-            ).model_dump(mode="json"),
-        ),
-        (
-            "BundleClaimOutcomeV2",
-            {"ok": True, "bundle_id": "B001"},
-        ),
-        (
-            "ExecutionPreviewResponseV2",
-            {
-                "operation": "run",
-                "title": "Run task execution",
-                "details": ["Task: default:T001"],
-                "requires_confirmation": True,
-                "options": {},
-                "preview_id": secrets.token_urlsafe(32),
-                "inspection_id": secrets.token_urlsafe(32),
+            (f"/api/v2/repositories/{repo_id}/prds/default", "PrdDocumentResponseV2"),
+            (f"/api/v2/repositories/{repo_id}/bundles", "BundlesResponseV2"),
+        ):
+            st, body = _http_request(server, "GET", path)
+            assert st == 200, (path, body)
+            _validate_against_schema(body, schemas[schema_name], schemas, path=schema_name)
+
+        # 2. Live GET unquote + colon rejection parity -> ApiV2ErrorEnvelope
+        for invalid_get in (
+            f"/api/v2/repositories/{repo_id}/prds/foo:bar",
+            f"/api/v2/repositories/{repo_id}/prds/foo%3Abar",
+            f"/api/v2/repositories/{repo_id}/tasks/default/other%3AT001/inspection",
+        ):
+            st, err_body = _http_request(server, "GET", invalid_get)
+            assert st == 400, (invalid_get, err_body)
+            assert err_body["error"]["code"] == "invalid_identifier"
+            _validate_against_schema(
+                err_body, schemas["ApiV2ErrorEnvelope"], schemas, path=invalid_get
+            )
+
+        # 3. Live FrontierTracker snapshot -> FrontierEventV2
+        frontier_event = api_sse.FrontierTracker(config_path).snapshot().model_dump(mode="json")
+        _validate_against_schema(
+            frontier_event, schemas["FrontierEventV2"], schemas, path="FrontierEventV2"
+        )
+
+        def get_task_version() -> str:
+            status_snap, snap = _http_request(
+                server, "GET", f"/api/v2/repositories/{repo_id}/snapshot"
+            )
+            assert status_snap == 200, snap
+            return snap["workflow"]["versions"]["default:T001"]
+
+        task_version = get_task_version()
+
+        # 4. Live task lock (claim) + lifecycle transition (reject) -> TaskLockOutcomeV2 & ActionOutcomeV2
+        st, prev_claim = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/T001/preview",
+            body={"action": "claim", "task_version": task_version},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, prev_claim
+        _validate_against_schema(
+            prev_claim, schemas["PreviewResponseV2"], schemas, path="PreviewResponseV2"
+        )
+        st, out_claim = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/T001/confirm",
+            body={"preview_id": prev_claim["preview_id"], "confirmed": True},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, out_claim
+        _validate_against_schema(out_claim, schemas["TaskLockOutcomeV2"], schemas, path="Lock")
+        _validate_against_schema(out_claim, confirm_task_schema, schemas, path="confirmTaskOneOf")
+
+        commit_sha = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        evidence_out = tmp_path / "evidence.txt"
+        evidence_out.write_text("verified ok\n", encoding="utf-8")
+        sub_res = runner.invoke(
+            app,
+            [
+                "submit",
+                "T001",
+                "--actor",
+                "human",
+                "--commands",
+                "pytest -q",
+                "--files-changed",
+                "README.md",
+                "--commit-sha",
+                commit_sha,
+                "--output-file",
+                str(evidence_out),
+                "--json",
+            ],
+        )
+        assert sub_res.exit_code == 0, sub_res.output
+
+        submitted_version = get_task_version()
+
+        st, prev_reject = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/T001/preview",
+            body={"action": "reject", "task_version": submitted_version},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, prev_reject
+        _validate_against_schema(
+            prev_reject, schemas["PreviewResponseV2"], schemas, path="RejectPrev"
+        )
+        st, out_reject = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/T001/confirm",
+            body={
+                "preview_id": prev_reject["preview_id"],
+                "confirmed": True,
+                "reason": "Needs additional check",
             },
-        ),
-        (
-            "ExecutionStatusResponseV2",
-            {
-                "operation": "run",
-                "state": "dispatched",
-                "dispatch_state": "consumed",
-                "run_id": "a" * 32,
-                "task_id": "default:T001",
-                "acceptance": "not_granted",
-                "local_children_stopped": False,
-                "continuation": {"state": "unavailable", "prior_run_id": None, "reason": "none"},
-                "inspection_id": secrets.token_urlsafe(32),
-            },
-        ),
-        (
-            "ApiV2ErrorEnvelope",
-            {"ok": False, "error": {"code": "invalid_identifier", "message": "Invalid task_id."}},
-        ),
-    ]
-    assert len(config.repositories) == 1
-    for schema_name, payload in samples:
-        _validate_against_schema(payload, schemas[schema_name], schemas, path=schema_name)
+            csrf_token=csrf_token,
+        )
+        assert st == 200, out_reject
+        _validate_against_schema(out_reject, schemas["ActionOutcomeV2"], schemas, path="Action")
+        _validate_against_schema(out_reject, confirm_task_schema, schemas, path="confirmTaskOneOf")
+
+        # 5. Live bundle claim preview/confirm -> BundleClaimOutcomeV2
+        st, prev_bundle = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/B001/claim/preview",
+            body={},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, prev_bundle
+        _validate_against_schema(prev_bundle, schemas["PreviewResponseV2"], schemas, path="BundlePrev")
+        st, out_bundle = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/B001/claim/confirm",
+            body={"preview_id": prev_bundle["preview_id"], "confirmed": True},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, out_bundle
+        _validate_against_schema(
+            out_bundle, schemas["BundleClaimOutcomeV2"], schemas, path="BundleClaimOutcomeV2"
+        )
+
+        # 6. Live execution metadata preview/confirm -> ExecutionPreviewResponseV2 + ExecutionStatusResponseV2
+        # Route only external metadata worker execution in-process so real writes.py + web_actions.execution_action run.
+        def _in_process_metadata_worker(
+            worker_repo: web.Repository,
+            *,
+            mutation: bool = False,
+            stdin_bytes: bytes | None = None,
+        ) -> str:
+            payload = json.loads((stdin_bytes or b"{}").decode("utf-8"))
+            operation = worker_repo.reader_argv[4]
+            res_data = web_actions.execution_action(
+                entry, payload["actor"], operation, payload.get("request")
+            )
+            return json.dumps({"ok": True, "data": res_data})
+
+        monkeypatch.setattr(web, "_reader_output", _in_process_metadata_worker)
+        st, prev_meta = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/execution/metadata/preview",
+            body={},
+            csrf_token=csrf_token,
+        )
+        assert st == 200, prev_meta
+        _validate_against_schema(
+            prev_meta,
+            schemas["ExecutionPreviewResponseV2"],
+            schemas,
+            path="ExecutionPreviewResponseV2",
+        )
+        st, out_meta = _http_request(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/execution/metadata/confirm",
+            body={"preview_id": prev_meta["preview_id"], "confirmed": True},
+            csrf_token=csrf_token,
+        )
+        assert st == 202, out_meta
+        _validate_against_schema(
+            out_meta,
+            schemas["ExecutionStatusResponseV2"],
+            schemas,
+            path="ExecutionStatusResponseV2",
+        )
 
     # Confirm strict additionalProperties enforcement catches schema drift immediately.
     try:
@@ -468,7 +680,15 @@ def test_design_tokens_contract_and_wcag_aa_contrast() -> None:
                 expected_css = f"rgba({r}, {g}, {b}, {alpha})"
                 assert css == expected_css, (theme_id, token_name, css, expected_css)
 
-        for bg_key in ("bg_pane", "bg_card"):
+        for bg_key in (
+            "bg_app",
+            "bg_rail",
+            "bg_pane",
+            "bg_card",
+            "bg_elevated",
+            "bg_hover",
+            "bg_input",
+        ):
             bg_hex = colors[bg_key]["hex"]
             for fg_key in (
                 "ink_primary",
@@ -486,6 +706,29 @@ def test_design_tokens_contract_and_wcag_aa_contrast() -> None:
                 assert ratio >= 4.5, (
                     f"{theme_id}: {fg_key} on {bg_key} contrast {ratio:.2f} < 4.5"
                 )
+        for bg_key in ("bg_pane", "bg_card"):
+            bg_hex = colors[bg_key]["hex"]
+            for fg_key, tint_key in (
+                ("accent", "accent_soft"),
+                ("status_pass", "status_pass_bg"),
+                ("status_warn", "status_warn_bg"),
+                ("status_danger", "status_danger_bg"),
+                ("status_review", "status_review_bg"),
+                ("status_active", "status_active_bg"),
+                ("diff_add_ink", "diff_add_bg"),
+                ("diff_del_ink", "diff_del_bg"),
+            ):
+                blended_bg = _blend_over(
+                    colors[tint_key]["hex"], colors[tint_key]["alpha"], bg_hex
+                )
+                ratio = _contrast_ratio(colors[fg_key]["hex"], blended_bg)
+                assert ratio >= 4.5, (
+                    f"{theme_id}: {fg_key} on {tint_key}@{bg_key} ({blended_bg}) "
+                    f"contrast {ratio:.2f} < 4.5"
+                )
+        for bg_key in ("bg_app", "bg_rail", "bg_pane", "bg_card"):
+            ratio = _contrast_ratio(colors["accent"]["hex"], colors[bg_key]["hex"])
+            assert ratio >= 4.5, f"{theme_id}: accent on {bg_key} contrast {ratio:.2f} < 4.5"
         accent_btn_ratio = _contrast_ratio(colors["accent_fg"]["hex"], colors["accent"]["hex"])
         assert accent_btn_ratio >= 4.5, f"{theme_id}: accent_fg on accent {accent_btn_ratio:.2f}"
         pass_btn_ratio = _contrast_ratio(
@@ -493,8 +736,4 @@ def test_design_tokens_contract_and_wcag_aa_contrast() -> None:
         )
         assert pass_btn_ratio >= 4.5, (
             f"{theme_id}: status_pass_fg on status_pass {pass_btn_ratio:.2f}"
-        )
-        accent_surface_ratio = _contrast_ratio(colors["accent"]["hex"], colors["bg_card"]["hex"])
-        assert accent_surface_ratio >= 4.5, (
-            f"{theme_id}: accent on bg_card {accent_surface_ratio:.2f}"
         )
