@@ -7,12 +7,14 @@ use crate::hosts::HostSwitcherState;
 use crate::settings::SettingsModalState;
 use crate::theme::{DesignSystem, ThemeId, ThemePalette};
 use anvil_client::{
-    BundlesResponseV2, CatalogResponseV2, ExecutionStatusResponseV2, FrontierEventV2,
-    FrontierUpdate, InboxResponseV2, PrdDocumentResponseV2, RepositorySnapshotResponseV2,
+    BundlesResponseV2, CatalogResponseV2, ClaimTelemetryV2, ConflictsResponseV2,
+    ExecutionStatusResponseV2, FrontierEventV2, FrontierUpdate, InboxResponseV2,
+    MergeCheckResponseV2, PrdDocumentResponseV2, RepositorySnapshotResponseV2,
     TaskInspectionResponseV2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Ordered Agile lifecycle stages rendered across `Stages` and `Columns` views.
 pub const STAGE_ORDER: [&str; 6] = [
@@ -56,10 +58,140 @@ pub enum ConnectionStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseHealth {
+    Healthy,
+    ExpiringSoon,
+    Expired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseTtlDisplay {
+    pub label: String,
+    pub health: LeaseHealth,
+}
+
+pub fn current_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Parse an RFC 3339 / ISO-8601 UTC or offset timestamp into Unix epoch seconds.
+pub fn parse_rfc3339_unix_secs(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    let (date_part, rest) = s.split_once(['T', 't', ' '])?;
+    let mut date_it = date_part.split('-');
+    let year: i64 = date_it.next()?.parse().ok()?;
+    let month: i64 = date_it.next()?.parse().ok()?;
+    let day: i64 = date_it.next()?.parse().ok()?;
+    if date_it.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let (time_and_frac, offset_secs) = if let Some(stripped) = rest.strip_suffix(['Z', 'z']) {
+        (stripped, 0i64)
+    } else if let Some(idx) = rest.rfind(['+', '-']) {
+        let (t, off) = rest.split_at(idx);
+        let sign = if off.starts_with('-') { -1i64 } else { 1i64 };
+        let (oh, om) = off[1..].split_once(':')?;
+        let hrs: i64 = oh.parse().ok()?;
+        let mins: i64 = om.parse().ok()?;
+        if hrs > 23 || mins > 59 {
+            return None;
+        }
+        (t, sign * (hrs * 3600 + mins * 60))
+    } else {
+        (rest, 0i64)
+    };
+
+    let time_part = time_and_frac
+        .split_once('.')
+        .map(|(t, _)| t)
+        .unwrap_or(time_and_frac);
+    let mut time_it = time_part.split(':');
+    let hour: i64 = time_it.next()?.parse().ok()?;
+    let minute: i64 = time_it.next()?.parse().ok()?;
+    let second: i64 = time_it.next()?.parse().ok()?;
+    if time_it.next().is_some() || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+
+    // Howard Hinnant's days_from_civil algorithm (proleptic Gregorian).
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m_adj = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * m_adj + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+
+    let local_secs = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(local_secs - offset_secs)
+}
+
+pub fn format_lease_ttl(lease_expires_at: &str, now_secs: i64) -> LeaseTtlDisplay {
+    let Some(exp_secs) = parse_rfc3339_unix_secs(lease_expires_at) else {
+        return LeaseTtlDisplay {
+            label: "ttl ?".to_string(),
+            health: LeaseHealth::ExpiringSoon,
+        };
+    };
+    let remaining = exp_secs - now_secs;
+    if remaining <= 0 {
+        return LeaseTtlDisplay {
+            label: "expired".to_string(),
+            health: LeaseHealth::Expired,
+        };
+    }
+    let health = if remaining <= 15 * 60 {
+        LeaseHealth::ExpiringSoon
+    } else {
+        LeaseHealth::Healthy
+    };
+    let label = if remaining < 60 {
+        format!("{remaining}s left")
+    } else if remaining < 3600 {
+        format!("{}m left", remaining / 60)
+    } else {
+        let hrs = remaining / 3600;
+        let mins = (remaining % 3600) / 60;
+        if mins == 0 {
+            format!("{hrs}h left")
+        } else {
+            format!("{hrs}h {mins}m left")
+        }
+    };
+    LeaseTtlDisplay { label, health }
+}
+
+pub fn format_relative_age(ts: &str, now_secs: i64) -> String {
+    let Some(ts_secs) = parse_rfc3339_unix_secs(ts) else {
+        return ts.to_string();
+    };
+    let delta = now_secs - ts_secs;
+    if delta < 0 {
+        return "just now".to_string();
+    }
+    if delta < 5 {
+        "just now".to_string()
+    } else if delta < 60 {
+        format!("{delta}s ago")
+    } else if delta < 3600 {
+        format!("{}m ago", delta / 60)
+    } else if delta < 86_400 {
+        format!("{}h ago", delta / 3600)
+    } else {
+        format!("{}d ago", delta / 86_400)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveLens {
     Inbox,
     Workspace,
     Bundles,
+    Claims,
     Frontier,
 }
 
@@ -69,6 +201,7 @@ impl ActiveLens {
             Self::Inbox => "Review Inbox",
             Self::Workspace => "Workspace",
             Self::Bundles => "Bundles",
+            Self::Claims => "Claims & Conflicts",
             Self::Frontier => "Event Frontier",
         }
     }
@@ -111,6 +244,7 @@ pub struct TaskSummaryRow {
     pub editability_reason: Option<String>,
     pub depends_on: Vec<String>,
     pub feature_id: Option<String>,
+    pub claim_telemetry: Option<ClaimTelemetryV2>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +298,8 @@ pub struct AppState {
     pub snapshot: Option<RepositorySnapshotResponseV2>,
     pub active_prd: Option<PrdDocumentResponseV2>,
     pub bundles: Option<BundlesResponseV2>,
+    pub conflicts: Option<ConflictsResponseV2>,
+    pub merge_check: Option<MergeCheckResponseV2>,
     pub latest_frontier: Option<FrontierEventV2>,
     pub left_view: LeftViewMode,
     pub board_expanded: bool,
@@ -215,6 +351,8 @@ impl AppState {
             snapshot: None,
             active_prd: None,
             bundles: None,
+            conflicts: None,
+            merge_check: None,
             latest_frontier: None,
             left_view: LeftViewMode::Stages,
             board_expanded: false,
@@ -377,6 +515,8 @@ impl AppState {
         self.snapshot = None;
         self.active_prd = None;
         self.bundles = None;
+        self.conflicts = None;
+        self.merge_check = None;
         self.latest_frontier = None;
         self.board_expanded = false;
         self.repo_dropdown_open = false;
@@ -653,6 +793,11 @@ impl AppState {
                 .or_else(|| item.get("feature_id").and_then(Value::as_str))
                 .map(ToString::to_string);
             let depends_on = extract_dependencies(item, &prd_id);
+            let claim_telemetry = snap
+                .claim_telemetry
+                .get(&scoped_key)
+                .or_else(|| snap.claim_telemetry.get(&local_id))
+                .cloned();
 
             rows.push(TaskSummaryRow {
                 task_id: local_id,
@@ -666,6 +811,7 @@ impl AppState {
                 editability_reason,
                 depends_on,
                 feature_id,
+                claim_telemetry,
             });
         }
         rows
@@ -832,6 +978,11 @@ impl AppState {
                 label: "Lens: Bundles".into(),
                 subtitle: "Inspect execution bundles".into(),
                 action: PaletteAction::SwitchLens(ActiveLens::Bundles),
+            },
+            PaletteItem {
+                label: "Lens: Claims & Conflicts".into(),
+                subtitle: "Inspect active leases, conflict groups, and merge checks".into(),
+                action: PaletteAction::SwitchLens(ActiveLens::Claims),
             },
             PaletteItem {
                 label: "Lens: Event Frontier".into(),

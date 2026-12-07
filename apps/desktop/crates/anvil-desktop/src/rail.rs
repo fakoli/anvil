@@ -439,9 +439,14 @@ pub fn render_rail(
             .text_color(palette.ink_muted)
             .child("LENSES"),
     );
-    for (idx, lens) in [ActiveLens::Workspace, ActiveLens::Bundles, ActiveLens::Frontier]
-        .into_iter()
-        .enumerate()
+    for (idx, lens) in [
+        ActiveLens::Workspace,
+        ActiveLens::Bundles,
+        ActiveLens::Claims,
+        ActiveLens::Frontier,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let active = state.active_lens == lens;
         lens_section = lens_section.child(

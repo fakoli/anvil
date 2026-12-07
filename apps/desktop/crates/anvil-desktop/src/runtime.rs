@@ -4,11 +4,12 @@ use crate::cas_modal::CasPreviewTarget;
 use crate::editor::{DraftKey, DraftStore, PrdDraft, TaskDraft};
 use anvil_client::{
     ActionConfirmation, AnvilClient, AnvilClientConfig, AnvilClientError, BundlesResponseV2,
-    CatalogResponseV2, CloseResolution, ConfirmTaskActionOutcomeV2, ExecutionConfirmation,
+    CatalogResponseV2, ClaimRenewConfirmRequestV2, ClaimRenewPreviewRequestV2, CloseResolution,
+    ConfirmTaskActionOutcomeV2, ConflictsResponseV2, ExecutionConfirmation,
     ExecutionPreviewRequest, ExecutionStatusResponseV2, FrontierSubscription, FrontierUpdate,
-    GlobalSettingsResponseV2, HarnessesResponseV2, InboxResponseV2, MetadataPreviewRequest,
-    PrdActionConfirmRequestV2, PrdActionPreviewRequestV2, PrdDocumentResponseV2,
-    PrdReviseRequestV2, PreviewResponseV2, RepositorySnapshotResponseV2,
+    GlobalSettingsResponseV2, HarnessesResponseV2, InboxResponseV2, MergeCheckResponseV2,
+    MetadataPreviewRequest, PrdActionConfirmRequestV2, PrdActionPreviewRequestV2,
+    PrdDocumentResponseV2, PrdReviseRequestV2, PreviewResponseV2, RepositorySnapshotResponseV2,
     SettingsConfirmRequestV2, SettingsPreviewResponseV2, SettingsUpdateOutcomeV2,
     SettingsUpdatePreviewRequestV2, SseBackoffConfig, TaskActionPreviewRequestV2,
     TaskInspectionResponseV2, TaskReviseRequestV2, spawn_frontier_subscriber,
@@ -36,6 +37,15 @@ pub enum RuntimeCommand {
     LoadBundles {
         repository_id: String,
         prd_id: Option<String>,
+    },
+    LoadConflicts {
+        repository_id: String,
+        prd_id: Option<String>,
+    },
+    LoadMergeCheck {
+        repository_id: String,
+        prd_id: String,
+        task_id: String,
     },
     LoadTaskInspection {
         repository_id: String,
@@ -80,6 +90,8 @@ pub enum RuntimeEvent {
     SnapshotLoaded(RepositorySnapshotResponseV2),
     PrdLoaded(PrdDocumentResponseV2),
     BundlesLoaded(BundlesResponseV2),
+    ConflictsLoaded(ConflictsResponseV2),
+    MergeCheckLoaded(MergeCheckResponseV2),
     TaskInspectionLoaded(TaskInspectionResponseV2),
     TaskDraftRestored(TaskDraft),
     PrdDraftRestored(PrdDraft),
@@ -652,6 +664,32 @@ async fn handle_command(
                 let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
             }
         },
+        RuntimeCommand::LoadConflicts {
+            repository_id,
+            prd_id,
+        } => match client.get_conflicts(&repository_id, prd_id.as_deref()).await {
+            Ok(c) => {
+                let _ = send_event(events_tx, RuntimeEvent::ConflictsLoaded(c), shutdown).await;
+            }
+            Err(err) => {
+                let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
+            }
+        },
+        RuntimeCommand::LoadMergeCheck {
+            repository_id,
+            prd_id,
+            task_id,
+        } => match client
+            .get_merge_check(&repository_id, &prd_id, &task_id)
+            .await
+        {
+            Ok(mc) => {
+                let _ = send_event(events_tx, RuntimeEvent::MergeCheckLoaded(mc), shutdown).await;
+            }
+            Err(err) => {
+                let _ = send_event(events_tx, RuntimeEvent::Error(err.to_string()), shutdown).await;
+            }
+        },
         RuntimeCommand::LoadTaskInspection {
             repository_id,
             prd_id,
@@ -1061,6 +1099,44 @@ async fn handle_cas_preview(
                 }
             }
         }
+        CasPreviewTarget::ClaimRenew {
+            repository_id,
+            prd_id,
+            task_id,
+            claim_id,
+            lease_minutes,
+        } => {
+            let req = ClaimRenewPreviewRequestV2 {
+                claim_id,
+                lease_minutes: lease_minutes.map(|m| m as f64),
+            };
+            match client
+                .preview_claim_renew(&repository_id, &prd_id, &task_id, &req)
+                .await
+            {
+                Ok(preview) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasPreviewLoaded { target, preview },
+                        shutdown,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: None,
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                }
+            }
+        }
     }
 }
 
@@ -1354,6 +1430,116 @@ async fn handle_cas_confirm(
                                 "HTTP 409 outcome_unknown: {err}. Refresh canonical state before retrying."
                             ),
                         },
+                        shutdown,
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionError {
+                            target: Some(target),
+                            preview_id: Some(preview_id),
+                            is_conflict: err.is_conflict(),
+                            message: err.to_string(),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                }
+            }
+        }
+        CasPreviewTarget::ClaimRenew {
+            repository_id,
+            prd_id,
+            task_id,
+            ..
+        } => {
+            let req = ClaimRenewConfirmRequestV2 {
+                preview_id: preview_id.clone(),
+                confirmed: true,
+            };
+            match client
+                .confirm_claim_renew(&repository_id, &prd_id, &task_id, &req)
+                .await
+            {
+                Ok(outcome) => {
+                    let msg = format!(
+                        "Claim {} renewed ({}x · expires {})",
+                        outcome.claim_id, outcome.renewal_count, outcome.lease_expires_at
+                    );
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasActionConfirmed {
+                            target,
+                            message: msg,
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &prd_id,
+                        active_prd,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                    fetch_task_inspection(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &prd_id,
+                        &task_id,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                    if let Ok(conflicts) = client.get_conflicts(&repository_id, Some(&prd_id)).await
+                    {
+                        let _ = send_event(
+                            events_tx,
+                            RuntimeEvent::ConflictsLoaded(conflicts),
+                            shutdown,
+                        )
+                        .await;
+                    }
+                    if let Ok(inbox) = client.get_inbox().await {
+                        let _ =
+                            send_event(events_tx, RuntimeEvent::InboxLoaded(inbox), shutdown).await;
+                    }
+                }
+                Err(err) if err.is_outcome_unknown() => {
+                    let _ = send_event(
+                        events_tx,
+                        RuntimeEvent::CasOutcomeUnknown {
+                            preview_id,
+                            message: format!(
+                                "HTTP 409 outcome_unknown: {err}. Refresh canonical state before retrying."
+                            ),
+                        },
+                        shutdown,
+                    )
+                    .await;
+                    fetch_repo_bundle(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &prd_id,
+                        active_prd,
+                        draft_store,
+                        shutdown,
+                    )
+                    .await;
+                    fetch_task_inspection(
+                        client,
+                        events_tx,
+                        &repository_id,
+                        &prd_id,
+                        &task_id,
+                        draft_store,
                         shutdown,
                     )
                     .await;

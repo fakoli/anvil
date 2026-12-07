@@ -20,7 +20,10 @@ use crate::hosts::{HostModalField, HostProfileStore, HostSwitcherState};
 use crate::macos::{NotificationDispatcher, PendingReviewMenuModel};
 use crate::runtime::{AnvilRuntimeBridge, RuntimeCommand, RuntimeEvent};
 use crate::settings::SettingsTextField;
-use crate::state::{ActiveLens, AppState, LeftViewMode, PaletteAction};
+use crate::state::{
+    ActiveLens, AppState, LeaseHealth, LeftViewMode, PaletteAction, current_unix_secs,
+    format_lease_ttl,
+};
 use crate::theme::{DesignSystem, ThemePalette};
 use anvil_client::{
     AnvilClientConfig, ExecutionPreviewOperation, LlmProviderNameV2, LlmReasoningEffortV2,
@@ -298,6 +301,20 @@ impl WorkbenchShell {
                         state.bundles = Some(bundles);
                     }
                 }
+                RuntimeEvent::ConflictsLoaded(conflicts) => {
+                    if state.selected_repo_id.as_deref() == Some(conflicts.repository_id.as_str())
+                    {
+                        state.conflicts = Some(conflicts);
+                    }
+                }
+                RuntimeEvent::MergeCheckLoaded(mc) => {
+                    if state.selected_repo_id.as_deref() == Some(mc.repository_id.as_str())
+                        && mc.prd_id == state.selected_prd_id
+                        && state.selected_task_id.as_deref() == Some(mc.task_id.as_str())
+                    {
+                        state.merge_check = Some(mc);
+                    }
+                }
                 RuntimeEvent::TaskInspectionLoaded(insp) => {
                     if state.selected_repo_id.as_deref() == Some(insp.repository_id.as_str())
                         && insp.prd_id == state.selected_prd_id
@@ -545,7 +562,7 @@ impl WorkbenchShell {
     }
 
     pub fn switch_lens(&mut self, lens: ActiveLens, cx: &mut Context<Self>) {
-        let (repo, prd) = self.state.update(cx, |s, cx| {
+        let (repo, prd, task) = self.state.update(cx, |s, cx| {
             s.active_lens = lens;
             if lens != ActiveLens::Workspace {
                 s.board_expanded = false;
@@ -554,7 +571,11 @@ impl WorkbenchShell {
             s.editor_focus = None;
             s.active_decision_id = None;
             cx.notify();
-            (s.selected_repo_id.clone(), s.selected_prd_id.clone())
+            (
+                s.selected_repo_id.clone(),
+                s.selected_prd_id.clone(),
+                s.selected_task_id.clone(),
+            )
         });
         if let Some(bridge) = &self.bridge {
             match lens {
@@ -565,6 +586,21 @@ impl WorkbenchShell {
                             repository_id,
                             prd_id: Some(prd),
                         });
+                    }
+                }
+                ActiveLens::Claims => {
+                    if let Some(repository_id) = repo {
+                        bridge.send(RuntimeCommand::LoadConflicts {
+                            repository_id: repository_id.clone(),
+                            prd_id: Some(prd.clone()),
+                        });
+                        if let Some(task_id) = task {
+                            bridge.send(RuntimeCommand::LoadMergeCheck {
+                                repository_id,
+                                prd_id: prd,
+                                task_id,
+                            });
+                        }
                     }
                 }
                 _ => {}
@@ -778,6 +814,8 @@ impl WorkbenchShell {
                 s.snapshot = None;
                 s.active_prd = None;
                 s.bundles = None;
+                s.conflicts = None;
+                s.merge_check = None;
                 s.active_inspection = None;
                 s.task_draft = None;
                 s.prd_draft = None;
@@ -815,6 +853,8 @@ impl WorkbenchShell {
             if s.selected_prd_id != prd_id {
                 s.active_prd = None;
                 s.bundles = None;
+                s.conflicts = None;
+                s.merge_check = None;
                 s.active_inspection = None;
                 s.task_draft = None;
                 s.prd_draft = None;
@@ -860,6 +900,7 @@ impl WorkbenchShell {
         let (repo, prd_id) = self.state.update(cx, |s, cx| {
             if s.selected_task_id.as_deref() != Some(task_id.as_str()) {
                 s.active_inspection = None;
+                s.merge_check = None;
                 s.task_draft = None;
                 s.editor_focus = None;
                 s.editor_conflict = None;
@@ -900,12 +941,17 @@ impl WorkbenchShell {
                 s.snapshot = None;
                 s.active_prd = None;
                 s.bundles = None;
+                s.conflicts = None;
+                s.merge_check = None;
                 s.active_capabilities_status = None;
             } else if s.selected_prd_id != prd_id {
                 s.active_prd = None;
                 s.bundles = None;
+                s.conflicts = None;
+                s.merge_check = None;
             }
             s.active_inspection = None;
+            s.merge_check = None;
             s.task_draft = None;
             s.editor_focus = None;
             s.editor_conflict = None;
@@ -948,11 +994,15 @@ impl WorkbenchShell {
                 s.snapshot = None;
                 s.active_prd = None;
                 s.bundles = None;
+                s.conflicts = None;
+                s.merge_check = None;
                 s.selected_task_id = None;
                 s.active_capabilities_status = None;
             } else if s.selected_prd_id != prd_id {
                 s.active_prd = None;
                 s.bundles = None;
+                s.conflicts = None;
+                s.merge_check = None;
                 s.selected_task_id = None;
             }
             s.active_inspection = None;
@@ -1263,6 +1313,135 @@ impl WorkbenchShell {
         });
         if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
             bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
+    pub fn open_claim_renew_preview(&mut self, cx: &mut Context<Self>) {
+        let info = self.state.read_with(cx, |s, _| {
+            let prd_id = s.selected_prd_id.clone();
+            let task_id = s.selected_task_id.clone()?;
+            let claim_id = s
+                .active_inspection
+                .as_ref()
+                .and_then(|i| i.claim_telemetry.as_ref())
+                .map(|t| t.claim_id.clone());
+            Some((prd_id, task_id, claim_id))
+        });
+        if let Some((prd_id, task_id, claim_id)) = info {
+            self.open_claim_renew_preview_for(prd_id, task_id, claim_id, cx);
+        }
+    }
+
+    pub fn open_claim_renew_preview_for(
+        &mut self,
+        prd_id: String,
+        task_id: String,
+        claim_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.state.update(cx, |s, cx| {
+            let repo_id = s.selected_repo_id.clone()?;
+            let tgt = CasPreviewTarget::ClaimRenew {
+                repository_id: repo_id,
+                prd_id,
+                task_id: task_id.clone(),
+                claim_id,
+                lease_minutes: None,
+            };
+            s.cas_modal = Some(CasModalState::Loading {
+                target: tgt.clone(),
+                label: format!("Renew Claim ({task_id})"),
+            });
+            cx.notify();
+            Some(tgt)
+        });
+        if let (Some(bridge), Some(tgt)) = (&self.bridge, target) {
+            bridge.send(RuntimeCommand::RequestCasPreview(tgt));
+        }
+        cx.notify();
+    }
+
+    pub fn load_merge_check(&mut self, cx: &mut Context<Self>) {
+        let info = self.state.read_with(cx, |s, _| {
+            let prd_id = s.selected_prd_id.clone();
+            let task_id = s.selected_task_id.clone()?;
+            Some((prd_id, task_id))
+        });
+        if let Some((prd_id, task_id)) = info {
+            self.load_merge_check_for(prd_id, task_id, cx);
+        }
+    }
+
+    pub fn load_merge_check_for(
+        &mut self,
+        prd_id: String,
+        task_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let repo_id = self.state.update(cx, |s, cx| {
+            if s.selected_prd_id != prd_id || s.selected_task_id.as_deref() != Some(task_id.as_str())
+            {
+                s.selected_prd_id = prd_id.clone();
+                s.selected_task_id = Some(task_id.clone());
+                s.active_inspection = None;
+                s.merge_check = None;
+            }
+            cx.notify();
+            s.selected_repo_id.clone()
+        });
+        if let (Some(bridge), Some(repository_id)) = (&self.bridge, repo_id) {
+            bridge.send(RuntimeCommand::LoadTaskInspection {
+                repository_id: repository_id.clone(),
+                prd_id: prd_id.clone(),
+                task_id: task_id.clone(),
+            });
+            bridge.send(RuntimeCommand::LoadMergeCheck {
+                repository_id,
+                prd_id,
+                task_id,
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn select_claim_task(
+        &mut self,
+        prd_id: String,
+        task_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let repo_id = self.state.update(cx, |s, cx| {
+            if s.selected_prd_id != prd_id {
+                s.active_prd = None;
+                s.bundles = None;
+            }
+            s.selected_prd_id = prd_id.clone();
+            s.selected_task_id = Some(task_id.clone());
+            s.active_inspection = None;
+            s.merge_check = None;
+            s.task_draft = None;
+            s.editing_prd = false;
+            s.active_lens = ActiveLens::Workspace;
+            s.right_tab = RightPaneTab::ReviewEvidence;
+            cx.notify();
+            s.selected_repo_id.clone()
+        });
+        if let (Some(bridge), Some(repository_id)) = (&self.bridge, repo_id) {
+            bridge.send(RuntimeCommand::LoadPrd {
+                repository_id: repository_id.clone(),
+                prd_id: prd_id.clone(),
+            });
+            bridge.send(RuntimeCommand::LoadTaskInspection {
+                repository_id: repository_id.clone(),
+                prd_id: prd_id.clone(),
+                task_id: task_id.clone(),
+            });
+            bridge.send(RuntimeCommand::LoadMergeCheck {
+                repository_id,
+                prd_id,
+                task_id,
+            });
         }
         cx.notify();
     }
@@ -1925,14 +2104,23 @@ impl WorkbenchShell {
     }
 
     pub fn refresh_state(&mut self, cx: &mut Context<Self>) {
-        let (repository_id, prd_id, task_id) = self.state.read_with(cx, |s, _| {
+        let (repository_id, prd_id, task_id, lens) = self.state.read_with(cx, |s, _| {
             (
                 s.selected_repo_id.clone(),
                 s.selected_prd_id.clone(),
                 s.selected_task_id.clone(),
+                s.active_lens,
             )
         });
         if let Some(bridge) = &self.bridge {
+            if lens == ActiveLens::Claims
+                && let Some(repo_id) = repository_id.clone()
+            {
+                bridge.send(RuntimeCommand::LoadConflicts {
+                    repository_id: repo_id,
+                    prd_id: Some(prd_id.clone()),
+                });
+            }
             bridge.send(RuntimeCommand::RefreshAll {
                 repository_id,
                 prd_id,
@@ -2192,6 +2380,7 @@ impl Render for WorkbenchShell {
                         let next = s.select_next_task();
                         if next != prev {
                             s.active_inspection = None;
+                            s.merge_check = None;
                             s.task_draft = None;
                             s.editor_conflict = None;
                             s.save_in_flight = false;
@@ -2233,6 +2422,7 @@ impl Render for WorkbenchShell {
                         let next = s.select_prev_task();
                         if next != prev {
                             s.active_inspection = None;
+                            s.merge_check = None;
                             s.task_draft = None;
                             s.editor_conflict = None;
                             s.save_in_flight = false;
@@ -2540,6 +2730,72 @@ fn render_right_pane(
                 );
             }
         }
+        if let Some(tel) = state
+            .active_inspection
+            .as_ref()
+            .and_then(|i| i.claim_telemetry.as_ref())
+        {
+            let now = current_unix_secs();
+            let ttl = format_lease_ttl(&tel.lease_expires_at, now);
+            let (ttl_fg, ttl_bg) = match ttl.health {
+                LeaseHealth::Healthy => (palette.status_pass, palette.status_pass_bg),
+                LeaseHealth::ExpiringSoon => (palette.status_warn, palette.status_warn_bg),
+                LeaseHealth::Expired => (palette.status_danger, palette.status_danger_bg),
+            };
+            action_bar = action_bar
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(ttl_bg)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(ttl_fg)
+                        .child(format!(
+                            "{} · {} · {}x",
+                            tel.claimed_by, ttl.label, tel.renewal_count
+                        )),
+                )
+                .when(workflow_enabled, |bar| {
+                    bar.child(
+                        div()
+                            .id("task-wf-renew-action")
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(palette.radius_px))
+                            .border_1()
+                            .border_color(palette.accent)
+                            .bg(palette.accent_soft)
+                            .text_size(px(state.design.typography.xs))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.accent)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|shell, _, _, cx| shell.open_claim_renew_preview(cx)),
+                            )
+                            .child("Renew"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("task-wf-merge-check")
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_card)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|shell, _, _, cx| shell.load_merge_check(cx)),
+                        )
+                        .child("Merge Check"),
+                );
+        }
     } else if state.selected_task_id.is_some() {
         let actions = legal_task_actions(state);
         if actions.is_empty() {
@@ -2593,6 +2849,72 @@ fn render_right_pane(
                         .child(label),
                 );
             }
+        }
+        if let Some(tel) = state
+            .active_inspection
+            .as_ref()
+            .and_then(|i| i.claim_telemetry.as_ref())
+        {
+            let now = current_unix_secs();
+            let ttl = format_lease_ttl(&tel.lease_expires_at, now);
+            let (ttl_fg, ttl_bg) = match ttl.health {
+                LeaseHealth::Healthy => (palette.status_pass, palette.status_pass_bg),
+                LeaseHealth::ExpiringSoon => (palette.status_warn, palette.status_warn_bg),
+                LeaseHealth::Expired => (palette.status_danger, palette.status_danger_bg),
+            };
+            action_bar = action_bar
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(999.0))
+                        .bg(ttl_bg)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(ttl_fg)
+                        .child(format!(
+                            "{} · {} · {}x",
+                            tel.claimed_by, ttl.label, tel.renewal_count
+                        )),
+                )
+                .when(workflow_enabled, |bar| {
+                    bar.child(
+                        div()
+                            .id("task-wf-renew-action")
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(palette.radius_px))
+                            .border_1()
+                            .border_color(palette.accent)
+                            .bg(palette.accent_soft)
+                            .text_size(px(state.design.typography.xs))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(palette.accent)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|shell, _, _, cx| shell.open_claim_renew_preview(cx)),
+                            )
+                            .child("Renew"),
+                    )
+                })
+                .child(
+                    div()
+                        .id("task-wf-merge-check")
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_card)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|shell, _, _, cx| shell.load_merge_check(cx)),
+                        )
+                        .child("Merge Check"),
+                );
         }
     }
 
