@@ -1,16 +1,22 @@
 import type { FrontierConnectionStatus } from "../api/useFrontierEvents";
 import type { RepositorySummaryV2 } from "../api/schema.generated";
+import type { HostProfile } from "../state/hosts";
 import type { ThemeId } from "../theme/useTheme";
 
 export type WorkbenchLens = "workbench" | "inbox" | "bundles" | "events";
 
 export interface NavigationRailProps {
+  hosts?: HostProfile[];
+  activeHostId?: string;
+  activeHostHasToken?: boolean;
   repositories: RepositorySummaryV2[];
   selectedRepoId: string | null;
   activeLens: WorkbenchLens;
   inboxPendingCount: number;
   frontierStatus: FrontierConnectionStatus;
   theme: ThemeId;
+  onSelectHost?: (hostId: string) => void;
+  onOpenHostManager?: () => void;
   onSelectInbox: () => void;
   onSelectRepository: (repositoryId: string) => void;
   onSelectLens: (lens: WorkbenchLens) => void;
@@ -25,18 +31,28 @@ const LENS_ITEMS: Array<{ id: WorkbenchLens; label: string }> = [
 ];
 
 export function NavigationRail({
+  hosts,
+  activeHostId,
+  activeHostHasToken,
   repositories,
   selectedRepoId,
   activeLens,
   inboxPendingCount,
   frontierStatus,
   theme,
+  onSelectHost,
+  onOpenHostManager,
   onSelectInbox,
   onSelectRepository,
   onSelectLens,
   onToggleTheme,
   onOpenSettings,
 }: NavigationRailProps) {
+  const currentHost =
+    hosts && hosts.length > 0
+      ? (hosts.find((host) => host.id === activeHostId) ?? hosts[0])
+      : undefined;
+
   return (
     <aside className="nav-rail" aria-label="Primary navigation">
       <div>
@@ -48,6 +64,56 @@ export function NavigationRail({
             <span>Anvil</span>
           </div>
         </div>
+
+        {hosts && hosts.length > 0 && currentHost && (
+          <div className="rail-section">
+            <div className="rail-section-label">Host</div>
+            <div className="rail-repo-picker">
+              <label htmlFor="host-selector" className="sr-only">
+                Select host controller
+              </label>
+              <select
+                id="host-selector"
+                aria-label="Select host controller"
+                className="rail-repo-select"
+                value={currentHost.id}
+                onChange={(e) => {
+                  if (e.target.value && onSelectHost) {
+                    onSelectHost(e.target.value);
+                  }
+                }}
+              >
+                {hosts.map((host) => (
+                  <option key={host.id} value={host.id}>
+                    {host.label}
+                  </option>
+                ))}
+              </select>
+              <div className="rail-repo-meta">
+                <span className="rail-repo-sub" title={currentHost.baseUrl}>
+                  {currentHost.baseUrl}
+                </span>
+                <span className="rail-meta-actions">
+                  {activeHostHasToken && (
+                    <span className="rail-badge" title="Memory-only bearer token active">
+                      auth
+                    </span>
+                  )}
+                  {onOpenHostManager && (
+                    <button
+                      type="button"
+                      className="rail-inline-btn"
+                      onClick={onOpenHostManager}
+                      aria-label="Manage host profiles"
+                    >
+                      Manage
+                    </button>
+                  )}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="rail-section">
           <div className="rail-section-label">Inbox</div>

@@ -8,6 +8,7 @@ import type {
   ExecutionPreviewResponseV2,
   ExecutionStatusResponseV2,
   FrontierEventV2,
+  GlobalSettingsResponseV2,
   InboxResponseV2,
   PrdActionPreviewRequestV2,
   PrdDocumentResponseV2,
@@ -28,6 +29,8 @@ import type { CasConflictState } from "./components/CasConfirmModal";
 import { CommandPalette } from "./components/CommandPalette";
 import type { CommandPaletteItem } from "./components/CommandPalette";
 import { EventFrontierLens } from "./components/EventFrontierLens";
+import { HostManagerModal } from "./components/HostManagerModal";
+import type { HostSaveInput } from "./components/HostManagerModal";
 import { LeftPane } from "./components/LeftPane";
 import { NavigationRail } from "./components/NavigationRail";
 import type { WorkbenchLens } from "./components/NavigationRail";
@@ -36,6 +39,15 @@ import { ReviewInbox } from "./components/ReviewInbox";
 import { SettingsModal } from "./components/SettingsModal";
 import { SplitPane } from "./components/SplitPane";
 import { TaskEditor } from "./components/TaskEditor";
+import {
+  getActiveHost,
+  loadHostStore,
+  removeHostProfile,
+  saveHostStore,
+  selectActiveHost,
+  upsertHostProfile,
+} from "./state/hosts";
+import type { HostStoreState, HostTokenMap } from "./state/hosts";
 import { useTheme } from "./theme/useTheme";
 
 export interface AppProps {
@@ -87,11 +99,30 @@ function formatError(err: unknown, fallback: string): string {
 }
 
 export function App({ client: providedClient, createEventSource }: AppProps) {
-  const client = useMemo(() => providedClient ?? new AnvilApiClient(), [providedClient]);
+  const [hostStore, setHostStore] = useState<HostStoreState>(() => loadHostStore());
+  const [hostTokens, setHostTokens] = useState<HostTokenMap>({});
+  const [hasSwitchedHost, setHasSwitchedHost] = useState<boolean>(false);
+  const [hostSwitchEpoch, setHostSwitchEpoch] = useState<number>(0);
+  const [hostManagerOpen, setHostManagerOpen] = useState<boolean>(false);
+
+  const activeHost = useMemo(() => getActiveHost(hostStore), [hostStore]);
+  const activeHostToken = hostTokens[activeHost.id] ?? null;
+
+  const client = useMemo(() => {
+    if (providedClient && !hasSwitchedHost) {
+      return providedClient;
+    }
+    return new AnvilApiClient({
+      baseUrl: activeHost.baseUrl,
+      bearerToken: activeHostToken,
+      fetchImpl: providedClient?.getFetchImpl(),
+    });
+  }, [providedClient, hasSwitchedHost, activeHost.baseUrl, activeHostToken, hostSwitchEpoch]);
   const { resolvedTheme, toggleTheme } = useTheme();
 
   const [catalog, setCatalog] = useState<CatalogResponseV2 | null>(null);
   const [inbox, setInbox] = useState<InboxResponseV2 | null>(null);
+  const [hostSettings, setHostSettings] = useState<GlobalSettingsResponseV2 | null>(null);
   const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
   const [selectedPrdId, setSelectedPrdId] = useState<string | null>(null);
   const [rightMode, setRightMode] = useState<RightMode>(null);
@@ -136,8 +167,10 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [refreshTick, setRefreshTick] = useState(0);
   const [bundlesAfterCursor, setBundlesAfterCursor] = useState<string | undefined>(undefined);
 
+  const bootstrapSeqRef = useRef(0);
   const selectionSeqRef = useRef(0);
   const inboxSeqRef = useRef(0);
+  const settingsSeqRef = useRef(0);
   const rightSeqRef = useRef(0);
   const bundlesSeqRef = useRef(0);
   const previewSeqRef = useRef(0);
@@ -195,11 +228,33 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     [client],
   );
 
+  const refreshHostSettings = useCallback(
+    async (signal?: AbortSignal) => {
+      const seq = ++settingsSeqRef.current;
+      try {
+        const nextSettings = await client.getSettings({ signal });
+        if (
+          !signal?.aborted &&
+          seq === settingsSeqRef.current &&
+          nextSettings &&
+          typeof nextSettings === "object" &&
+          typeof nextSettings.config_digest === "string"
+        ) {
+          setHostSettings(nextSettings);
+        }
+      } catch {
+        // Best-effort preload; SettingsModal displays explicit errors if opened.
+      }
+    },
+    [client],
+  );
+
   const loadBootstrap = useCallback(
     async (signal?: AbortSignal) => {
+      const seq = ++bootstrapSeqRef.current;
       try {
         const nextCatalog = await client.getCatalog({ signal });
-        if (signal?.aborted) {
+        if (signal?.aborted || seq !== bootstrapSeqRef.current) {
           return;
         }
         setCatalog(nextCatalog);
@@ -212,20 +267,24 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         });
         setErrors((prev) => (prev.catalog === undefined ? prev : { ...prev, catalog: undefined }));
       } catch (err) {
-        if (signal?.aborted || (err as { name?: string })?.name === "AbortError") {
+        if (
+          signal?.aborted ||
+          seq !== bootstrapSeqRef.current ||
+          (err as { name?: string })?.name === "AbortError"
+        ) {
           return;
         }
         const message = formatError(err, "Failed to load Anvil catalog.");
         setErrors((prev) => ({ ...prev, catalog: message }));
         return;
       } finally {
-        if (!signal?.aborted) {
+        if (!signal?.aborted && seq === bootstrapSeqRef.current) {
           setLoading(false);
         }
       }
-      await refreshInbox(signal);
+      await Promise.all([refreshInbox(signal), refreshHostSettings(signal)]);
     },
-    [client, refreshInbox],
+    [client, refreshInbox, refreshHostSettings],
   );
 
   useEffect(() => {
@@ -450,6 +509,140 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   );
   const pendingCount =
     (inbox?.summary.needs_review_count ?? 0) + (inbox?.summary.decision_count ?? 0);
+
+  const resetHostContext = useCallback(() => {
+    bootstrapSeqRef.current += 1;
+    selectionSeqRef.current += 1;
+    inboxSeqRef.current += 1;
+    settingsSeqRef.current += 1;
+    rightSeqRef.current += 1;
+    bundlesSeqRef.current += 1;
+    previewSeqRef.current += 1;
+    saveSeqRef.current += 1;
+    casEpochRef.current += 1;
+    modalEpochRef.current += 1;
+    loadedSnapshotRepoIdRef.current = null;
+    loadedRightKeyRef.current = null;
+    pendingJumpRef.current = null;
+    modalBusyRef.current = false;
+    savingRevisionRef.current = false;
+    casLatestTaskRef.current = null;
+    casLatestPrdRef.current = null;
+
+    setCatalog(null);
+    setInbox(null);
+    setHostSettings(null);
+    setSelectedRepoId(null);
+    setSelectedPrdId(null);
+    setRightMode(null);
+    setBoardExpanded(false);
+    setSnapshot(null);
+    setTaskInspection(null);
+    setPrdDocument(null);
+    setBundles(null);
+    setBundlesAfterCursor(undefined);
+    setFrontierLog([]);
+    setExecutionByTaskKey({});
+    setExecutionMetadataByRepoId({});
+    setErrors({});
+    setNoticeBanner(null);
+    setPendingModal(null);
+    setModalBusy(false);
+    setModalRetryBlocked(false);
+    setModalError(null);
+    setSavingRevision(false);
+    setCasConflict(null);
+    setCasLoading(false);
+    setPaletteOpen(false);
+    setSettingsOpen(false);
+    setLoading(true);
+    setSnapshotLoading(false);
+    setBundlesLoading(false);
+    setRightLoading(false);
+    setRefreshTick(0);
+    setHostSwitchEpoch((epoch) => epoch + 1);
+  }, []);
+
+  const handleSelectHost = useCallback(
+    (hostId: string) => {
+      if (modalBusyRef.current) {
+        return;
+      }
+      const nextStore = selectActiveHost(hostStore, hostId);
+      if (nextStore === hostStore) {
+        return;
+      }
+      const saved = saveHostStore(nextStore);
+      setHostStore(saved);
+      setHasSwitchedHost(true);
+      resetHostContext();
+    },
+    [hostStore, resetHostContext],
+  );
+
+  const handleSaveHost = useCallback(
+    (input: HostSaveInput): { ok: true } | { ok: false; error: string } => {
+      if (modalBusyRef.current) {
+        return { ok: false, error: "Wait for the active confirmation action to finish." };
+      }
+      const result = upsertHostProfile(
+        hostStore,
+        { id: input.id, label: input.label, baseUrl: input.baseUrl },
+        { activate: input.activate },
+      );
+      if (!result.ok) {
+        return result;
+      }
+      const saved = saveHostStore(result.state);
+      setHostStore(saved);
+      if (!input.keepExistingToken) {
+        setHostTokens((prev) => {
+          const next = { ...prev };
+          if (input.bearerToken) {
+            next[result.host.id] = input.bearerToken;
+          } else {
+            delete next[result.host.id];
+          }
+          return next;
+        });
+      }
+      if (saved.activeHostId === result.host.id) {
+        setHasSwitchedHost(true);
+        resetHostContext();
+      }
+      return { ok: true };
+    },
+    [hostStore, resetHostContext],
+  );
+
+  const handleRemoveHost = useCallback(
+    (hostId: string): { ok: true } | { ok: false; error: string } => {
+      if (modalBusyRef.current) {
+        return { ok: false, error: "Wait for the active confirmation action to finish." };
+      }
+      const wasActive = hostStore.activeHostId === hostId;
+      const result = removeHostProfile(hostStore, hostId);
+      if (!result.ok) {
+        return result;
+      }
+      const saved = saveHostStore(result.state);
+      setHostStore(saved);
+      setHostTokens((prev) => {
+        if (!(hostId in prev)) {
+          return prev;
+        }
+        const next = { ...prev };
+        delete next[hostId];
+        return next;
+      });
+      if (wasActive) {
+        setHasSwitchedHost(true);
+        resetHostContext();
+      }
+      return { ok: true };
+    },
+    [hostStore, resetHostContext],
+  );
 
   const resetRepoContext = useCallback(
     (nextRepoId: string, jump: PendingJump | null) => {
@@ -1147,7 +1340,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
 
   useEffect(() => {
     const handleGlobalShortcuts = (event: KeyboardEvent) => {
-      if (pendingModal || casConflict || settingsOpen) {
+      if (pendingModal || casConflict || settingsOpen || hostManagerOpen) {
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -1209,6 +1402,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     casConflict,
     paletteOpen,
     settingsOpen,
+    hostManagerOpen,
     activeLens,
     boardExpanded,
     visiblePrdTasks,
@@ -1243,6 +1437,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSelect: () => setActiveLens("events"),
       },
       {
+        id: "action-hosts",
+        label: "Manage Host Profiles / Switch Host",
+        category: "Host",
+        onSelect: () => setHostManagerOpen(true),
+      },
+      {
         id: "action-settings",
         label: "Open Global Settings & Harnesses",
         category: "Preference",
@@ -1255,6 +1455,16 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSelect: toggleTheme,
       },
     ];
+    for (const host of hostStore.hosts) {
+      if (host.id !== activeHost.id) {
+        items.push({
+          id: `host-${host.id}`,
+          label: `Switch Host: ${host.label} (${host.baseUrl})`,
+          category: "Host",
+          onSelect: () => handleSelectHost(host.id),
+        });
+      }
+    }
     for (const repo of repositories) {
       items.push({
         id: `repo-${repo.id}`,
@@ -1291,6 +1501,9 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   }, [
     resolvedTheme,
     toggleTheme,
+    hostStore.hosts,
+    activeHost.id,
+    handleSelectHost,
     repositories,
     parsedSnapshot,
     handleSelectRepository,
@@ -1385,7 +1598,11 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   );
 
   const anyModalOpen =
-    pendingModal !== null || casConflict !== null || paletteOpen || settingsOpen;
+    pendingModal !== null ||
+    casConflict !== null ||
+    paletteOpen ||
+    settingsOpen ||
+    hostManagerOpen;
 
   const currentExecutionKey =
     selectedRepoId && taskInspection
@@ -1454,12 +1671,17 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   return (
     <div className="workbench-shell" data-theme={resolvedTheme}>
       <NavigationRail
+        hosts={hostStore.hosts}
+        activeHostId={activeHost.id}
+        activeHostHasToken={Boolean(activeHostToken)}
         repositories={repositories}
         selectedRepoId={selectedRepoId}
         activeLens={activeLens}
         inboxPendingCount={pendingCount}
         frontierStatus={frontier.status}
         theme={resolvedTheme}
+        onSelectHost={handleSelectHost}
+        onOpenHostManager={() => setHostManagerOpen(true)}
         onSelectInbox={() => {
           previewSeqRef.current += 1;
           setBoardExpanded(false);
@@ -1481,9 +1703,16 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         <header className="titlebar">
           <div className="titlebar-title">
             <span>{selectedRepo ? selectedRepo.label : "Anvil Workbench"}</span>
-            {catalog && <span className="titlebar-subtitle">{catalog.machine.label}</span>}
+            <span className="titlebar-subtitle">
+              {catalog ? `${activeHost.label} · ${catalog.machine.label}` : activeHost.label}
+            </span>
           </div>
           <div className="titlebar-actions">
+            {hostSettings?.llm_provider && (
+              <span className="mode-badge" title="Active host harness provider">
+                {hostSettings.llm_provider}
+              </span>
+            )}
             <button
               type="button"
               className="btn-secondary"
@@ -1561,16 +1790,29 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       />
 
       <SettingsModal
+        key={hostSwitchEpoch}
         open={settingsOpen}
         client={client}
         onClose={() => setSettingsOpen(false)}
         onSaved={(outcome) => {
+          setHostSettings(outcome.settings);
           setNoticeBanner(
             outcome.updated_keys.length > 0
               ? `Saved global settings (${outcome.updated_keys.join(", ")}).`
               : "Saved global settings.",
           );
         }}
+      />
+
+      <HostManagerModal
+        open={hostManagerOpen}
+        hosts={hostStore.hosts}
+        activeHostId={activeHost.id}
+        tokens={hostTokens}
+        onClose={() => setHostManagerOpen(false)}
+        onSelectHost={handleSelectHost}
+        onSaveHost={handleSaveHost}
+        onRemoveHost={handleRemoveHost}
       />
     </div>
   );

@@ -55,6 +55,8 @@ export function useFrontierEvents({
   factoryRef.current = createEventSource;
 
   useEffect(() => {
+    setLastEvent(null);
+    setLastEventAt(null);
     if (!enabled) {
       setStatus("idle");
       setReconnectAttempt(0);
