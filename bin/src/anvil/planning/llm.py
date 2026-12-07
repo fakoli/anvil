@@ -86,8 +86,10 @@ from anvil.planning.subscription import (
     SubscriptionError,
     claude_subscription_env,
     require_subscription,
+    run_agy,
     run_codex,
     subscription_env,
+    validate_agy_model,
 )
 
 if TYPE_CHECKING:
@@ -109,6 +111,7 @@ __all__ = [
     "BedrockProvider",
     "CustomEndpointProvider",
     "CodexSubscriptionProvider",
+    "AgySubscriptionProvider",
     "OpenAIResponsesProvider",
     "RecordedLLMProvider",
     "LLMProviderError",
@@ -898,6 +901,55 @@ class BedrockProvider:
 # ---------------------------------------------------------------------------
 # Astra providers — explicit subscription or API selection
 # ---------------------------------------------------------------------------
+
+
+class AgySubscriptionProvider:
+    """Single-shot planning through Antigravity's logged-in CLI subscription.
+
+    Drives ``agy --mode plan --sandbox`` over stream-json stdin/stdout with API
+    token env vars scrubbed so subscription billing cannot be bypassed.
+    """
+
+    def __init__(
+        self, *, model: str | None = None, reasoning_effort: ReasoningEffort = "medium",
+    ) -> None:
+        if model is not None:
+            try:
+                model = validate_agy_model(model)
+            except SubscriptionError as exc:
+                raise LLMProviderError(str(exc)) from exc
+        self._model = model
+        self._reasoning_effort = reasoning_effort
+        if reasoning_effort not in REASONING_EFFORTS:
+            raise LLMProviderError("Reasoning effort must be low, medium, high, xhigh, or max.")
+
+    def generate(
+        self, *, system: str, user: str, max_tokens: int = 4096, temperature: float = 0.0,
+    ) -> LLMResponse:
+        if temperature != 0.0 or type(max_tokens) is not int or max_tokens <= 0:
+            raise LLMProviderError(
+                "Antigravity requires a positive output target and default sampling."
+            )
+        try:
+            with tempfile.TemporaryDirectory(prefix="anvil-agy-") as scratch:
+                result = run_agy(
+                    user, cwd=Path(scratch), model=self._model,
+                    reasoning_effort=self._reasoning_effort,
+                    system=system + (
+                        "\nReturn only the completion. Do not use tools or ask questions. "
+                        f"Aim for at most {max_tokens} output tokens while completing the contract."
+                    ),
+                )
+        except SubscriptionError as exc:
+            raise LLMProviderError(str(exc)) from exc
+        try:
+            return LLMResponse(
+                text=result.text, input_tokens=result.input_tokens,
+                cached_input_tokens=result.cached_input_tokens, output_tokens=result.output_tokens,
+                model=self._model or "agy-default", finish_reason="completed",
+            )
+        except ValidationError as exc:
+            raise LLMProviderError(f"Antigravity response failed schema validation: {exc}") from exc
 
 
 class CodexSubscriptionProvider:

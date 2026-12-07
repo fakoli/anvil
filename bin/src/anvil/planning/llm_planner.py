@@ -56,6 +56,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from anvil.planning.llm import (
+    AgySubscriptionProvider,
     AnthropicProvider,
     BedrockProvider,
     ClaudeAgentSDKProvider,
@@ -183,7 +184,7 @@ def resolve_planner_provider(
     ):
         raise PlannerProviderUnavailable(
             f"API provider {chosen!r} requires explicit llm_allow_api: true. "
-            "Use agent-sdk or codex for subscription execution."
+            "Use agent-sdk, codex, or agy for subscription execution."
             + _ignored_keys_hint(config)
         )
 
@@ -199,6 +200,15 @@ def resolve_planner_provider(
     # `_build_agent_sdk` never raises at construction (the SDK/CLI import is
     # deferred to generate()), so the default path cannot land in the wrap.
     try:
+        if chosen == "agy":
+            model, tier = _resolve_model_args(config, model_override)
+            if not model and tier:
+                raise PlannerProviderUnavailable(
+                    "Claude tiers do not select an Antigravity model; set llm_model explicitly "
+                    "or clear llm_tier to use the default Antigravity subscription model."
+                )
+            effort = config.llm_reasoning_effort if config else "medium"
+            return AgySubscriptionProvider(model=model, reasoning_effort=effort), "agy"
         if chosen in ("codex", "openai"):
             model, tier = _resolve_model_args(config, model_override)
             if not model and tier:
