@@ -169,8 +169,9 @@ export function CasConfirmModal({
           ) : (
             <>
               <button
+                ref={!canRetryOver ? primaryRef : undefined}
                 type="button"
-                className="btn-secondary"
+                className={canRetryOver ? "btn-secondary" : "btn-primary"}
                 disabled={busy}
                 onClick={onAdoptServer}
               >

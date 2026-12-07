@@ -255,4 +255,135 @@ describe("Review & Evidence cockpit and preview-first Agentic Strip", () => {
       expect(screen.getByRole("button", { name: "Preview Continue" })).toBeTruthy();
     });
   });
+
+  it("excludes acceptance_invalidation markers and invalidated accepted reviews inside attempt_view.current.reviews", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/catalog")) {
+        return jsonResponse({
+          api_version: "2.0",
+          machine: { id: "local", kind: "local", label: "dev" },
+          repositories: [
+            {
+              id: REPO_ID,
+              label: "anvil",
+              project_id: "anvil-ui-v2",
+              expected_schema_version: 28,
+              native_writer: true,
+              writable: true,
+            },
+          ],
+          workflow: { enabled: true, actor: "operator", reason: null },
+          csrf_token: "csrf-cockpit-2",
+        });
+      }
+      if (url.endsWith("/api/v2/inbox")) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          summary: {
+            repositories_total: 1,
+            repositories_ok: 1,
+            repositories_failed: 0,
+            needs_review_count: 0,
+            decision_count: 0,
+          },
+          tasks: [],
+          decisions: [],
+          repository_errors: [],
+        });
+      }
+      if (url.includes(`/repositories/${REPO_ID}/snapshot`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          machine: { id: "local", kind: "local", label: "dev" },
+          repository: {
+            id: REPO_ID,
+            label: "anvil",
+            project_id: "anvil-ui-v2",
+            expected_schema_version: 28,
+            native_writer: true,
+            writable: true,
+          },
+          snapshot: {
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Main", status: "approved" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "T002" },
+                  local_id: "T002",
+                  prd_ref: { prd_id: "default" },
+                  title: "Invalidated task",
+                  status: "needs_review",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: [],
+                },
+              ],
+            },
+          },
+          task_revisions: { "default:T002": 1 },
+          task_editability: {},
+          workflow: { enabled: true, versions: {}, actions: {} },
+        });
+      }
+      if (url.endsWith(`/tasks/default/T002/inspection`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_ID,
+          prd_id: "default",
+          task_id: "T002",
+          stored_task_id: "T002",
+          revision: 1,
+          editable: false,
+          task: {
+            id: "T002",
+            title: "Invalidated task",
+            status: "needs_review",
+            priority: "high",
+            description: "Desc",
+            updated_at: "2026-12-07T15:00:00Z",
+          },
+          actions: [],
+          execution: {},
+          evidence: null,
+          attempt_view: {
+            current: {
+              reviews: [
+                {
+                  event_id: "EV-ACC-1",
+                  reviewed_by: "stale-accepter",
+                  angle: "Correctness",
+                  decision: "accepted",
+                  reason: "Accepted before invalidation",
+                },
+                {
+                  kind: "acceptance_invalidation",
+                  reviewed_by: "reopener",
+                  decision: "rejected",
+                  invalidation: { accepted_event_id: "EV-ACC-1" },
+                },
+              ],
+            },
+          },
+          evidence_preflight: {},
+          reviews: [],
+          git_diff: { available: false, files_changed_count: 0 },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    const client = new AnvilApiClient({ fetchImpl: fetchMock });
+    render(<App client={client} createEventSource={passiveSource} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /T002/ }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Review & Evidence" }));
+
+    expect(screen.getByText("Adversarial Review Gate (0/3 PASS)")).toBeTruthy();
+    expect(screen.queryByText("stale-accepter")).toBeNull();
+    expect(screen.queryByText("reopener")).toBeNull();
+  });
 });

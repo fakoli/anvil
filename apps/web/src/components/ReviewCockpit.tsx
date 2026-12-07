@@ -73,11 +73,22 @@ export function ReviewCockpit({
   onRequestAction,
 }: ReviewCockpitProps) {
   const attemptCurrent = asRecord(attemptView?.current);
-  const currentReviews = Array.isArray(attemptCurrent?.reviews)
+  const rawCurrentReviews = Array.isArray(attemptCurrent?.reviews)
     ? attemptCurrent.reviews
         .map(asRecord)
         .filter((r): r is Record<string, unknown> => r !== null)
-    : reviews.filter((item) => asString(item.kind) !== "acceptance_invalidation");
+    : reviews;
+  const invalidatedAcceptedIds = new Set(
+    rawCurrentReviews
+      .filter((item) => asString(item.kind) === "acceptance_invalidation")
+      .map((item) => asString(asRecord(item.invalidation)?.accepted_event_id))
+      .filter((id) => id.length > 0),
+  );
+  const currentReviews = rawCurrentReviews.filter(
+    (item) =>
+      asString(item.kind) !== "acceptance_invalidation" &&
+      !invalidatedAcceptedIds.has(asString(item.event_id)),
+  );
 
   const passCount = currentReviews.filter((item) => isPassVerdict(extractVerdict(item))).length;
 

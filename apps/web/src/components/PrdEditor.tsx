@@ -96,7 +96,7 @@ export function PrdEditor({
       },
     });
     return () => onRegisterCasHandlers(null);
-  }, [markdown, discardDraft, markSavedRevision, onRegisterCasHandlers]);
+  }, [markdown, markSavedRevision, onRegisterCasHandlers]);
 
   useEffect(() => {
     if (shortcutDisabled) {

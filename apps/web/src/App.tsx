@@ -518,6 +518,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     casLatestTaskRef.current = null;
     casLatestPrdRef.current = null;
     setSavingRevision(false);
+    setCasLoading(false);
     setCasConflict(null);
     setNoticeBanner(null);
     setSelectedPrdId(prdId);
@@ -558,6 +559,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         casEpochRef.current += 1;
         savingRevisionRef.current = false;
         setSavingRevision(false);
+        setCasLoading(false);
         setCasConflict(null);
         setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
         setSelectedPrdId(prdId);
@@ -580,6 +582,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         casEpochRef.current += 1;
         savingRevisionRef.current = false;
         setSavingRevision(false);
+        setCasLoading(false);
         setCasConflict(null);
         setErrors((prev) => (prev.right === undefined ? prev : { ...prev, right: undefined }));
         setSelectedPrdId(prdId);
