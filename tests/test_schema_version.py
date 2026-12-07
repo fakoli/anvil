@@ -44,7 +44,7 @@ def _init(tmp_path: Path) -> None:
 def test_get_schema_version_matches_constant() -> None:
     """The public accessor returns the current SCHEMA_VERSION constant."""
     assert get_schema_version() == SCHEMA_VERSION
-    assert get_schema_version() == 27
+    assert get_schema_version() == 28
 
 
 def test_backend_get_schema_version_matches_constant(tmp_path: Path) -> None:
@@ -103,7 +103,7 @@ def test_v19_migration_adds_nullable_task_and_bundle_git_metadata(
     )
     migrated.initialize()
     try:
-        assert migrated.get_schema_version() == 27
+        assert migrated.get_schema_version() == 28
         conn = migrated._require_conn()  # noqa: SLF001
         for table in ("claims", "bundle_claims"):
             columns = {
@@ -150,7 +150,7 @@ def test_v21_migration_adds_nullable_root_set_claim_binding(
     )
     migrated.initialize()
     try:
-        assert migrated.get_schema_version() == SCHEMA_VERSION == 27
+        assert migrated.get_schema_version() == SCHEMA_VERSION == 28
         columns = {
             row[1]
             for row in migrated._require_conn().execute("PRAGMA table_info(claims)")  # noqa: SLF001
@@ -239,7 +239,7 @@ def test_v26_migration_adds_nullable_observed_files(
     )
     migrated.initialize()
     try:
-        assert migrated.get_schema_version() == SCHEMA_VERSION == 27
+        assert migrated.get_schema_version() == SCHEMA_VERSION == 28
         columns = {
             row[1]
             for row in migrated._require_conn().execute("PRAGMA table_info(evidence)")  # noqa: SLF001
@@ -253,6 +253,65 @@ def test_v26_migration_adds_nullable_observed_files(
         assert supporting_evidence_digest(ev) == domain_separated_sha256(
             b"anvil.task-review-evidence.v1\0", pre_v27_payload
         )
+    finally:
+        migrated.close()
+
+
+def test_v27_migration_adds_task_revision_and_preserves_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The additive v27->v28 migration adds tasks.revision and preserves unrevised digests."""
+    import sqlite3
+
+    from anvil.cli._helpers import _resolve_project_dir
+    from anvil.clock import SystemClock
+    from anvil.state.models import task_snapshot_revision
+    from anvil.state.sqlite import SqliteBackend
+
+    state_dir = _setup_cli_project(tmp_path, monkeypatch, num_tasks=1)
+    db_path = state_dir / "state.db"
+    events_path = state_dir / "events.jsonl"
+    before_backend = SqliteBackend(
+        db_path=str(db_path),
+        events_path=str(events_path),
+        clock=SystemClock(),
+        project_root=_resolve_project_dir(tmp_path),
+    )
+    before_backend.initialize()
+    try:
+        before_task = before_backend.get_task("T001")
+        assert before_task is not None
+        expected_digest = task_snapshot_revision(before_task)
+    finally:
+        before_backend.close()
+
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("ALTER TABLE tasks DROP COLUMN revision")
+        conn.execute("PRAGMA user_version = 27")
+        conn.commit()
+    finally:
+        conn.close()
+
+    migrated = SqliteBackend(
+        db_path=str(db_path),
+        events_path=str(events_path),
+        clock=SystemClock(),
+        project_root=_resolve_project_dir(tmp_path),
+    )
+    migrated.initialize()
+    try:
+        assert migrated.get_schema_version() == SCHEMA_VERSION == 28
+        columns = {
+            row[1]
+            for row in migrated._require_conn().execute("PRAGMA table_info(tasks)")  # noqa: SLF001
+        }
+        assert "revision" in columns
+        task = migrated.get_task("T001")
+        assert task is not None
+        assert task.revision == 1
+        assert "revision" not in task.model_dump(mode="json")
+        assert task_snapshot_revision(task) == expected_digest
     finally:
         migrated.close()
 

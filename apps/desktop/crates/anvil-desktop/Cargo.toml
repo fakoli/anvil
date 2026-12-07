@@ -1,0 +1,29 @@
+[package]
+name = "anvil-desktop"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.95"
+license.workspace = true
+description = "Native GPUI desktop workbench for Anvil State"
+
+[features]
+default = []
+linux-gui = ["dep:gpui_linux", "gpui_linux/wayland", "gpui_linux/x11"]
+
+[dependencies]
+anvil-client = { path = "../anvil-client" }
+async-channel = "2"
+gpui = { package = "gpui-ce", version = "0.3.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", features = ["font-kit"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+gpui_linux = { package = "gpui_ce_linux", version = "0.3.0", optional = true }
+
+[dev-dependencies]
+gpui = { package = "gpui-ce", version = "0.3.0", default-features = false, features = ["test-support"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }

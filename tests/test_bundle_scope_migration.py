@@ -39,7 +39,7 @@ def test_new_database_persists_winning_claim_scope_and_replays_it(tmp_path):
     try:
         assert claimed.expected_scope_digest == digest
         connection = backend._require_conn()
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 27
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 28
         column = next(
             row for row in connection.execute("PRAGMA table_info(bundle_claims)")
             if row[1] == "expected_scope_digest"
@@ -82,7 +82,7 @@ def test_supported_upgrade_preserves_legacy_claims_and_authoritative_log(tmp_pat
         assert migrated.expected_scope_digest is None
         assert migrated.model_dump(mode="json", exclude={"expected_scope_digest"}) == original_claim
         connection = backend._require_conn()
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 27
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 28
         assert "closure" in {row[1] for row in connection.execute("PRAGMA table_info(tasks)")}
         assert [tuple(row) for row in connection.execute("SELECT * FROM claims ORDER BY id")] == original_members
         assert [tuple(row) for row in connection.execute("SELECT * FROM events ORDER BY rowid")] == original_events

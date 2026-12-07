@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import unicodedata
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -56,7 +57,9 @@ from anvil.state.models import (
     ReviewDecision,
     RootSetClaimBinding,
     TaskClosure,
+    TaskPriority,
     TaskRejectionProvenance,
+    TaskStatus,
 )
 from anvil.timing_receipts import CommandTimingReceipt
 
@@ -531,6 +534,9 @@ class TaskCreatedPayload(BaseModel):
     # Task.model_validate like scores/verification.
     claims: list[Any] | None = None
     parent_task_id: str | None = None
+    # Accepted on re-upserts from Task.model_dump() when revision >= 2;
+    # _check_task_created refuses revision > 1 for brand-new tasks.
+    revision: StrictInt | None = Field(default=None, ge=1, le=(2**63) - 1)
     created_at: str = ""
     updated_at: str = ""
 
@@ -729,6 +735,147 @@ class TaskClosedPayload(BaseModel):
     expected_status: str
     expected_updated_at: datetime.datetime
     closure: TaskClosure
+
+
+_WIRE_INT64_MAX = (2**63) - 1
+_ALLOWED_FORMAT_CHARS = frozenset({"\u200c", "\u200d"})
+_ALLOWED_MULTILINE_CONTROLS = frozenset({"\n", "\r", "\t"})
+
+
+def _validate_revision_text(
+    value: str,
+    *,
+    field_name: str,
+    max_utf8_bytes: int,
+    multiline: bool,
+    require_non_blank: bool,
+) -> None:
+    """Validate bounded UTF-8 text and reject control/bidi/surrogate chars."""
+    if require_non_blank and not value.strip():
+        raise ValueError(f"{field_name} must be non-empty")
+    if len(value) > max_utf8_bytes:
+        raise ValueError(f"{field_name} exceeds {max_utf8_bytes} UTF-8 bytes")
+    for ch in value:
+        cat = unicodedata.category(ch)
+        if cat in {"Cs", "Zl", "Zp"}:
+            raise ValueError(f"{field_name} contains forbidden Unicode control/surrogate")
+        if cat == "Cf" and ch not in _ALLOWED_FORMAT_CHARS:
+            raise ValueError(f"{field_name} contains forbidden format character")
+        if cat == "Cc" and (not multiline or ch not in _ALLOWED_MULTILINE_CONTROLS):
+            raise ValueError(f"{field_name} contains forbidden control character")
+    encoded = value.encode("utf-8")
+    if len(encoded) > max_utf8_bytes:
+        raise ValueError(f"{field_name} exceeds {max_utf8_bytes} UTF-8 bytes")
+
+
+class TaskRevisedPayload(BaseModel):
+    """Append-only CAS task specification revision (v28+)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task_id: StrictStr = Field(min_length=1, max_length=256)
+    expected_revision: StrictInt = Field(ge=1, le=_WIRE_INT64_MAX)
+    expected_status: TaskStatus
+    expected_updated_at: datetime.datetime
+    revision: StrictInt = Field(ge=2, le=_WIRE_INT64_MAX)
+    title: StrictStr | None = Field(default=None, min_length=1, max_length=512)
+    description: StrictStr | None = Field(default=None, max_length=65_536)
+    priority: TaskPriority | None = None
+    acceptance_criteria: list[StrictStr] | None = Field(default=None, max_length=256)
+    verification_commands: list[StrictStr] | None = Field(default=None, max_length=64)
+    likely_files: list[StrictStr] | None = Field(default=None, max_length=256)
+    note: StrictStr | None = Field(default=None, max_length=4096)
+
+    @field_validator("expected_updated_at", mode="after")
+    @classmethod
+    def _normalize_expected_updated_at(
+        cls, value: datetime.datetime
+    ) -> datetime.datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("expected_updated_at must be timezone-aware UTC")
+        return value.astimezone(datetime.UTC)
+
+    @model_validator(mode="after")
+    def _validate_revision_fields(self) -> TaskRevisedPayload:
+        if self.revision != self.expected_revision + 1:
+            raise ValueError("revision must equal expected_revision + 1")
+        if all(
+            value is None
+            for value in (
+                self.title,
+                self.description,
+                self.priority,
+                self.acceptance_criteria,
+                self.verification_commands,
+                self.likely_files,
+            )
+        ):
+            raise ValueError("task.revised must modify at least one task field")
+        _validate_revision_text(
+            self.task_id,
+            field_name="task_id",
+            max_utf8_bytes=256,
+            multiline=False,
+            require_non_blank=True,
+        )
+        if self.title is not None:
+            _validate_revision_text(
+                self.title,
+                field_name="title",
+                max_utf8_bytes=512,
+                multiline=False,
+                require_non_blank=True,
+            )
+        if self.description is not None:
+            _validate_revision_text(
+                self.description,
+                field_name="description",
+                max_utf8_bytes=65_536,
+                multiline=True,
+                require_non_blank=False,
+            )
+        if self.note is not None:
+            _validate_revision_text(
+                self.note,
+                field_name="note",
+                max_utf8_bytes=4096,
+                multiline=True,
+                require_non_blank=False,
+            )
+        if self.acceptance_criteria is not None:
+            total_criteria_bytes = 0
+            for item in self.acceptance_criteria:
+                _validate_revision_text(
+                    item,
+                    field_name="acceptance_criteria",
+                    max_utf8_bytes=4096,
+                    multiline=True,
+                    require_non_blank=True,
+                )
+                total_criteria_bytes += len(item.encode("utf-8"))
+            if total_criteria_bytes > 65_536:
+                raise ValueError("acceptance_criteria total exceeds 65536 UTF-8 bytes")
+        if self.verification_commands is not None:
+            if len(set(self.verification_commands)) != len(self.verification_commands):
+                raise ValueError("verification_commands must not contain duplicate entries")
+            for item in self.verification_commands:
+                _validate_revision_text(
+                    item,
+                    field_name="verification_commands",
+                    max_utf8_bytes=4000,
+                    multiline=False,
+                    require_non_blank=True,
+                )
+        if self.likely_files is not None:
+            for item in self.likely_files:
+                _validate_revision_text(
+                    item,
+                    field_name="likely_files",
+                    max_utf8_bytes=4096,
+                    multiline=False,
+                    require_non_blank=True,
+                )
+        return self
 
 
 class TaskDeletedPayload(BaseModel):
@@ -2243,6 +2390,7 @@ __all__ = [
     "TaskDependencyEditPayload",
     "TaskDeletedPayload",
     "TaskExpandedPayload",
+    "TaskRevisedPayload",
     "TaskScoredPayload",
     "TaskStatusChangedPayload",
     "TaskSyncedFromRemotePayload",

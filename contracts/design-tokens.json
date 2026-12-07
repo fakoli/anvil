@@ -1,0 +1,424 @@
+{
+  "schema_version": "1.0",
+  "default_dark_theme": "forge_dark",
+  "default_light_theme": "drafting_table",
+  "layout_px": {
+    "rail_width": 224,
+    "left_pane_default_percent": 47,
+    "left_pane_min_width": 320,
+    "right_pane_min_width": 360,
+    "titlebar_height": 42
+  },
+  "spacing_px": {
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 20,
+    "2xl": 24
+  },
+  "typography_px": {
+    "xs": 12,
+    "sm": 12,
+    "base": 13,
+    "md": 14,
+    "lg": 16,
+    "xl": 20
+  },
+  "themes": {
+    "forge_dark": {
+      "id": "forge_dark",
+      "label": "Forge Dark",
+      "appearance": "dark",
+      "radius_px": 6,
+      "fonts": {
+        "sans": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"Inter\", system-ui, sans-serif",
+        "heading": "-apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"Inter\", system-ui, sans-serif",
+        "mono": "\"SF Mono\", \"JetBrains Mono\", ui-monospace, Menlo, monospace"
+      },
+      "shadows": {
+        "card": "0 1px 2px rgba(0, 0, 0, 0.35)",
+        "modal": "0 24px 64px rgba(0, 0, 0, 0.65)"
+      },
+      "colors": {
+        "bg_app": {
+          "hex": "#0c0e12",
+          "alpha": 1.0,
+          "css": "#0c0e12",
+          "rgba_u32": "0x0c0e12ff"
+        },
+        "bg_rail": {
+          "hex": "#101318",
+          "alpha": 1.0,
+          "css": "#101318",
+          "rgba_u32": "0x101318ff"
+        },
+        "bg_pane": {
+          "hex": "#13171d",
+          "alpha": 1.0,
+          "css": "#13171d",
+          "rgba_u32": "0x13171dff"
+        },
+        "bg_card": {
+          "hex": "#181d25",
+          "alpha": 1.0,
+          "css": "#181d25",
+          "rgba_u32": "0x181d25ff"
+        },
+        "bg_elevated": {
+          "hex": "#1e242e",
+          "alpha": 1.0,
+          "css": "#1e242e",
+          "rgba_u32": "0x1e242eff"
+        },
+        "bg_hover": {
+          "hex": "#232a36",
+          "alpha": 1.0,
+          "css": "#232a36",
+          "rgba_u32": "0x232a36ff"
+        },
+        "bg_input": {
+          "hex": "#0f1217",
+          "alpha": 1.0,
+          "css": "#0f1217",
+          "rgba_u32": "0x0f1217ff"
+        },
+        "border_subtle": {
+          "hex": "#252c38",
+          "alpha": 1.0,
+          "css": "#252c38",
+          "rgba_u32": "0x252c38ff"
+        },
+        "border_strong": {
+          "hex": "#374151",
+          "alpha": 1.0,
+          "css": "#374151",
+          "rgba_u32": "0x374151ff"
+        },
+        "ink_primary": {
+          "hex": "#eef2f6",
+          "alpha": 1.0,
+          "css": "#eef2f6",
+          "rgba_u32": "0xeef2f6ff"
+        },
+        "ink_secondary": {
+          "hex": "#b4becb",
+          "alpha": 1.0,
+          "css": "#b4becb",
+          "rgba_u32": "0xb4becbff"
+        },
+        "ink_muted": {
+          "hex": "#8893a4",
+          "alpha": 1.0,
+          "css": "#8893a4",
+          "rgba_u32": "0x8893a4ff"
+        },
+        "accent": {
+          "hex": "#e5853b",
+          "alpha": 1.0,
+          "css": "#e5853b",
+          "rgba_u32": "0xe5853bff"
+        },
+        "accent_fg": {
+          "hex": "#140b03",
+          "alpha": 1.0,
+          "css": "#140b03",
+          "rgba_u32": "0x140b03ff"
+        },
+        "accent_soft": {
+          "hex": "#e5853b",
+          "alpha": 0.14,
+          "css": "rgba(229, 133, 59, 0.14)",
+          "rgba_u32": "0xe5853b24"
+        },
+        "status_pass": {
+          "hex": "#34d399",
+          "alpha": 1.0,
+          "css": "#34d399",
+          "rgba_u32": "0x34d399ff"
+        },
+        "status_pass_bg": {
+          "hex": "#34d399",
+          "alpha": 0.13,
+          "css": "rgba(52, 211, 153, 0.13)",
+          "rgba_u32": "0x34d39921"
+        },
+        "status_pass_fg": {
+          "hex": "#0b0d11",
+          "alpha": 1.0,
+          "css": "#0b0d11",
+          "rgba_u32": "0x0b0d11ff"
+        },
+        "status_warn": {
+          "hex": "#fbbf24",
+          "alpha": 1.0,
+          "css": "#fbbf24",
+          "rgba_u32": "0xfbbf24ff"
+        },
+        "status_warn_bg": {
+          "hex": "#fbbf24",
+          "alpha": 0.13,
+          "css": "rgba(251, 191, 36, 0.13)",
+          "rgba_u32": "0xfbbf2421"
+        },
+        "status_danger": {
+          "hex": "#f87171",
+          "alpha": 1.0,
+          "css": "#f87171",
+          "rgba_u32": "0xf87171ff"
+        },
+        "status_danger_bg": {
+          "hex": "#f87171",
+          "alpha": 0.14,
+          "css": "rgba(248, 113, 113, 0.14)",
+          "rgba_u32": "0xf8717124"
+        },
+        "status_review": {
+          "hex": "#a78bfa",
+          "alpha": 1.0,
+          "css": "#a78bfa",
+          "rgba_u32": "0xa78bfaff"
+        },
+        "status_review_bg": {
+          "hex": "#a78bfa",
+          "alpha": 0.14,
+          "css": "rgba(167, 139, 250, 0.14)",
+          "rgba_u32": "0xa78bfa24"
+        },
+        "status_active": {
+          "hex": "#60a5fa",
+          "alpha": 1.0,
+          "css": "#60a5fa",
+          "rgba_u32": "0x60a5faff"
+        },
+        "status_active_bg": {
+          "hex": "#60a5fa",
+          "alpha": 0.14,
+          "css": "rgba(96, 165, 250, 0.14)",
+          "rgba_u32": "0x60a5fa24"
+        },
+        "diff_add_bg": {
+          "hex": "#34d399",
+          "alpha": 0.11,
+          "css": "rgba(52, 211, 153, 0.11)",
+          "rgba_u32": "0x34d3991c"
+        },
+        "diff_add_ink": {
+          "hex": "#6ee7b7",
+          "alpha": 1.0,
+          "css": "#6ee7b7",
+          "rgba_u32": "0x6ee7b7ff"
+        },
+        "diff_del_bg": {
+          "hex": "#f87171",
+          "alpha": 0.11,
+          "css": "rgba(248, 113, 113, 0.11)",
+          "rgba_u32": "0xf871711c"
+        },
+        "diff_del_ink": {
+          "hex": "#fca5a5",
+          "alpha": 1.0,
+          "css": "#fca5a5",
+          "rgba_u32": "0xfca5a5ff"
+        }
+      }
+    },
+    "drafting_table": {
+      "id": "drafting_table",
+      "label": "Drafting Table",
+      "appearance": "light",
+      "radius_px": 7,
+      "fonts": {
+        "sans": "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", system-ui, sans-serif",
+        "heading": "Georgia, \"Iowan Old Style\", \"New York\", serif",
+        "mono": "\"SF Mono\", ui-monospace, Menlo, monospace"
+      },
+      "shadows": {
+        "card": "0 1px 2px rgba(23, 51, 45, 0.06)",
+        "modal": "0 24px 60px rgba(23, 51, 45, 0.24)"
+      },
+      "colors": {
+        "bg_app": {
+          "hex": "#efede5",
+          "alpha": 1.0,
+          "css": "#efede5",
+          "rgba_u32": "0xefede5ff"
+        },
+        "bg_rail": {
+          "hex": "#e7e4d9",
+          "alpha": 1.0,
+          "css": "#e7e4d9",
+          "rgba_u32": "0xe7e4d9ff"
+        },
+        "bg_pane": {
+          "hex": "#f7f5ee",
+          "alpha": 1.0,
+          "css": "#f7f5ee",
+          "rgba_u32": "0xf7f5eeff"
+        },
+        "bg_card": {
+          "hex": "#ffffff",
+          "alpha": 1.0,
+          "css": "#ffffff",
+          "rgba_u32": "0xffffffff"
+        },
+        "bg_elevated": {
+          "hex": "#ffffff",
+          "alpha": 1.0,
+          "css": "#ffffff",
+          "rgba_u32": "0xffffffff"
+        },
+        "bg_hover": {
+          "hex": "#eae6da",
+          "alpha": 1.0,
+          "css": "#eae6da",
+          "rgba_u32": "0xeae6daff"
+        },
+        "bg_input": {
+          "hex": "#fcfbf7",
+          "alpha": 1.0,
+          "css": "#fcfbf7",
+          "rgba_u32": "0xfcfbf7ff"
+        },
+        "border_subtle": {
+          "hex": "#d3cec0",
+          "alpha": 1.0,
+          "css": "#d3cec0",
+          "rgba_u32": "0xd3cec0ff"
+        },
+        "border_strong": {
+          "hex": "#9fb0a8",
+          "alpha": 1.0,
+          "css": "#9fb0a8",
+          "rgba_u32": "0x9fb0a8ff"
+        },
+        "ink_primary": {
+          "hex": "#17332d",
+          "alpha": 1.0,
+          "css": "#17332d",
+          "rgba_u32": "0x17332dff"
+        },
+        "ink_secondary": {
+          "hex": "#34524a",
+          "alpha": 1.0,
+          "css": "#34524a",
+          "rgba_u32": "0x34524aff"
+        },
+        "ink_muted": {
+          "hex": "#4d655e",
+          "alpha": 1.0,
+          "css": "#4d655e",
+          "rgba_u32": "0x4d655eff"
+        },
+        "accent": {
+          "hex": "#a63a1c",
+          "alpha": 1.0,
+          "css": "#a63a1c",
+          "rgba_u32": "0xa63a1cff"
+        },
+        "accent_fg": {
+          "hex": "#ffffff",
+          "alpha": 1.0,
+          "css": "#ffffff",
+          "rgba_u32": "0xffffffff"
+        },
+        "accent_soft": {
+          "hex": "#a63a1c",
+          "alpha": 0.12,
+          "css": "rgba(166, 58, 28, 0.12)",
+          "rgba_u32": "0xa63a1c1f"
+        },
+        "status_pass": {
+          "hex": "#1b6b50",
+          "alpha": 1.0,
+          "css": "#1b6b50",
+          "rgba_u32": "0x1b6b50ff"
+        },
+        "status_pass_bg": {
+          "hex": "#1b6b50",
+          "alpha": 0.12,
+          "css": "rgba(27, 107, 80, 0.12)",
+          "rgba_u32": "0x1b6b501f"
+        },
+        "status_pass_fg": {
+          "hex": "#f7f5ee",
+          "alpha": 1.0,
+          "css": "#f7f5ee",
+          "rgba_u32": "0xf7f5eeff"
+        },
+        "status_warn": {
+          "hex": "#8b5004",
+          "alpha": 1.0,
+          "css": "#8b5004",
+          "rgba_u32": "0x8b5004ff"
+        },
+        "status_warn_bg": {
+          "hex": "#8b5004",
+          "alpha": 0.12,
+          "css": "rgba(139, 80, 4, 0.12)",
+          "rgba_u32": "0x8b50041f"
+        },
+        "status_danger": {
+          "hex": "#a62c22",
+          "alpha": 1.0,
+          "css": "#a62c22",
+          "rgba_u32": "0xa62c22ff"
+        },
+        "status_danger_bg": {
+          "hex": "#a62c22",
+          "alpha": 0.12,
+          "css": "rgba(166, 44, 34, 0.12)",
+          "rgba_u32": "0xa62c221f"
+        },
+        "status_review": {
+          "hex": "#634696",
+          "alpha": 1.0,
+          "css": "#634696",
+          "rgba_u32": "0x634696ff"
+        },
+        "status_review_bg": {
+          "hex": "#634696",
+          "alpha": 0.12,
+          "css": "rgba(99, 70, 150, 0.12)",
+          "rgba_u32": "0x6346961f"
+        },
+        "status_active": {
+          "hex": "#275d8c",
+          "alpha": 1.0,
+          "css": "#275d8c",
+          "rgba_u32": "0x275d8cff"
+        },
+        "status_active_bg": {
+          "hex": "#275d8c",
+          "alpha": 0.12,
+          "css": "rgba(39, 93, 140, 0.12)",
+          "rgba_u32": "0x275d8c1f"
+        },
+        "diff_add_bg": {
+          "hex": "#1b6b50",
+          "alpha": 0.1,
+          "css": "rgba(27, 107, 80, 0.1)",
+          "rgba_u32": "0x1b6b501a"
+        },
+        "diff_add_ink": {
+          "hex": "#14533d",
+          "alpha": 1.0,
+          "css": "#14533d",
+          "rgba_u32": "0x14533dff"
+        },
+        "diff_del_bg": {
+          "hex": "#a62c22",
+          "alpha": 0.1,
+          "css": "rgba(166, 44, 34, 0.1)",
+          "rgba_u32": "0xa62c221a"
+        },
+        "diff_del_ink": {
+          "hex": "#8a1f17",
+          "alpha": 1.0,
+          "css": "#8a1f17",
+          "rgba_u32": "0x8a1f17ff"
+        }
+      }
+    }
+  }
+}

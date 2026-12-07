@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from anvil.actors import canonicalize_new_actor
+from pydantic import ValidationError
+
+from anvil.actors import ActorIdentityError, canonicalize_new_actor
+from anvil.clock import Clock
 from anvil.state.backend import Backend, EventRejected, TransactionAborted
 from anvil.state.models import (
     TERMINAL_TASK_STATUSES,
@@ -13,9 +16,14 @@ from anvil.state.models import (
     EventDraft,
     Task,
     TaskClosure,
+    TaskPriority,
     TaskStatus,
 )
-from anvil.state.payloads import TaskClosedPayload, TaskTransitionedPayload
+from anvil.state.payloads import (
+    TaskClosedPayload,
+    TaskRevisedPayload,
+    TaskTransitionedPayload,
+)
 from anvil.state.transitions import (
     TransitionError,
     task_drafted_to_reviewed,
@@ -112,5 +120,63 @@ def transition_task(
     if task is None:
         raise TransactionAborted(
             "task disappeared after transition append; the event may already be durable"
+        )
+    return task
+
+
+def revise_task(
+    backend: Backend,
+    task_id: str,
+    actor: str,
+    *,
+    expected_revision: int,
+    expected_status: TaskStatus | str,
+    expected_updated_at: str | datetime,
+    title: str | None = None,
+    description: str | None = None,
+    priority: TaskPriority | str | None = None,
+    acceptance_criteria: list[str] | None = None,
+    verification_commands: list[str] | None = None,
+    likely_files: list[str] | None = None,
+    note: str | None = None,
+    clock: Clock | None = None,
+) -> Task:
+    """Append one CAS-checked task.revised specification update."""
+    try:
+        actor = canonicalize_new_actor(actor)
+        active_clock = clock or getattr(backend, "_clock", None)
+        now = active_clock.now() if active_clock is not None else datetime.now(UTC)
+        payload = TaskRevisedPayload.model_validate(
+            {
+                "task_id": task_id,
+                "expected_revision": expected_revision,
+                "expected_status": expected_status,
+                "expected_updated_at": expected_updated_at,
+                "revision": expected_revision + 1,
+                "title": title,
+                "description": description,
+                "priority": priority,
+                "acceptance_criteria": acceptance_criteria,
+                "verification_commands": verification_commands,
+                "likely_files": likely_files,
+                "note": note,
+            }
+        )
+    except (ActorIdentityError, ValidationError, TypeError) as exc:
+        raise EventRejected(f"task revision invalid: {exc}") from exc
+    backend.append(
+        EventDraft(
+            timestamp=now,
+            actor=actor,
+            action="task.revised",
+            target_kind="task",
+            target_id=task_id,
+            payload_json=payload.model_dump(mode="json"),
+        )
+    )
+    task = backend.get_task(task_id)
+    if task is None:
+        raise TransactionAborted(
+            "task disappeared after revision append; the event may already be durable"
         )
     return task

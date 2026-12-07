@@ -1,0 +1,422 @@
+/* Generated from contracts/api-v2.openapi.json — do not edit manually. */
+
+export const API_V2_DEFAULT_BASE_URL = "http://127.0.0.1:8780" as const;
+export const API_V2_VERSION = "2.0" as const;
+
+export interface ActionConfirmation {
+  confirmed: true;
+  duplicate_of?: string | null;
+  preview_id: string;
+  reason?: string | null;
+  resolution?: "duplicate" | "cancelled" | "wont_do" | "obsolete" | "cannot_reproduce" | null;
+}
+
+export interface ActionOutcomeV2 {
+  ok?: true;
+}
+
+export interface ApiV2ErrorDetail {
+  code: string;
+  message: string;
+}
+
+export interface ApiV2ErrorEnvelope {
+  error: ApiV2ErrorDetail;
+  ok?: false;
+}
+
+export interface BundleClaimConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface BundleClaimOutcomeV2 {
+  bundle_id: string;
+  ok?: true;
+}
+
+export interface BundleClaimPreviewRequestV2 {
+  bundle_id?: string | null;
+}
+
+export interface BundlesResponseV2 {
+  api_version?: "2.0";
+  pagination: Record<string, unknown>;
+  plans: Record<string, unknown>[];
+  prd_id?: string | null;
+  project_id: string;
+  repository_id: string;
+  truncated: boolean;
+}
+
+export interface CatalogResponseV2 {
+  api_version?: "2.0";
+  csrf_token?: string | null;
+  machine: MachineIdentityV2;
+  repositories: RepositorySummaryV2[];
+  workflow: CatalogWorkflowV2;
+}
+
+export interface CatalogWorkflowV2 {
+  actor?: string | null;
+  enabled: boolean;
+  reason?: string | null;
+}
+
+export interface ExecutionConfirmation {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface ExecutionContinuation {
+  prior_run_id?: string | null;
+  reason: string;
+  state?: "unavailable" | "requires_preview" | "unknown";
+}
+
+export interface ExecutionOptions {
+  model?: string | null;
+  provider?: string | null;
+  thinking?: string | null;
+}
+
+export interface ExecutionPreviewRequest {
+  operation: "run" | "continue";
+  options?: ExecutionOptions;
+  prd_id: string;
+  prior_inspection_id?: string | null;
+  task_id: string;
+  task_version: string;
+  wall_seconds?: number;
+}
+
+export interface ExecutionPreviewResponseV2 {
+  details: string[];
+  inspection_id: string;
+  operation: "run" | "continue" | "metadata";
+  options?: ExecutionOptions;
+  preview_id: string;
+  requires_confirmation?: true;
+  title: string;
+}
+
+export interface ExecutionStatusResponseV2 {
+  acceptance?: "not_granted";
+  continuation: ExecutionContinuation;
+  dispatch_state?: "unconsumed" | "consumed" | "unknown";
+  inspection_id: string;
+  local_children_stopped?: boolean | null;
+  operation: "run" | "continue" | "metadata";
+  run_id?: string | null;
+  state: "unconsumed" | "unknown" | "dispatched" | "running_or_interrupted" | "reconciliation_required" | "needs_review" | "failed_stopped" | "capabilities_ready";
+  task_id?: string | null;
+}
+
+export interface FrontierEventV2 {
+  api_version?: "2.0";
+  observed_at: string;
+  repositories: FrontierRepoStateV2[];
+}
+
+export interface FrontierRepoStateV2 {
+  available: boolean;
+  event_count?: number | null;
+  frontier_sha256?: string | null;
+  repository_id: string;
+  size_bytes?: number | null;
+}
+
+export interface GitDiffFileStatV2 {
+  additions?: number | null;
+  binary?: boolean;
+  deletions?: number | null;
+  path: string;
+}
+
+export interface GitDiffSummaryV2 {
+  available: boolean;
+  base_ref?: string | null;
+  files?: GitDiffFileStatV2[];
+  files_changed_count?: number;
+  head_ref?: string | null;
+  patch?: string;
+  reason?: string | null;
+  truncated?: boolean;
+}
+
+export interface GlobalSettingsResponseV2 {
+  api_version?: "2.0";
+  auto_expand?: boolean;
+  auto_expand_threshold?: number;
+  bedrock_profile?: string | null;
+  bedrock_region?: string | null;
+  config_digest: string;
+  custom_api_key_env?: string | null;
+  custom_base_url?: string | null;
+  default_actor?: string | null;
+  exists: boolean;
+  llm_allow_api?: boolean;
+  llm_model?: string | null;
+  llm_provider?: "agent-sdk" | "codex" | "agy" | "harness" | "openai" | "anthropic" | "bedrock" | "custom" | null;
+  llm_reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  llm_tier?: "opus" | "sonnet" | "haiku" | null;
+  score_ceiling?: number | null;
+  writable: boolean;
+}
+
+export interface HarnessCapabilityV2 {
+  available: boolean;
+  billing_mode: "subscription" | "api_token";
+  configured: boolean;
+  id: "agent-sdk" | "codex" | "agy" | "anthropic" | "openai" | "bedrock" | "custom";
+  label: string;
+  recommended: boolean;
+  status_detail: string;
+  supports_reasoning_effort: boolean;
+  supports_tiers: boolean;
+}
+
+export interface HarnessesResponseV2 {
+  active_provider: string;
+  api_version?: "2.0";
+  harnesses: HarnessCapabilityV2[];
+  llm_allow_api: boolean;
+}
+
+export interface InboxDecisionItemV2 {
+  decision_id: string;
+  kind: string;
+  location: string;
+  prd_id: string;
+  prd_ref?: string;
+  project_id: string;
+  repository_id: string;
+  repository_label: string;
+  suggested_resolution_field: string;
+  text: string;
+}
+
+export interface InboxRepoErrorV2 {
+  code: string;
+  message: string;
+  repository_id: string;
+  repository_label: string;
+}
+
+export interface InboxResponseV2 {
+  api_version?: "2.0";
+  decisions: InboxDecisionItemV2[];
+  observed_at: string;
+  repository_errors: InboxRepoErrorV2[];
+  summary: InboxSummaryV2;
+  tasks: InboxTaskItemV2[];
+}
+
+export interface InboxSummaryV2 {
+  decision_count: number;
+  needs_review_count: number;
+  repositories_failed: number;
+  repositories_ok: number;
+  repositories_total: number;
+}
+
+export interface InboxTaskItemV2 {
+  actions: Record<string, unknown>[];
+  has_evidence: boolean;
+  prd_id: string;
+  priority: string;
+  project_id: string;
+  repository_id: string;
+  repository_label: string;
+  revision: number;
+  stored_task_id: string;
+  task_id: string;
+  title: string;
+  updated_at: string;
+}
+
+export interface MachineIdentityV2 {
+  id: string;
+  kind?: "local";
+  label: string;
+}
+
+export interface MetadataPreviewRequest {
+  model?: string | null;
+  provider?: string | null;
+}
+
+export interface PrdActionConfirmRequestV2 {
+  confirmed: true;
+  notes?: string | null;
+  preview_id: string;
+  resolution?: string | null;
+}
+
+export interface PrdActionPreviewRequestV2 {
+  action: "review" | "approve" | "resolve_decision";
+  decision_id?: string | null;
+  expected_revision: number;
+  expected_status?: "draft" | "reviewed" | "approved" | null;
+  notes?: string | null;
+  resolution?: string | null;
+}
+
+export interface PrdDecisionItemV2 {
+  context_paragraph: string;
+  id: string;
+  kind: string;
+  location: string;
+  prd_ref?: string;
+  suggested_resolution_field: string;
+  text: string;
+}
+
+export interface PrdDocumentResponseV2 {
+  api_version?: "2.0";
+  content_available: boolean;
+  content_digest?: string | null;
+  counts_by_kind: Record<string, number>;
+  decisions: PrdDecisionItemV2[];
+  is_default: boolean;
+  markdown?: string | null;
+  parse_warnings?: string[];
+  prd_id: string;
+  repository_id: string;
+  revision: number;
+  source_digest?: string | null;
+  source_size_bytes?: number | null;
+  status: string;
+  title: string;
+}
+
+export interface PrdReviseRequestV2 {
+  expected_revision: number;
+  expected_source_digest?: string | null;
+  markdown: string;
+}
+
+export interface PreviewResolutionV2 {
+  id: string;
+  label: string;
+}
+
+export interface PreviewResponseV2 {
+  details: string[];
+  preview_id: string;
+  requires_confirmation?: true;
+  requires_reason?: boolean;
+  resolutions?: PreviewResolutionV2[];
+  title: string;
+}
+
+export interface RepositorySnapshotResponseV2 {
+  api_version?: "2.0";
+  machine: MachineIdentityV2;
+  observed_at: string;
+  repository: RepositorySummaryV2;
+  snapshot: Record<string, unknown>;
+  task_editability: Record<string, TaskEditabilityV2>;
+  task_revisions: Record<string, number>;
+  workflow: Record<string, unknown>;
+}
+
+export interface RepositorySummaryV2 {
+  expected_schema_version: number;
+  id: string;
+  label: string;
+  native_writer: boolean;
+  project_id: string;
+  writable: boolean;
+}
+
+export interface SettingsConfirmRequestV2 {
+  confirmed: true;
+  preview_id: string;
+}
+
+export interface SettingsPreviewResponseV2 {
+  actor: string;
+  api_version?: "2.0";
+  diff_keys: string[];
+  expected_config_digest: string;
+  expires_at: string;
+  preview_id: string;
+  requires_confirmation?: true;
+  summary: string;
+}
+
+export interface SettingsUpdateOutcomeV2 {
+  api_version?: "2.0";
+  settings: GlobalSettingsResponseV2;
+  updated_keys: string[];
+}
+
+export interface SettingsUpdatePreviewRequestV2 {
+  auto_expand?: boolean | null;
+  auto_expand_threshold?: number | null;
+  bedrock_profile?: string | null;
+  bedrock_region?: string | null;
+  clear_fields?: ("llm_provider" | "llm_model" | "llm_tier" | "score_ceiling" | "default_actor" | "bedrock_region" | "bedrock_profile" | "custom_base_url" | "custom_api_key_env")[];
+  custom_api_key_env?: string | null;
+  custom_base_url?: string | null;
+  default_actor?: string | null;
+  expected_config_digest?: string | null;
+  llm_allow_api?: boolean | null;
+  llm_model?: string | null;
+  llm_provider?: "agent-sdk" | "codex" | "agy" | "harness" | "openai" | "anthropic" | "bedrock" | "custom" | null;
+  llm_reasoning_effort?: "low" | "medium" | "high" | "xhigh" | "max" | null;
+  llm_tier?: "opus" | "sonnet" | "haiku" | null;
+  score_ceiling?: number | null;
+}
+
+export interface TaskActionPreviewRequestV2 {
+  action: "ready" | "backlog" | "start" | "block" | "resume" | "approve" | "reject" | "close" | "claim" | "release";
+  snapshot_digest?: string | null;
+  task_version: string;
+}
+
+export interface TaskEditabilityV2 {
+  editable: boolean;
+  reason?: string | null;
+}
+
+export interface TaskInspectionResponseV2 {
+  actions: Record<string, unknown>[];
+  api_version?: "2.0";
+  attempt_view: Record<string, unknown>;
+  editability_reason?: string | null;
+  editable: boolean;
+  evidence?: Record<string, unknown> | null;
+  evidence_preflight: Record<string, unknown>;
+  execution: Record<string, unknown>;
+  git_diff: GitDiffSummaryV2;
+  prd_id: string;
+  repository_id: string;
+  reviews: Record<string, unknown>[];
+  revision: number;
+  stored_task_id: string;
+  task: Record<string, unknown>;
+  task_id: string;
+}
+
+export interface TaskLockOutcomeV2 {
+  action: "claim" | "release";
+  claim_id: string;
+  ok?: true;
+}
+
+export interface TaskReviseRequestV2 {
+  acceptance_criteria?: string[] | null;
+  description?: string | null;
+  expected_revision: number;
+  expected_status: string;
+  expected_updated_at: string;
+  likely_files?: string[] | null;
+  note?: string | null;
+  priority?: "critical" | "high" | "medium" | "low" | null;
+  title?: string | null;
+  verification_commands?: string[] | null;
+}
+
+export type ConfirmTaskActionOutcomeV2 = ActionOutcomeV2 | TaskLockOutcomeV2;

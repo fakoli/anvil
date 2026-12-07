@@ -1,0 +1,220 @@
+import { describe, expect, it, vi } from "vitest";
+import { AnvilApiClient, ApiV2ClientError } from "../api/client";
+
+const REPO_ID = "0123456789abcdef01234567";
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+describe("AnvilApiClient", () => {
+  it("captures CSRF token from getCatalog and injects X-Anvil-CSRF on POST", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          api_version: "2.0",
+          machine: { id: "local-box", kind: "local", label: "workstation" },
+          repositories: [],
+          workflow: { enabled: true, actor: "operator", reason: null },
+          csrf_token: "csrf-secret-123",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          details: ["Claim T001"],
+          preview_id: "p".repeat(43),
+          requires_confirmation: true,
+          requires_reason: false,
+          resolutions: [],
+          title: "Claim task",
+        }),
+      );
+
+    const client = new AnvilApiClient({ fetchImpl: fetchMock });
+    const catalog = await client.getCatalog();
+    expect(catalog.csrf_token).toBe("csrf-secret-123");
+    expect(client.getCsrfToken()).toBe("csrf-secret-123");
+
+    const preview = await client.previewTaskAction(REPO_ID, "default", "T001", {
+      action: "claim",
+      task_version: "a".repeat(64),
+    });
+    expect(preview.title).toBe("Claim task");
+
+    const postCall = fetchMock.mock.calls[1];
+    expect(postCall?.[0]).toBe(`/api/v2/repositories/${REPO_ID}/tasks/default/T001/preview`);
+    const init = postCall?.[1] as RequestInit;
+    const headers = init.headers as Record<string, string>;
+    expect(headers["X-Anvil-CSRF"]).toBe("csrf-secret-123");
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(init.credentials).toBe("same-origin");
+  });
+
+  it("refuses POST mutations cleanly when CSRF token is absent", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const client = new AnvilApiClient({ fetchImpl: fetchMock });
+
+    await expect(
+      client.confirmBundleClaim(REPO_ID, "B001", {
+        preview_id: "p".repeat(43),
+        confirmed: true,
+      }),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: "csrf_missing",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects colons and traversal in prd_id/task_id and encodes bundle_id cleanly", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ ok: true, bundle_id: "ui:B001" }),
+    );
+    const client = new AnvilApiClient({ fetchImpl: fetchMock, csrfToken: "tok" });
+
+    await expect(client.getPrdDocument(REPO_ID, "ui:extra")).rejects.toMatchObject({
+      status: 400,
+      code: "invalid_identifier",
+    });
+    await expect(client.getTaskInspection(REPO_ID, "default", "bad..id")).rejects.toMatchObject({
+      status: 400,
+      code: "invalid_identifier",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const bundleRes = await client.confirmBundleClaim(REPO_ID, "ui:B001", {
+      preview_id: "p".repeat(43),
+      confirmed: true,
+    });
+    expect(bundleRes.bundle_id).toBe("ui:B001");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `/api/v2/repositories/${REPO_ID}/bundles/ui%3AB001/claim/confirm`,
+    );
+  });
+
+  it("parses JSON error envelopes (including 409 outcome_unknown) and HTML/empty HTTP errors", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            ok: false,
+            error: {
+              code: "outcome_unknown",
+              message: "Result could not be confirmed.",
+            },
+          },
+          409,
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response("<h1>Method Not Allowed</h1>", {
+          status: 405,
+          headers: { "Content-Type": "text/html" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("", { status: 503 }));
+
+    const client = new AnvilApiClient({ fetchImpl: fetchMock, csrfToken: "tok" });
+
+    let caughtUnknown: unknown;
+    try {
+      await client.confirmExecution(REPO_ID, { preview_id: "p".repeat(43), confirmed: true });
+    } catch (err) {
+      caughtUnknown = err;
+    }
+    expect(caughtUnknown).toBeInstanceOf(ApiV2ClientError);
+    expect((caughtUnknown as ApiV2ClientError).isOutcomeUnknown).toBe(true);
+
+    await expect(client.getInbox()).rejects.toMatchObject({
+      status: 405,
+      code: "http_405",
+      isOutcomeUnknown: false,
+    });
+
+    await expect(client.listBundles(REPO_ID, { prd_id: "default" })).rejects.toMatchObject({
+      status: 503,
+      code: "http_503",
+    });
+  });
+
+  it("validates getEventsUrl and covers all remaining API v2 endpoints cleanly", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse({ ok: true }));
+    const client = new AnvilApiClient({
+      baseUrl: "http://127.0.0.1:8780",
+      fetchImpl: fetchMock,
+      csrfToken: "tok",
+    });
+
+    expect(client.getEventsUrl()).toBe("http://127.0.0.1:8780/api/v2/events");
+    expect(client.getEventsUrl(REPO_ID)).toBe(
+      `http://127.0.0.1:8780/api/v2/events?repository_id=${REPO_ID}`,
+    );
+
+    const ac = new AbortController();
+    await client.getRepositorySnapshot(REPO_ID, { signal: ac.signal });
+    await client.getTaskInspection(REPO_ID, "default", "T001");
+    await client.getPrdDocument(REPO_ID, "default");
+    await client.reviseTask(REPO_ID, "default", "T001", {
+      expected_revision: 1,
+      expected_status: "ready",
+      expected_updated_at: "2026-12-07T00:00:00Z",
+      title: "Updated",
+    });
+    await client.revisePrd(REPO_ID, "default", { expected_revision: 1, markdown: "# PRD" });
+    await client.confirmTaskAction(REPO_ID, "default", "T001", {
+      preview_id: "p".repeat(43),
+      confirmed: true,
+    });
+    await client.previewPrdAction(REPO_ID, "default", { action: "review", expected_revision: 1 });
+    await client.confirmPrdAction(REPO_ID, "default", {
+      preview_id: "p".repeat(43),
+      confirmed: true,
+    });
+    await client.previewBundleClaim(REPO_ID, "B001");
+    await client.previewExecution(REPO_ID, {
+      operation: "run",
+      prd_id: "default",
+      task_id: "T001",
+      task_version: "a".repeat(64),
+    });
+    await client.previewExecutionMetadata(REPO_ID);
+    await client.confirmExecutionMetadata(REPO_ID, {
+      preview_id: "p".repeat(43),
+      confirmed: true,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(12);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/tasks/default/T001/inspection`,
+    );
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/prds/default`,
+    );
+
+    client.setCsrfToken("bad\ntoken");
+    await expect(client.previewBundleClaim(REPO_ID, "B001")).rejects.toMatchObject({
+      status: 403,
+      code: "csrf_missing",
+    });
+
+    client.setCsrfToken("valid-tok");
+    fetchMock.mockResolvedValueOnce(new Response("{not json", { status: 200 }));
+    await expect(client.getInbox()).rejects.toMatchObject({
+      status: 502,
+      code: "invalid_response",
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ ok: false, error: { code: "", message: "bad" } }, 502),
+    );
+    await expect(client.getInbox()).rejects.toMatchObject({
+      status: 502,
+      code: "http_502",
+    });
+  });
+});

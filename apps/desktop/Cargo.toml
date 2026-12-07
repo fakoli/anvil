@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/anvil-client",
+    "crates/anvil-desktop",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/fakoli/anvil"

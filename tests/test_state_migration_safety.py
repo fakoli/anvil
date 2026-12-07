@@ -387,7 +387,7 @@ def test_preview_apply_and_repeat_keep_exact_log_and_standalone_backup(tmp_path,
     result = _invoke(tmp_path, monkeypatch, ["migrate", "state", "--yes", "--json"])
     assert result.exit_code == 0, result.output
     data = json.loads(result.output)["data"]
-    assert (data["from_version"], data["to_version"], data["applied"]) == (25, 27, True)
+    assert (data["from_version"], data["to_version"], data["applied"]) == (25, 28, True)
     assert (state / "events.jsonl").read_bytes() == before["events.jsonl"]
     assert Path(data["backup"] + ".events.jsonl").read_bytes() == before["events.jsonl"]
     assert Path(data["backup"] + ".config.yaml").read_bytes() == before["config.yaml"]

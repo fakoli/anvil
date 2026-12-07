@@ -137,7 +137,7 @@ def test_schema_22_and_23_upgrade_is_additive(tmp_path, frozen_clock):
         before_log = events.read_bytes()
         backend.initialize()
         with sqlite3.connect(database) as connection:
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 27
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 28
             assert "closure" in {row[1] for row in connection.execute("PRAGMA table_info(tasks)")}
         assert events.read_bytes() == before_log
         backend.close()

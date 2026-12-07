@@ -1,0 +1,2070 @@
+"""End-to-end tests for API v2 mutations, CAS revisions, preview/confirm, locks, and guards."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import subprocess
+import sys
+import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+import anvil.web as web
+import anvil.web_actions as web_actions
+from anvil.cli import app
+from anvil.cli._helpers import _resolve_state_dir, prd_source_path
+from anvil.clock import FrozenClock
+from anvil.state.models import ClaimStatus
+from anvil.state.schema import get_schema_version
+from anvil.state.sqlite import SqliteBackend
+from tests.test_bundle_state import _bundle_payload
+from tests.test_project_snapshot import _event
+from tests.test_sqlite import _make_evidence_payload
+
+
+def _git(repo_dir: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return proc.stdout.strip()
+
+
+def _init_git_repo(repo_dir: Path) -> None:
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    _git(repo_dir, "init", "-b", "main")
+    _git(repo_dir, "config", "user.email", "test@example.test")
+    _git(repo_dir, "config", "user.name", "Test User")
+    (repo_dir / "README.md").write_text("# Test Repo\n", encoding="utf-8")
+    _git(repo_dir, "add", "README.md")
+    _git(repo_dir, "commit", "-m", "init")
+
+
+def _new_backend(state_dir: Path, repo_root: Path, clock: FrozenClock) -> SqliteBackend:
+    backend = SqliteBackend(
+        db_path=str(state_dir / "state.db"),
+        events_path=str(state_dir / "events.jsonl"),
+        clock=clock,
+        project_root=str(repo_root),
+    )
+    backend.initialize()
+    return backend
+
+
+def _sample_prd_markdown(
+    *,
+    title: str = "Primary Campaign",
+    summary: str = "First-principles API v2 campaign.",
+    decision_line: str | None = None,
+) -> str:
+    decision_block = f"\n{decision_line}\n" if decision_line else ""
+    return (
+        f"# {title}\n\n"
+        f"## Summary\n\n{summary}{decision_block}\n\n"
+        "## Goals\n\n- Deliver reliable mutations\n\n"
+        "## Requirements\n\n- R001: Support CAS task revisions\n\n"
+        "## Features\n\n### F001: API v2 Writes\n**Requirements:** R001\nMutation layer.\n\n"
+        "## Tasks\n\n### T001: Editable draft task\n**Feature:** F001\nBaseline task.\n\n"
+        "**Acceptance criteria:**\n- Reject stale expected_revision with 409\n\n"
+        "**Verification:**\n- `pytest -q`\n"
+    )
+
+
+def _seed_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    decision_line: str | None = " Engine uses [NEEDS DECISION: Choose persistence engine?].",
+) -> dict[str, Any]:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    for var in ("ANVIL_STATE_LAYOUT", "ANVIL_ROOT", "ANVIL_PRD"):
+        monkeypatch.delenv(var, raising=False)
+
+    repo_root = tmp_path / "repo"
+    _init_git_repo(repo_root)
+    monkeypatch.chdir(repo_root)
+
+    res_init = CliRunner().invoke(app, ["init", "--name", "Write Test Repo"])
+    assert res_init.exit_code == 0, res_init.output
+    state_dir = _resolve_state_dir(repo_root)
+
+    default_md = _sample_prd_markdown(decision_line=decision_line)
+    (state_dir / "prd.md").write_text(default_md, encoding="utf-8")
+    for args in (
+        ["prd", "parse", "--prd", "prd", "--json"],
+        ["prd", "review", "--prd", "prd"],
+        ["prd", "review", "--prd", "prd", "--approve"],
+        ["plan", "--prd", "prd", "--no-llm", "--json"],
+    ):
+        res = CliRunner().invoke(app, args)
+        assert res.exit_code == 0, f"{args}: {res.output}"
+
+    # Add a secondary draft PRD with an unresolved decision to exercise PRD preview/confirm flow.
+    named_prd_id = "v2-spec"
+    named_path = prd_source_path(state_dir, named_prd_id)
+    named_path.parent.mkdir(parents=True, exist_ok=True)
+    named_path.write_text(
+        _sample_prd_markdown(
+            title="V2 Draft PRD",
+            summary="Named PRD starting in draft status.",
+            decision_line=" Lock uses [NEEDS DECISION: Confirm lock semantics?].",
+        ),
+        encoding="utf-8",
+    )
+    res_named = CliRunner().invoke(app, ["prd", "parse", "--prd", named_prd_id, "--json"])
+    assert res_named.exit_code == 0, res_named.output
+
+    clock = FrozenClock(datetime(2026, 12, 7, 11, 0, tzinfo=UTC))
+    backend = _new_backend(state_dir, repo_root, clock)
+    try:
+        project = backend.get_project()
+        assert project is not None
+        tasks = backend.list_tasks(prd_id="default")
+        assert tasks
+        primary_task_id = tasks[0].id
+        # Add a second task so duplicate closure / cross-target checks have two tasks.
+        secondary_task_id = "T099"
+        backend.append(
+            _event(
+                "task.created",
+                {
+                    "id": secondary_task_id,
+                    "prd_id": "default",
+                    "feature_id": "F001",
+                    "title": "Secondary task",
+                    "description": "Ready task for transitions and lock tests.",
+                    "priority": "medium",
+                    "task_type": "feature",
+                    "dependencies": [],
+                    "conflict_groups": [],
+                    "acceptance_criteria": ["Criterion 1"],
+                    "implementation_notes": [],
+                    "verification": {
+                        "commands": ["echo ok"],
+                        "manual_steps": [],
+                        "required_evidence": [],
+                    },
+                    "likely_files": ["bin/src/anvil/web.py"],
+                    "created_at": "2026-12-07T11:00:00Z",
+                    "updated_at": "2026-12-07T11:00:00Z",
+                },
+                kind="task",
+                target=secondary_task_id,
+            )
+        )
+        for from_st, to_st in (
+            ("proposed", "drafted"),
+            ("drafted", "reviewed"),
+            ("reviewed", "ready"),
+        ):
+            backend.append(
+                _event(
+                    "task.status_changed",
+                    {"task_id": secondary_task_id, "from": from_st, "to": to_st},
+                    kind="task",
+                    target=secondary_task_id,
+                )
+            )
+        # Add a third task in needs_review with valid completion evidence for approve/reject tests.
+        review_task_id = "T098"
+        backend.append(
+            _event(
+                "task.created",
+                {
+                    "id": review_task_id,
+                    "prd_id": "default",
+                    "feature_id": "F001",
+                    "title": "Review-ready task",
+                    "description": "Task awaiting human approval.",
+                    "priority": "high",
+                    "task_type": "feature",
+                    "dependencies": [],
+                    "conflict_groups": [],
+                    "acceptance_criteria": ["All checks pass"],
+                    "implementation_notes": [],
+                    "verification": {
+                        "commands": ["echo verified"],
+                        "manual_steps": [],
+                        "required_evidence": [],
+                    },
+                    "likely_files": ["README.md"],
+                    "created_at": "2026-12-07T11:00:00Z",
+                    "updated_at": "2026-12-07T11:00:00Z",
+                },
+                kind="task",
+                target=review_task_id,
+            )
+        )
+        for from_st, to_st in (
+            ("proposed", "drafted"),
+            ("drafted", "reviewed"),
+            ("reviewed", "ready"),
+        ):
+            backend.append(
+                _event(
+                    "task.status_changed",
+                    {"task_id": review_task_id, "from": from_st, "to": to_st},
+                    kind="task",
+                    target=review_task_id,
+                )
+            )
+        backend.append(
+            _event(
+                "claim.created",
+                {
+                    "id": "CLM-REV-1",
+                    "task_id": review_task_id,
+                    "claimed_by": "snapshot-test",
+                    "claim_type": "task",
+                    "status": "active",
+                    "created_at": "2026-12-07T11:00:00Z",
+                    "lease_expires_at": "2026-12-07T15:00:00Z",
+                    "last_heartbeat_at": "2026-12-07T11:00:00Z",
+                },
+                kind="claim",
+                target="CLM-REV-1",
+            )
+        )
+        backend.append(
+            _event(
+                "task.status_changed",
+                {"task_id": review_task_id, "from": "ready", "to": "claimed"},
+                kind="task",
+                target=review_task_id,
+            )
+        )
+        evidence_payload = _make_evidence_payload(
+            task_id=review_task_id,
+            claim_id="CLM-REV-1",
+            evidence_id="EV-REV-1",
+            commands_run=["echo verified"],
+            files_changed=["README.md"],
+            submitted_by="snapshot-test",
+            commit_sha=_git(repo_root, "rev-parse", "HEAD"),
+        )
+        backend.append(
+            _event(
+                "evidence.submitted",
+                evidence_payload,
+                kind="task",
+                target=review_task_id,
+            )
+        )
+        backend.append(
+            _event(
+                "task.status_changed",
+                {"task_id": review_task_id, "from": "claimed", "to": "needs_review"},
+                kind="task",
+                target=review_task_id,
+            )
+        )
+
+        # Add a planned bundle for bundle claim preview/confirm testing.
+        bundle_task_id = "T097"
+        backend.append(
+            _event(
+                "task.created",
+                {
+                    "id": bundle_task_id,
+                    "prd_id": "default",
+                    "feature_id": "F001",
+                    "title": "Bundled task",
+                    "description": "Member of planned bundle.",
+                    "priority": "medium",
+                    "task_type": "feature",
+                    "dependencies": [],
+                    "conflict_groups": [],
+                    "acceptance_criteria": ["Done"],
+                    "implementation_notes": [],
+                    "verification": {
+                        "commands": ["echo ok"],
+                        "manual_steps": [],
+                        "required_evidence": [],
+                    },
+                    "likely_files": ["docs/spec.md"],
+                    "created_at": "2026-12-07T11:00:00Z",
+                    "updated_at": "2026-12-07T11:00:00Z",
+                },
+                kind="task",
+                target=bundle_task_id,
+            )
+        )
+        for from_st, to_st in (
+            ("proposed", "drafted"),
+            ("drafted", "reviewed"),
+            ("reviewed", "ready"),
+        ):
+            backend.append(
+                _event(
+                    "task.status_changed",
+                    {"task_id": bundle_task_id, "from": from_st, "to": to_st},
+                    kind="task",
+                    target=bundle_task_id,
+                )
+            )
+        bundle_payload = _bundle_payload("B001", task_ids=[bundle_task_id])
+        bundle_payload["prd_id"] = "default"
+        bundle_payload["coordinator"] = "fakoli"
+        bundle_payload["created_at"] = "2026-08-08T12:00:00Z"
+        bundle_payload["updated_at"] = "2026-08-08T12:00:00Z"
+        backend.append(
+            _event(
+                "bundle.created",
+                bundle_payload,
+                kind="bundle",
+                target="B001",
+            )
+        )
+        project_id = project.id
+    finally:
+        backend.close()
+
+    repository = web.Repository(
+        id="a" * 24,
+        label="Write Test Repo",
+        root=str(repo_root),
+        project_id=project_id,
+        reader_argv=[sys.executable, "-I", "-m", "anvil.cli", "project", "snapshot", "--json"],
+        reader_label="Native test reader",
+        expected_schema_version=get_schema_version(),
+    )
+    readonly_repo = web.Repository(
+        id="b" * 24,
+        label="External Reader Repo",
+        root=str(repo_root),
+        project_id=project_id,
+        reader_argv=[sys.executable, "-m", "custom_reader"],
+        reader_label="Custom reader",
+        expected_schema_version=get_schema_version(),
+    )
+    config_path = tmp_path / "web.json"
+    web.save_config(config_path, web.WebConfig(repositories=[repository, readonly_repo]))
+    return {
+        "repo_root": repo_root,
+        "state_dir": state_dir,
+        "config_path": config_path,
+        "repo": repository,
+        "readonly_repo": readonly_repo,
+        "primary_task_id": primary_task_id,
+        "secondary_task_id": secondary_task_id,
+        "review_task_id": review_task_id,
+        "named_prd_id": named_prd_id,
+        "bundle_id": "B001",
+        "fake_home": fake_home,
+    }
+
+
+@contextmanager
+def _running_v2_server(config_path: Path, **options: Any):
+    server = web.make_server(config_path, port=0, **options)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def _http_json(
+    server: web.WebHTTPServer,
+    method: str,
+    path: str,
+    payload: Any = None,
+    *,
+    token: str | None = None,
+    headers: dict[str, str | None] | None = None,
+    raw_body: bytes | None = None,
+) -> tuple[int, dict[str, Any] | bytes]:
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=15)
+    req_headers: dict[str, str] = {}
+    body: bytes | str | None = None
+    if raw_body is not None:
+        body = raw_body
+        req_headers = {
+            "Content-Type": "application/json",
+            "Origin": f"http://127.0.0.1:{server.server_port}",
+            "X-Anvil-CSRF": token or "",
+        }
+    elif payload is not None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req_headers = {
+            "Content-Type": "application/json; charset=utf-8",
+            "Origin": f"http://127.0.0.1:{server.server_port}",
+            "X-Anvil-CSRF": token or "",
+        }
+    for k, v in (headers or {}).items():
+        if v is None:
+            req_headers.pop(k, None)
+        else:
+            req_headers[k] = v
+    try:
+        conn.request(method, path, body, req_headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        ct = resp.getheader("Content-Type") or ""
+        if ct.startswith("application/json"):
+            return resp.status, json.loads(raw)
+        return resp.status, raw
+    finally:
+        conn.close()
+
+
+def _csrf_token(server: web.WebHTTPServer) -> str:
+    status, data = _http_json(server, "GET", "/api/v2/catalog")
+    assert status == 200 and isinstance(data, dict)
+    token = data["csrf_token"]
+    assert isinstance(token, str) and len(token) >= 32
+    return token
+
+
+def test_catalog_csrf_and_write_security_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    ro_id = env["readonly_repo"].id
+    task_id = env["secondary_task_id"]
+
+    # 1. Read-only server hides csrf_token and refuses writes with 405.
+    with _running_v2_server(env["config_path"], allow_writes=False) as server:
+        status_cat, cat = _http_json(server, "GET", "/api/v2/catalog")
+        assert status_cat == 200 and isinstance(cat, dict)
+        assert cat["csrf_token"] is None
+        status_post, _ = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/preview",
+            {"action": "block", "task_version": "0" * 64},
+        )
+        assert status_post == 405
+
+    # 2. Write-enabled server enforces Origin, CSRF, Content-Type, size limits, and native_writer.
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+        preview_path = f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/preview"
+
+        # Missing or wrong CSRF -> 403
+        st, _ = _http_json(
+            server, "POST", preview_path, {"action": "block", "task_version": "0" * 64}, token="bad"
+        )
+        assert st == 403
+
+        # Wrong Origin -> 403
+        st, _ = _http_json(
+            server,
+            "POST",
+            preview_path,
+            {"action": "block", "task_version": "0" * 64},
+            token=token,
+            headers={"Origin": "https://evil.example.test"},
+        )
+        assert st == 403
+
+        # Cross-site Sec-Fetch-Site -> 403
+        st, _ = _http_json(
+            server,
+            "POST",
+            preview_path,
+            {"action": "block", "task_version": "0" * 64},
+            token=token,
+            headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        assert st == 403
+
+        # Invalid Content-Type -> 400
+        st, _ = _http_json(
+            server,
+            "POST",
+            preview_path,
+            {"action": "block", "task_version": "0" * 64},
+            token=token,
+            headers={"Content-Type": "text/plain"},
+        )
+        assert st == 400
+
+        # Query parameters forbidden on v2 POST -> 400
+        st, err = _http_json(
+            server,
+            "POST",
+            preview_path + "?extra=1",
+            {"action": "block", "task_version": "0" * 64},
+            token=token,
+        )
+        assert st == 400 and isinstance(err, dict) and err["error"]["code"] == "invalid_request"
+
+        # Non-revise > MAX_ACTION_BYTES (32 KiB) -> 413
+        st, _ = _http_json(
+            server,
+            "POST",
+            preview_path,
+            token=token,
+            raw_body=b"{" + b" " * (web.MAX_ACTION_BYTES + 10) + b"}",
+        )
+        assert st == 413
+
+        # /revise > MAX_REVISION_BYTES (512 KiB) -> 413
+        revise_path = f"/api/v2/repositories/{repo_id}/prds/default/revise"
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=15)
+        try:
+            conn.putrequest("POST", revise_path)
+            conn.putheader("Content-Type", "application/json")
+            conn.putheader("Origin", f"http://127.0.0.1:{server.server_port}")
+            conn.putheader("X-Anvil-CSRF", token)
+            conn.putheader("Content-Length", str(web.MAX_REVISION_BYTES + 1))
+            conn.endheaders()
+            assert conn.getresponse().status == 413
+        finally:
+            conn.close()
+
+        # Non-native external reader repository -> 403 read_only_repository
+        st, err = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{ro_id}/tasks/default/{task_id}/preview",
+            {"action": "block", "task_version": "0" * 64},
+            token=token,
+        )
+        assert st == 403 and isinstance(err, dict)
+        assert err["error"]["code"] == "read_only_repository"
+
+
+def test_task_cas_revision_and_conflict_no_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    task_id = env["primary_task_id"]  # T001 starts drafted with revision=1
+    events_path = env["state_dir"] / "events.jsonl"
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        st_get, insp = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/inspection"
+        )
+        assert st_get == 200 and isinstance(insp, dict)
+        assert insp["revision"] == 1
+        updated_at = insp["task"]["updated_at"]
+
+        # Valid 40 KiB payload on /revise (proving MAX_REVISION_BYTES > MAX_ACTION_BYTES applies)
+        long_desc = "Updated specification paragraph. " + ("x" * 35_000)
+        st_rev, updated = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/revise",
+            {
+                "expected_revision": 1,
+                "expected_status": "drafted",
+                "expected_updated_at": updated_at,
+                "title": "Refined CAS task title",
+                "description": long_desc,
+                "priority": "high",
+                "acceptance_criteria": ["New AC 1", "New AC 2"],
+                "verification_commands": ["pytest tests/test_api_v2_writes.py -q"],
+                "likely_files": ["bin/src/anvil/api/writes.py"],
+                "note": "Clarified CAS boundary",
+            },
+            token=token,
+        )
+        assert st_rev == 200 and isinstance(updated, dict)
+        assert updated["revision"] == 2
+        assert updated["task"]["title"] == "Refined CAS task title"
+        assert updated["task"]["priority"] == "high"
+        assert updated["task"]["description"] == long_desc
+
+        # Stale expected_revision must return 409 without appending events or mutating DB.
+        events_before = events_path.read_bytes()
+        st_conflict, err_conflict = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{task_id}/revise",
+            {
+                "expected_revision": 1,
+                "expected_status": "drafted",
+                "expected_updated_at": updated_at,
+                "title": "Stale overwrite attempt",
+            },
+            token=token,
+        )
+        assert st_conflict == 409 and isinstance(err_conflict, dict)
+        assert err_conflict["error"]["code"] == "revision_conflict"
+        assert events_path.read_bytes() == events_before
+
+        # Non-editable terminal/needs_review task -> 409 task_not_editable without mutation.
+        review_id = env["review_task_id"]
+        st_r, insp_r = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/tasks/default/{review_id}/inspection"
+        )
+        assert st_r == 200 and isinstance(insp_r, dict)
+        st_ro, err_ro = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{review_id}/revise",
+            {
+                "expected_revision": insp_r["revision"],
+                "expected_status": insp_r["task"]["status"],
+                "expected_updated_at": insp_r["task"]["updated_at"],
+                "title": "Cannot revise under review",
+            },
+            token=token,
+        )
+        assert st_ro == 409 and isinstance(err_ro, dict)
+        assert err_ro["error"]["code"] == "task_not_editable"
+        assert events_path.read_bytes() == events_before
+
+
+def test_prd_cas_revision_and_atomic_parse_failure_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    prd_id = env["named_prd_id"]
+    prd_file = prd_source_path(env["state_dir"], prd_id)
+    events_path = env["state_dir"] / "events.jsonl"
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        st_doc, doc = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/prds/{prd_id}")
+        assert st_doc == 200 and isinstance(doc, dict)
+        orig_rev = doc["revision"]
+        orig_digest = doc["source_digest"]
+        orig_disk = prd_file.read_bytes()
+
+        # Invalid markdown fails parse pre-check cleanly without touching disk or DB.
+        events_before = events_path.read_bytes()
+        st_bad, err_bad = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": orig_rev,
+                "expected_source_digest": orig_digest,
+                "markdown": "# Broken PRD\n\nNo sections at all.\n",
+            },
+            token=token,
+        )
+        assert st_bad == 400 and isinstance(err_bad, dict)
+        assert err_bad["error"]["code"] == "parse_error"
+        assert prd_file.read_bytes() == orig_disk
+        assert events_path.read_bytes() == events_before
+        assert str(env["state_dir"]) not in err_bad["error"]["message"]
+
+        # Valid update writes disk + updates state.db + returns updated PrdDocumentResponseV2.
+        new_markdown = _sample_prd_markdown(
+            title="V2 Updated Spec",
+            summary="Revised summary via Living Word Processor.",
+            decision_line=" Lock uses [NEEDS DECISION: Confirm lock semantics?].",
+        )
+        st_ok, updated_doc = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": orig_rev,
+                "expected_source_digest": orig_digest,
+                "markdown": new_markdown,
+            },
+            token=token,
+        )
+        assert st_ok == 200 and isinstance(updated_doc, dict)
+        assert updated_doc["title"] == "V2 Updated Spec"
+        assert updated_doc["source_digest"] != orig_digest
+        assert updated_doc["revision"] >= orig_rev
+
+        # Stale expected_source_digest returns 409 and leaves disk + events unchanged.
+        disk_after = prd_file.read_bytes()
+        events_after = events_path.read_bytes()
+        st_stale, err_stale = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": updated_doc["revision"],
+                "expected_source_digest": orig_digest,
+                "markdown": new_markdown + "\n## Extra\n\n- Stale save\n",
+            },
+            token=token,
+        )
+        assert st_stale == 409 and isinstance(err_stale, dict)
+        assert err_stale["error"]["code"] == "revision_conflict"
+        assert prd_file.read_bytes() == disk_after
+        assert events_path.read_bytes() == events_after
+
+
+def test_preview_confirm_locks_transitions_approvals_and_replay_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    t_ready = env["secondary_task_id"]  # ready
+    t_draft = env["primary_task_id"]    # drafted
+    t_review = env["review_task_id"]    # needs_review
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        def get_version(tid: str) -> str:
+            st, snap = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/snapshot")
+            assert st == 200 and isinstance(snap, dict)
+            return snap["workflow"]["versions"][f"default:{tid}"]
+
+        v_ready = get_version(t_ready)
+
+        # 1. Claim lock via preview -> confirm
+        st_p, prev_claim = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {"action": "claim", "task_version": v_ready},
+            token=token,
+        )
+        assert st_p == 200 and isinstance(prev_claim, dict)
+        preview_id = prev_claim["preview_id"]
+
+        # Cross-target confirm must fail (409 preview_kind_mismatch) and consume preview!
+        st_cross, err_cross = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/confirm",
+            {"preview_id": preview_id, "confirmed": True},
+            token=token,
+        )
+        assert st_cross == 409 and isinstance(err_cross, dict)
+        assert err_cross["error"]["code"] == "preview_kind_mismatch"
+
+        # Reusing the same preview_id on the right task now returns 409 preview_expired.
+        st_replay, err_replay = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {"preview_id": preview_id, "confirmed": True},
+            token=token,
+        )
+        assert st_replay == 409 and isinstance(err_replay, dict)
+        assert err_replay["error"]["code"] == "preview_expired"
+
+        # Fresh claim preview -> confirm succeeds.
+        st_p2, prev_claim2 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {"action": "claim", "task_version": v_ready},
+            token=token,
+        )
+        assert st_p2 == 200 and isinstance(prev_claim2, dict)
+        st_c2, conf_claim = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {"preview_id": prev_claim2["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_c2 == 200 and isinstance(conf_claim, dict)
+        assert conf_claim["ok"] is True and conf_claim["action"] == "claim"
+
+        # Replay of used claim preview -> 409 preview_expired.
+        st_rep, _ = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {"preview_id": prev_claim2["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_rep == 409
+
+        # Release lock via preview -> confirm returns task to ready.
+        v_claimed = get_version(t_ready)
+        st_pr, prev_rel = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {"action": "release", "task_version": v_claimed},
+            token=token,
+        )
+        assert st_pr == 200 and isinstance(prev_rel, dict)
+        st_cr, conf_rel = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {"preview_id": prev_rel["preview_id"], "confirmed": True, "reason": "Switching"},
+            token=token,
+        )
+        assert st_cr == 200 and isinstance(conf_rel, dict)
+        assert conf_rel["action"] == "release"
+
+        # 2. Task approval via preview -> confirm on T098 (needs_review -> done)
+        v_rev = get_version(t_review)
+        st_pa, prev_app = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_review}/preview",
+            {"action": "approve", "task_version": v_rev},
+            token=token,
+        )
+        assert st_pa == 200 and isinstance(prev_app, dict)
+        st_ca, conf_app = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_review}/confirm",
+            {"preview_id": prev_app["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_ca == 200 and isinstance(conf_app, dict) and conf_app["ok"] is True
+
+        st_insp, insp_done = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/tasks/default/{t_review}/inspection"
+        )
+        assert st_insp == 200 and isinstance(insp_done, dict)
+        assert insp_done["task"]["status"] == "done"
+
+        # 3. Invalid transition preview (drafted -> approve) returns 409 transition_refused.
+        st_r3, err_r3 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/preview",
+            {
+                "action": "approve",
+                "task_version": get_version(t_draft),
+            },
+            token=token,
+        )
+        assert st_r3 == 409 and isinstance(err_r3, dict)
+        assert err_r3["error"]["code"] == "transition_refused"
+
+        # 4. Block transition (after claim) enforces required reason and moves task to blocked.
+        st_pb, prev_blk = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/preview",
+            {"action": "ready", "task_version": get_version(t_draft)},
+            token=token,
+        )
+        assert st_pb == 200 and isinstance(prev_blk, dict)
+        st_cb, _ = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/confirm",
+            {"preview_id": prev_blk["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cb == 200
+        st_pcl, prev_cl = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/preview",
+            {"action": "claim", "task_version": get_version(t_draft)},
+            token=token,
+        )
+        assert st_pcl == 200 and isinstance(prev_cl, dict)
+        st_ccl, _ = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/confirm",
+            {"preview_id": prev_cl["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_ccl == 200
+        st_blk, prev_blk2 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/preview",
+            {"action": "block", "task_version": get_version(t_draft)},
+            token=token,
+        )
+        assert st_blk == 200 and isinstance(prev_blk2, dict)
+        assert prev_blk2["requires_reason"] is True
+        st_cb_ok, conf_blk = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/confirm",
+            {
+                "preview_id": prev_blk2["preview_id"],
+                "confirmed": True,
+                "reason": "Waiting on upstream spec",
+            },
+            token=token,
+        )
+        assert st_cb_ok == 200 and isinstance(conf_blk, dict) and conf_blk["ok"] is True
+
+        # 5. Task close as duplicate of T098 on T099
+        v_close = get_version(t_ready)
+        st_pc, prev_close = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {"action": "close", "task_version": v_close},
+            token=token,
+        )
+        assert st_pc == 200 and isinstance(prev_close, dict)
+        st_cc, conf_close = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {
+                "preview_id": prev_close["preview_id"],
+                "confirmed": True,
+                "reason": "Covered by T098",
+                "resolution": "duplicate",
+                "duplicate_of": t_review,
+            },
+            token=token,
+        )
+        assert st_cc == 200 and isinstance(conf_close, dict) and conf_close["ok"] is True
+
+
+def test_task_release_refuses_non_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    t_ready = env["secondary_task_id"]
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="owner-1") as srv1:
+        token1 = _csrf_token(srv1)
+        snap = _http_json(srv1, "GET", f"/api/v2/repositories/{repo_id}/snapshot")[1]
+        assert isinstance(snap, dict)
+        p = _http_json(
+            srv1,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {
+                "action": "claim",
+                "task_version": snap["workflow"]["versions"][f"default:{t_ready}"],
+            },
+            token=token1,
+        )[1]
+        assert isinstance(p, dict)
+        st_c, _ = _http_json(
+            srv1,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {"preview_id": p["preview_id"], "confirmed": True},
+            token=token1,
+        )
+        assert st_c == 200
+        snap_claimed = _http_json(srv1, "GET", f"/api/v2/repositories/{repo_id}/snapshot")[1]
+        assert isinstance(snap_claimed, dict)
+        claimed_version = snap_claimed["workflow"]["versions"][f"default:{t_ready}"]
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="owner-2") as srv2:
+        token2 = _csrf_token(srv2)
+        st_rel, err_rel = _http_json(
+            srv2,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {
+                "action": "release",
+                "task_version": claimed_version,
+            },
+            token=token2,
+        )
+        assert st_rel == 409 and isinstance(err_rel, dict)
+        assert err_rel["error"]["code"] == "claim_not_owned"
+
+
+def test_prd_actions_resolve_decision_review_and_approve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    prd_id = env["named_prd_id"]
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        st_doc, doc = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/prds/{prd_id}")
+        assert st_doc == 200 and isinstance(doc, dict)
+        assert doc["status"] == "draft"
+        assert len(doc["decisions"]) == 1
+        decision_id = doc["decisions"][0]["id"]
+
+        # 1. Resolve decision via preview -> confirm (syncs disk + state.db)
+        st_pd, prev_dec = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/preview",
+            {
+                "action": "resolve_decision",
+                "expected_revision": doc["revision"],
+                "expected_status": "draft",
+                "decision_id": decision_id,
+            },
+            token=token,
+        )
+        assert st_pd == 200 and isinstance(prev_dec, dict)
+        st_cd, doc_after_dec = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/confirm",
+            {
+                "preview_id": prev_dec["preview_id"],
+                "confirmed": True,
+                "resolution": "Use advisory lease locks without force.",
+            },
+            token=token,
+        )
+        assert st_cd == 200 and isinstance(doc_after_dec, dict)
+        assert doc_after_dec["decisions"] == []
+        assert "Use advisory lease locks without force." in (doc_after_dec["markdown"] or "")
+
+        # 2. Mark draft -> reviewed
+        st_pr, prev_rev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/preview",
+            {
+                "action": "review",
+                "expected_revision": doc_after_dec["revision"],
+                "expected_status": "draft",
+                "notes": "Looks solid after resolving lock decision.",
+            },
+            token=token,
+        )
+        assert st_pr == 200 and isinstance(prev_rev, dict)
+        st_cr, doc_reviewed = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/confirm",
+            {"preview_id": prev_rev["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cr == 200 and isinstance(doc_reviewed, dict)
+        assert doc_reviewed["status"] == "reviewed"
+
+        # 3. Approve reviewed -> approved
+        st_pa, prev_app = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/preview",
+            {
+                "action": "approve",
+                "expected_revision": doc_reviewed["revision"],
+                "expected_status": "reviewed",
+            },
+            token=token,
+        )
+        assert st_pa == 200 and isinstance(prev_app, dict)
+        st_ca, doc_approved = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/confirm",
+            {"preview_id": prev_app["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_ca == 200 and isinstance(doc_approved, dict)
+        assert doc_approved["status"] == "approved"
+
+
+def test_bundle_claim_and_execution_preview_confirm_and_outcome_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    bundle_id = env["bundle_id"]
+
+    # 1. Real bundle claim preview -> confirm
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+        st_pb, prev_b = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/{bundle_id}/claim/preview",
+            {},
+            token=token,
+        )
+        assert st_pb == 200 and isinstance(prev_b, dict)
+        st_cb, conf_b = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/bundles/{bundle_id}/claim/confirm",
+            {"preview_id": prev_b["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_cb == 200 and isinstance(conf_b, dict)
+        assert conf_b["ok"] is True and conf_b["bundle_id"] == bundle_id
+
+    # 2. Execution & metadata preview -> confirm with stubbed _reader_output (tests worker dispatch contract)
+    run_id = "e" * 32
+
+    def fake_reader_output(
+        worker: web.Repository, *, mutation: bool = False, stdin_bytes: bytes | None = None
+    ) -> str:
+        operation = worker.reader_argv[4]
+        raw_arg = (
+            stdin_bytes.decode("utf-8")
+            if stdin_bytes is not None and worker.reader_argv[5] == "--stdin"
+            else worker.reader_argv[5]
+        )
+        payload = json.loads(raw_arg)
+        if operation == "execution_preview":
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "title": "Run task T099",
+                        "details": ["Dispatch preview"],
+                        "requires_confirmation": True,
+                        "binding": {
+                            "kind": "execution_run",
+                            "operation": "run",
+                            "task_id": "T099",
+                            "prd_id": "default",
+                        },
+                    },
+                }
+            )
+        if operation == "execution_confirm":
+            assert payload["request"]["binding"]["confirmation_attempted"] is True
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "operation": "run",
+                        "state": "dispatched",
+                        "dispatch_state": "consumed",
+                        "run_id": run_id,
+                        "task_id": "T099",
+                    },
+                }
+            )
+        if operation == "metadata_preview":
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "title": "Refresh models",
+                        "details": ["Metadata"],
+                        "requires_confirmation": True,
+                        "binding": {"kind": "execution_metadata", "operation": "metadata"},
+                    },
+                }
+            )
+        if operation == "metadata_confirm":
+            assert mutation is True
+            return json.dumps(
+                {
+                    "ok": True,
+                    "data": {
+                        "operation": "metadata",
+                        "state": "dispatched",
+                        "dispatch_state": "consumed",
+                        "run_id": "f" * 32,
+                    },
+                }
+            )
+        # Simulate malformed/unconfirmed output for a dispatch-critical operation -> outcome_unknown.
+        if operation == "task_revise":
+            return "not-json"
+        return json.dumps({"ok": False, "error": {"code": "unexpected", "message": "unexpected"}})
+
+    monkeypatch.setattr(web, "_reader_output", fake_reader_output)
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        st_ep, prev_ep = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/execution/preview",
+            {
+                "task_id": "T099",
+                "prd_id": "default",
+                "task_version": "a" * 64,
+                "operation": "run",
+            },
+            token=token,
+        )
+        assert st_ep == 200 and isinstance(prev_ep, dict)
+        assert prev_ep["inspection_id"]
+        st_ec, conf_ep = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/execution/confirm",
+            {"preview_id": prev_ep["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_ec == 202 and isinstance(conf_ep, dict)
+        assert conf_ep["run_id"] == run_id
+        assert conf_ep["inspection_id"] == prev_ep["inspection_id"]
+
+        st_mp, prev_mp = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/execution/metadata/preview",
+            {},
+            token=token,
+        )
+        assert st_mp == 200 and isinstance(prev_mp, dict)
+        st_mc, conf_mp = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/execution/metadata/confirm",
+            {"preview_id": prev_mp["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_mc == 202 and isinstance(conf_mp, dict)
+
+        # Malformed response on _DISPATCH_OPERATIONS preserves outcome_unknown semantics.
+        st_unk, err_unk = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{env['primary_task_id']}/revise",
+            {
+                "expected_revision": 1,
+                "expected_status": "drafted",
+                "expected_updated_at": "2026-12-07T11:00:00Z",
+                "title": "Trigger unknown outcome",
+            },
+            token=token,
+        )
+        assert st_unk == 409 and isinstance(err_unk, dict)
+        assert err_unk["error"]["code"] == "outcome_unknown"
+        assert web_actions._DISPATCH_OPERATIONS is web._DISPATCH_OPERATIONS
+
+
+def test_large_prd_revise_over_stdin_and_lock_canonical_prd_and_rollback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    prd_id = env["named_prd_id"]  # starts in draft (not approved)
+    prd_file = prd_source_path(env["state_dir"], prd_id)
+    events_path = env["state_dir"] / "events.jsonl"
+
+    # Seed a ready task inside the named (unapproved) PRD so we can test canonical PRD claim guard.
+    clock = FrozenClock(datetime(2026, 12, 7, 11, 5, tzinfo=UTC))
+    backend = _new_backend(env["state_dir"], env["repo_root"], clock)
+    try:
+        named_feat_id = f"{prd_id}:F001"
+        backend.append(
+            _event(
+                "feature.created",
+                {
+                    "id": named_feat_id,
+                    "prd_id": prd_id,
+                    "title": "Unapproved Feature",
+                    "description": "Feature on draft PRD",
+                },
+                kind="feature",
+                target=named_feat_id,
+            )
+        )
+        named_task_id = f"{prd_id}:T050"
+        backend.append(
+            _event(
+                "task.created",
+                {
+                    "id": named_task_id,
+                    "prd_id": prd_id,
+                    "feature_id": named_feat_id,
+                    "title": "Unapproved PRD task",
+                    "description": "Owned by draft PRD.",
+                    "priority": "medium",
+                    "task_type": "feature",
+                    "dependencies": [],
+                    "conflict_groups": [],
+                    "acceptance_criteria": ["Done"],
+                    "implementation_notes": [],
+                    "verification": {"commands": ["echo ok"], "manual_steps": [], "required_evidence": []},
+                    "likely_files": ["docs/named.md"],
+                    "created_at": "2026-12-07T11:05:00Z",
+                    "updated_at": "2026-12-07T11:05:00Z",
+                },
+                kind="task",
+                target=named_task_id,
+            )
+        )
+        for from_st, to_st in (("proposed", "drafted"), ("drafted", "reviewed"), ("reviewed", "ready")):
+            backend.append(
+                _event(
+                    "task.status_changed",
+                    {"task_id": named_task_id, "from": from_st, "to": to_st},
+                    kind="task",
+                    target=named_task_id,
+                )
+            )
+    finally:
+        backend.close()
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # 1. Task claim preview on a task whose owning PRD is NOT approved -> 409 prd_source_unapproved
+        st_s, snap = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/snapshot")
+        assert st_s == 200 and isinstance(snap, dict)
+        st_unapp, err_unapp = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/{prd_id}/T050/preview",
+            {"action": "claim", "task_version": snap["workflow"]["versions"][named_task_id]},
+            token=token,
+        )
+        assert st_unapp == 409 and isinstance(err_unapp, dict)
+        assert err_unapp["error"]["code"] == "prd_source_unapproved"
+
+        # 2. >200 KiB PRD /revise exceeds Linux MAX_ARG_STRLEN (128 KiB) but succeeds cleanly via stdin.
+        st_doc, doc = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/prds/{prd_id}")
+        assert st_doc == 200 and isinstance(doc, dict)
+        large_md = _sample_prd_markdown(
+            title="Large Stdin PRD",
+            summary="Large body. " + ("A" * 200_000),
+            decision_line=" Lock uses [NEEDS DECISION: Confirm lock semantics?].",
+        )
+        st_big, updated_big = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": doc["revision"],
+                "expected_source_digest": doc["source_digest"],
+                "markdown": large_md,
+            },
+            token=token,
+        )
+        assert st_big == 200 and isinstance(updated_big, dict)
+        assert len(updated_big["markdown"] or "") > 200_000
+
+        # 3. Preview review, then externally mutate prd.md before confirm -> confirm refuses (409 stale_preview).
+        st_pr, prev_rev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/preview",
+            {
+                "action": "review",
+                "expected_revision": updated_big["revision"],
+                "expected_status": "draft",
+            },
+            token=token,
+        )
+        assert st_pr == 200 and isinstance(prev_rev, dict)
+        saved_disk = prd_file.read_bytes()
+        prd_file.write_text(large_md + "\n<!-- external drift -->\n", encoding="utf-8")
+        st_drift, err_drift = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/confirm",
+            {"preview_id": prev_rev["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_drift == 409 and isinstance(err_drift, dict)
+        assert err_drift["error"]["code"] == "stale_preview"
+        prd_file.write_bytes(saved_disk)
+
+        # 4. Simulate PrdRevisionError during persistence inside revise_prd_action -> rolls back disk!
+        # Replace R001 with R002 (retires R001), then re-introduce R001 (rejected by build_prd_persistence_plan).
+        md_r2 = (
+            _sample_prd_markdown(title="Replace Req", summary="Swap requirement.")
+            .replace("R001: Support CAS task revisions", "R002: Replacement requirement")
+            .replace("**Requirements:** R001", "**Requirements:** R002")
+        )
+        st_r2, doc_r2 = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": updated_big["revision"],
+                "expected_source_digest": updated_big["source_digest"],
+                "markdown": md_r2,
+            },
+            token=token,
+        )
+        assert st_r2 == 200 and isinstance(doc_r2, dict)
+        disk_before_rollback = prd_file.read_bytes()
+        events_before_rollback = events_path.read_bytes()
+        md_readd_retired = _sample_prd_markdown(
+            title="Re-add Retired",
+            summary="Should trigger PrdRevisionError and roll back.",
+        )
+        st_rb, err_rb = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": doc_r2["revision"],
+                "expected_source_digest": doc_r2["source_digest"],
+                "markdown": md_readd_retired,
+            },
+            token=token,
+        )
+        assert st_rb == 409 and isinstance(err_rb, dict)
+        assert err_rb["error"]["code"] == "revision_conflict"
+        assert prd_file.read_bytes() == disk_before_rollback
+        assert events_path.read_bytes() == events_before_rollback
+
+
+def test_validation_guards_note_only_colon_task_id_and_post_commit_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # Reject note-only task revision at API boundary with 400 invalid_request.
+        st_note, err_note = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{env['primary_task_id']}/revise",
+            {
+                "expected_revision": 1,
+                "expected_status": "drafted",
+                "expected_updated_at": "2026-12-07T11:00:00Z",
+                "note": "Note-only patch must be rejected",
+            },
+            token=token,
+        )
+        assert st_note == 400 and isinstance(err_note, dict)
+        assert err_note["error"]["code"] == "invalid_request"
+
+        # Reject ':' inside URL task_id with 400 invalid_identifier.
+        st_col, err_col = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/other:T001/preview",
+            {"action": "claim", "task_version": "0" * 64},
+            token=token,
+        )
+        assert st_col == 400 and isinstance(err_col, dict)
+        assert err_col["error"]["code"] == "invalid_identifier"
+
+        # Verify expected_files is recorded on real task claim via v2 lock action.
+        st_s, snap = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/snapshot")
+        assert st_s == 200 and isinstance(snap, dict)
+        t_ready = env["secondary_task_id"]
+        st_p, prev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/preview",
+            {"action": "claim", "task_version": snap["workflow"]["versions"][f"default:{t_ready}"]},
+            token=token,
+        )
+        assert st_p == 200 and isinstance(prev, dict)
+        st_c, conf = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_ready}/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True},
+            token=token,
+        )
+        assert st_c == 200 and isinstance(conf, dict) and conf["action"] == "claim"
+        claim_id = conf["claim_id"]
+
+        # Verify expected_files is persisted on the active claim before testing
+        # post-commit projection read failure -> outcome_unknown on T001.
+        backend = _new_backend(
+            env["state_dir"], env["repo_root"], FrozenClock(datetime(2026, 12, 7, 11, 10, tzinfo=UTC))
+        )
+        try:
+            claim = backend.get_claim(claim_id)
+            assert claim is not None
+            assert claim.expected_files == ["bin/src/anvil/web.py"]
+        finally:
+            backend.close()
+
+        # Post-commit build_task_inspection failure must surface 409 outcome_unknown.
+        t_draft = env["primary_task_id"]
+        st_i, insp_draft = _http_json(
+            server, "GET", f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/inspection"
+        )
+        assert st_i == 200 and isinstance(insp_draft, dict)
+        draft_updated_at = insp_draft["task"]["updated_at"]
+
+        import anvil.api.writes as api_writes
+
+        def broken_inspection(*args: Any, **kwargs: Any) -> Any:
+            raise api_writes.ApiV2Error("snapshot_failed", "Projection read failed", status_code=502)
+
+        monkeypatch.setattr(api_writes, "build_task_inspection", broken_inspection)
+        st_rev, err_rev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/tasks/default/{t_draft}/revise",
+            {
+                "expected_revision": 1,
+                "expected_status": "drafted",
+                "expected_updated_at": draft_updated_at,
+                "title": "Committed but read fails",
+            },
+            token=token,
+        )
+        assert st_rev == 409 and isinstance(err_rev, dict)
+        assert err_rev["error"]["code"] == "outcome_unknown"
+
+
+def test_non_ascii_stdin_prd_decision_preview_and_durable_rollback_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_workspace(tmp_path, monkeypatch)
+    repo_id = env["repo"].id
+    prd_id = env["named_prd_id"]
+    prd_file = prd_source_path(env["state_dir"], prd_id)
+    events_path = env["state_dir"] / "events.jsonl"
+
+    # Verify _event_appended_after handles >1 MiB event lines cleanly.
+    large_line = (
+        json.dumps(
+            {
+                "action": "prd.revised",
+                "target_kind": "prd",
+                "target_id": prd_id,
+                "actor": "anvil-cli",
+                "payload_json": {"blob": "B" * 1_200_000},
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
+    tmp_log = tmp_path / "big_events.jsonl"
+    tmp_log.write_bytes(b"{}\n" + large_line)
+    assert web_actions._event_appended_after(
+        tmp_log,
+        previous_size=3,
+        draft=web_actions.EventDraft(
+            timestamp=datetime(2026, 12, 7, 12, 0, tzinfo=UTC),
+            actor="anvil-cli",
+            action="prd.revised",
+            target_kind="prd",
+            target_id=prd_id,
+            payload_json={"blob": "B" * 1_200_000},
+        ),
+    )
+
+    with _running_v2_server(env["config_path"], allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # 1. >350 KiB multi-byte non-ASCII PRD /revise (which would exceed 655_360 under ensure_ascii=True)
+        #    succeeds cleanly end-to-end with ensure_ascii=False + 1 MiB stdin ceiling.
+        st_doc, doc = _http_json(server, "GET", f"/api/v2/repositories/{repo_id}/prds/{prd_id}")
+        assert st_doc == 200 and isinstance(doc, dict)
+        non_ascii_block = "Café — 日本語 → é " * 14_000  # ~364 KB UTF-8 (>700K if ASCII-escaped)
+        assert len(non_ascii_block.encode("utf-8")) < web.MAX_REVISION_BYTES
+        assert len(json.dumps(non_ascii_block)) > 655_360
+        unicode_md = _sample_prd_markdown(
+            title="Unicode Stdin PRD",
+            summary=non_ascii_block,
+            decision_line=" Lock uses [NEEDS DECISION: Confirm Unicode lock semantics?].",
+        )
+        st_uni, doc_uni = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/revise",
+            {
+                "expected_revision": doc["revision"],
+                "expected_source_digest": doc["source_digest"],
+                "markdown": unicode_md,
+            },
+            token=token,
+        )
+        assert st_uni == 200 and isinstance(doc_uni, dict)
+        assert "日本語 → é" in (doc_uni["markdown"] or "")
+
+        # 2. Preview resolve_decision then drift disk before confirm -> locked confirm returns 409 stale_preview
+        #    and leaves state cleanly unchanged.
+        decision_id = doc_uni["decisions"][0]["id"]
+        st_p, prev = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/preview",
+            {
+                "action": "resolve_decision",
+                "expected_revision": doc_uni["revision"],
+                "expected_status": "draft",
+                "decision_id": decision_id,
+            },
+            token=token,
+        )
+        assert st_p == 200 and isinstance(prev, dict)
+        saved_disk = prd_file.read_bytes()
+        prd_file.write_text(unicode_md + "\n<!-- drifted -->\n", encoding="utf-8")
+        st_c, err_c = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{repo_id}/prds/{prd_id}/actions/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True, "resolution": "Resolved"},
+            token=token,
+        )
+        assert st_c == 409 and isinstance(err_c, dict)
+        assert err_c["error"]["code"] == "stale_preview"
+
+        # 3. Preview resolve_decision against broken on-disk PRD or rejected PRD fails cleanly.
+        prd_file.write_text("# Broken\n", encoding="utf-8")
+        with pytest.raises(web.WebError) as exc_parse:
+            web_actions.preview_prd_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "prd_id": prd_id,
+                    "action": "resolve_decision",
+                    "expected_revision": doc_uni["revision"],
+                    "expected_status": "draft",
+                    "decision_id": decision_id,
+                },
+            )
+        # Disk was edited without re-parse, so canonical hash mismatches parsed revision first:
+        assert exc_parse.value.code == "prd_source_stale"
+        prd_file.write_bytes(saved_disk)
+
+        # Now parse broken markdown under test mock / or test rejected PRD check directly:
+        clock = FrozenClock(datetime(2026, 12, 7, 11, 20, tzinfo=UTC))
+        backend = _new_backend(env["state_dir"], env["repo_root"], clock)
+        try:
+            prd_obj = backend.get_prd(prd_id)
+            assert prd_obj is not None
+            monkeypatch.setattr(
+                backend,
+                "get_prd",
+                lambda _pid: prd_obj.validated_copy(status=web_actions.PRDStatus.rejected),
+            )
+            with pytest.MonkeyPatch.context() as mp:
+                @contextmanager
+                def fake_read(_repo: Any):
+                    yield backend, None, None
+
+                mp.setattr(web_actions, "_read_backend", fake_read)
+                with pytest.raises(web.WebError) as exc_rej:
+                    web_actions.preview_prd_action(
+                        env["repo"],
+                        "fakoli",
+                        {
+                            "prd_id": prd_id,
+                            "action": "resolve_decision",
+                            "expected_revision": doc_uni["revision"],
+                            "decision_id": decision_id,
+                        },
+                    )
+                assert exc_rej.value.code == "transition_refused"
+
+            # Root-set active claim cannot be released via web lock action -> 409 root_set_unsupported.
+            fake_claim = SimpleNamespace(
+                id="CLM-RS-1",
+                task_id="T099",
+                claimed_by="fakoli",
+                status=ClaimStatus.active,
+                root_set={"reservation_id": "R1"},
+            )
+            task_ready = backend.get_task("T099")
+            assert task_ready is not None
+            monkeypatch.setattr(backend, "task_action_context", lambda _tid: ([fake_claim], False))
+            with pytest.MonkeyPatch.context() as mp2:
+                @contextmanager
+                def fake_read2(_repo: Any):
+                    yield backend, None, None
+
+                mp2.setattr(web_actions, "_read_backend", fake_read2)
+                with pytest.raises(web.WebError) as exc_rs:
+                    web_actions.preview_task_lock_action(
+                        env["repo"],
+                        "fakoli",
+                        {
+                            "prd_id": "default",
+                            "task_id": "T099",
+                            "action": "release",
+                            "task_version": web_actions._version(backend, task_ready),
+                        },
+                    )
+                assert exc_rs.value.code == "root_set_unsupported"
+
+            # Verify resolve_decision rolls back disk cleanly if append fails BEFORE events.jsonl write.
+            disk_snapshot = prd_file.read_bytes()
+            events_snapshot = events_path.read_bytes()
+            with pytest.MonkeyPatch.context() as mp3:
+                mp3.setattr(
+                    web_actions.SqliteBackend,
+                    "append",
+                    lambda *_a, **_kw: (_ for _ in ()).throw(web_actions.EventRejected("refused")),
+                )
+                with pytest.raises(web.WebError) as exc_dec:
+                    web_actions.execute_prd_action(
+                        env["repo"],
+                        "fakoli",
+                        {
+                            "resolution": "Resolved anyway",
+                            "binding": {
+                                "kind": "prd_action",
+                                "prd_id": prd_id,
+                                "action": "resolve_decision",
+                                "expected_revision": doc_uni["revision"],
+                                "expected_status": doc_uni["status"],
+                                "expected_source_sha256": doc_uni["source_digest"],
+                                "decision_id": decision_id,
+                                "resolution": None,
+                                "notes": None,
+                            },
+                        },
+                    )
+                assert exc_dec.value.code == "resolution_failed"
+                assert prd_file.read_bytes() == disk_snapshot
+                assert events_path.read_bytes() == events_snapshot
+        finally:
+            backend.close()
+
+
+def test_worker_stdin_byte_limit_durable_prd_abort_and_locked_release_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import io
+
+    from anvil.state.backend import TransactionAborted
+
+    # 1. >1_048_576-byte stdin payload is refused cleanly with invalid_request.
+    oversized = io.TextIOWrapper(io.BytesIO(b"{" + b" " * 1_048_576 + b"}"), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", oversized)
+    monkeypatch.setattr(sys, "argv", ["anvil.web_actions", "snapshot", "--stdin"])
+    web_actions.main()
+    err = json.loads(capsys.readouterr().out)
+    assert err["ok"] is False and err["error"]["code"] == "invalid_request"
+
+    # 2. revise_prd_action preserves on-disk PRD and raises outcome_unknown on post-log TransactionAborted.
+    env = _seed_workspace(tmp_path, monkeypatch)
+    prd_id = env["named_prd_id"]
+    prd_file = prd_source_path(env["state_dir"], prd_id)
+    backend = _new_backend(
+        env["state_dir"], env["repo_root"], FrozenClock(datetime(2026, 12, 7, 11, 25, tzinfo=UTC))
+    )
+    try:
+        prd_row = backend.get_prd(prd_id)
+        assert prd_row is not None
+        expected_rev = prd_row.revision
+        expected_digest = prd_row.source_sha256
+
+        # Test locked release guards (root_set_unsupported & claim_not_owned) inside execute_task_lock_action.
+        ready_task = backend.get_task("T099")
+        assert ready_task is not None
+        ver = web_actions._version(backend, ready_task)
+
+        rs_claim = SimpleNamespace(
+            id="CLM-RS-LOCKED",
+            task_id="T099",
+            claimed_by="fakoli",
+            status=ClaimStatus.active,
+            root_set={"reservation_id": "R1"},
+        )
+        other_claim = SimpleNamespace(
+            id="CLM-OTHER-LOCKED",
+            task_id="T099",
+            claimed_by="another-human",
+            status=ClaimStatus.active,
+            root_set=None,
+        )
+    finally:
+        backend.close()
+
+    with pytest.MonkeyPatch.context() as mp_rs:
+        mp_rs.setattr(
+            web_actions.SqliteBackend,
+            "task_action_context",
+            lambda _self, _tid: ([rs_claim], False),
+        )
+        with pytest.raises(web.WebError) as exc_rs:
+            web_actions.execute_task_lock_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "binding": {
+                        "kind": "task_lock",
+                        "task_id": "T099",
+                        "prd_id": "default",
+                        "action": "release",
+                        "task_version": ver,
+                        "claim_id": "CLM-RS-LOCKED",
+                    }
+                },
+            )
+        assert exc_rs.value.code == "root_set_unsupported"
+
+    owned_claim = SimpleNamespace(
+        id="CLM-OTHER-LOCKED",
+        task_id="T099",
+        claimed_by="fakoli",
+        status=ClaimStatus.active,
+        root_set=None,
+    )
+    own_calls = 0
+
+    def flip_owner_after_read(_self: Any, _tid: str) -> tuple[list[Any], bool]:
+        nonlocal own_calls
+        own_calls += 1
+        return ([owned_claim] if own_calls == 1 else [other_claim], False)
+
+    with pytest.MonkeyPatch.context() as mp_own:
+        mp_own.setattr(
+            web_actions.SqliteBackend,
+            "task_action_context",
+            flip_owner_after_read,
+        )
+        with pytest.raises(web.WebError) as exc_own:
+            web_actions.execute_task_lock_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "binding": {
+                        "kind": "task_lock",
+                        "task_id": "T099",
+                        "prd_id": "default",
+                        "action": "release",
+                        "task_version": ver,
+                        "claim_id": "CLM-OTHER-LOCKED",
+                    }
+                },
+            )
+        assert exc_own.value.code == "claim_not_owned"
+        assert own_calls == 2
+
+    aborted_md = _sample_prd_markdown(
+        title="Durable Abort PRD",
+        summary="Post-log SQLite abort keeps new disk source synchronized with events.jsonl.",
+    )
+    orig_append = web_actions.SqliteBackend.append
+
+    def append_log_then_abort(self: Any, draft: Any, *args: Any, **kwargs: Any) -> Any:
+        if draft.action == "prd.revised":
+            orig_append(self, draft, *args, **kwargs)
+            raise TransactionAborted("simulated sqlite commit failure after log append")
+        return orig_append(self, draft, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp_abort:
+        mp_abort.setattr(web_actions.SqliteBackend, "append", append_log_then_abort)
+        with pytest.raises(web.WebError) as exc_abort:
+            web_actions.revise_prd_action(
+                env["repo"],
+                "fakoli",
+                {
+                    "prd_id": prd_id,
+                    "expected_revision": expected_rev,
+                    "expected_source_digest": expected_digest,
+                    "markdown": aborted_md,
+                },
+            )
+        assert exc_abort.value.code == "outcome_unknown"
+        assert prd_file.read_text(encoding="utf-8") == aborted_md
+
+
+def _post_v2(
+    server: Any,
+    path: str,
+    payload: dict[str, Any],
+    *,
+    token: str | None = None,
+) -> tuple[int, dict[str, Any]]:
+    body = json.dumps(payload).encode("utf-8")
+    headers: dict[str, str] = {
+        "Host": f"127.0.0.1:{server.server_port}",
+        "Origin": f"http://127.0.0.1:{server.server_port}",
+        "Content-Type": "application/json",
+        "Content-Length": str(len(body)),
+    }
+    if token is not None:
+        headers["X-Anvil-CSRF"] = token
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        ctype = resp.getheader("Content-Type") or ""
+        return resp.status, (json.loads(raw) if "application/json" in ctype and raw else {})
+    finally:
+        conn.close()
+
+
+def test_v2_global_settings_preview_confirm_security_and_cas(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _seed_workspace(tmp_path, monkeypatch)
+    fake_home = tmp_path / "home"
+    monkeypatch.delenv("ANVIL_GLOBAL_CONFIG", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    cfg_path = tmp_path / "web-settings.json"
+    cfg = web.WebConfig()
+    cfg_path.write_text(cfg.model_dump_json(indent=2), encoding="utf-8")
+    cfg_path.chmod(0o600)
+
+    # Read-only server refuses settings mutations with 405
+    ro_server = web.make_server(cfg_path, port=0, allow_writes=False)
+    ro_thread = threading.Thread(target=ro_server.serve_forever, daemon=True)
+    ro_thread.start()
+    try:
+        st_ro, _ = _post_v2(ro_server, "/api/v2/settings/preview", {"llm_provider": "agy"})
+        assert st_ro == 405
+    finally:
+        ro_server.shutdown()
+        ro_thread.join(timeout=3)
+        ro_server.server_close()
+
+    # Pre-seed unrelated global config key (jev) to prove preservation
+    global_cfg = fake_home / ".config" / "anvil" / "config.yaml"
+    global_cfg.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    global_cfg.write_text(
+        "jev:\n  enabled: true\n  model: jev-1.13.0\n",
+        encoding="utf-8",
+    )
+
+    server = web.make_server(cfg_path, port=0, allow_writes=True, actor="fakoli")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/v2/catalog")
+        cat = json.loads(conn.getresponse().read().decode("utf-8"))
+        conn.close()
+        csrf = cat["csrf_token"]
+
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/v2/settings")
+        initial_settings = json.loads(conn.getresponse().read().decode("utf-8"))
+        conn.close()
+
+        # Missing CSRF -> 403
+        st_nocsrf, _ = _post_v2(
+            server, "/api/v2/settings/preview", {"llm_provider": "agy"}, token=None
+        )
+        assert st_nocsrf == 403
+
+        # Reject unknown fields, literal API keys, unsafe URLs, query secrets, and scheme models
+        for bad_payload in (
+            {"secret_api_key": "sk-123"},
+            {"llm_model": "sk-ant-secret-literal-1234"},
+            {"custom_api_key_env": "sk-live-secret-key"},
+            {"custom_api_key_env": "AKIAIOSFODNN7EXAMPLE"},
+            {"custom_base_url": "http://example.test/v1"},
+            {"custom_base_url": "https://user:pass@example.test/v1"},
+            {"custom_base_url": "https://:@example.test/v1"},
+            {"custom_base_url": "https://example.test/v1?api_key=secret123"},
+            {"custom_base_url": "https://example.test/v1#fragment"},
+            {"default_actor": "ghp_1234567890abcdefghijklmnopqrstuvwxyz"},
+            {"bedrock_profile": "glpat-1234567890abcdefghij"},
+            {"llm_model": "gemini-api://attacker.invalid/models/x"},
+            {"auto_expand_threshold": 9},
+            {"llm_provider": "agy", "clear_fields": ["llm_provider"]},
+            {},
+        ):
+            st_bad, _ = _post_v2(server, "/api/v2/settings/preview", bad_payload, token=csrf)
+            assert st_bad == 400, f"Expected 400 for {bad_payload}"
+
+        # Preserve existing parent directory permissions while enforcing 0600 on config file
+        global_cfg.parent.chmod(0o755)
+
+        # Valid preview -> confirm updates settings atomically with 0600 mode and preserves jev
+        st_prev, prev = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "llm_provider": "agy",
+                "llm_model": "gemini-3-pro",
+                "llm_reasoning_effort": "high",
+                "auto_expand_threshold": 3,
+                "expected_config_digest": initial_settings["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_prev == 200, prev
+        assert prev["requires_confirmation"] is True
+        assert sorted(prev["diff_keys"]) == [
+            "auto_expand_threshold",
+            "llm_model",
+            "llm_provider",
+            "llm_reasoning_effort",
+        ]
+
+        st_conf, outcome = _post_v2(
+            server,
+            "/api/v2/settings/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True},
+            token=csrf,
+        )
+        assert st_conf == 200, outcome
+        assert outcome["settings"]["llm_provider"] == "agy"
+        assert outcome["settings"]["llm_model"] == "gemini-3-pro"
+        assert (global_cfg.stat().st_mode & 0o777) == 0o600
+        assert (global_cfg.parent.stat().st_mode & 0o777) == 0o755
+        assert "jev-1.13.0" in global_cfg.read_text(encoding="utf-8")
+
+        # Replaying single-use preview returns 409 preview_expired
+        st_replay, err_replay = _post_v2(
+            server,
+            "/api/v2/settings/confirm",
+            {"preview_id": prev["preview_id"], "confirmed": True},
+            token=csrf,
+        )
+        assert st_replay == 409
+        assert err_replay["error"]["code"] == "preview_expired"
+
+        # Stale digest -> 409 settings_conflict
+        st_stale, err_stale = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "llm_provider": "codex",
+                "expected_config_digest": initial_settings["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_stale == 409
+        assert err_stale["error"]["code"] == "settings_conflict"
+
+        # Disk change between preview and confirm -> 409 settings_conflict
+        st_prev2, prev2 = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "clear_fields": ["llm_model"],
+                "expected_config_digest": outcome["settings"]["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_prev2 == 200
+        global_cfg.write_text("llm_provider: codex\n", encoding="utf-8")
+        st_race, err_race = _post_v2(
+            server,
+            "/api/v2/settings/confirm",
+            {"preview_id": prev2["preview_id"], "confirmed": True},
+            token=csrf,
+        )
+        assert st_race == 409
+        assert err_race["error"]["code"] == "settings_conflict"
+
+        # Atomic write OSError surfaces 502 config_write_error and cleans up temp file
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/v2/settings")
+        latest_settings = json.loads(conn.getresponse().read().decode("utf-8"))
+        conn.close()
+        st_prev3, prev3 = _post_v2(
+            server,
+            "/api/v2/settings/preview",
+            {
+                "llm_provider": "codex",
+                "expected_config_digest": latest_settings["config_digest"],
+            },
+            token=csrf,
+        )
+        assert st_prev3 == 200
+        with monkeypatch.context() as mp:
+            def _fail_replace(src: Any, dst: Any) -> None:
+                raise OSError("simulated replace failure")
+
+            mp.setattr("anvil.api.writes.os.replace", _fail_replace)
+            st_ioerr, err_io = _post_v2(
+                server,
+                "/api/v2/settings/confirm",
+                {"preview_id": prev3["preview_id"], "confirmed": True},
+                token=csrf,
+            )
+        assert st_ioerr == 502
+        assert err_io["error"]["code"] == "config_write_error"
+        assert not list(global_cfg.parent.glob("*.tmp"))
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()

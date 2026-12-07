@@ -42,6 +42,7 @@ MAX_OUTPUT_BYTES = 17 * 1024 * 1024
 READER_TIMEOUT_SECONDS = 20
 MAX_SCRATCH_FILE_BYTES = 64 * 1024 * 1024
 MAX_ACTION_BYTES = 32_768
+MAX_REVISION_BYTES = 524_288
 PREVIEW_LIFETIME_SECONDS = 300
 _READER_SLOTS = threading.BoundedSemaphore(4)
 _WRITER_SLOTS = threading.BoundedSemaphore(2)
@@ -198,17 +199,29 @@ def _kill_reader(process: subprocess.Popen[bytes]) -> None:
         pass
 
 
-def _reader_output(repository: Repository, *, mutation: bool = False) -> bytes:
+def _reader_output(
+    repository: Repository,
+    *,
+    mutation: bool = False,
+    stdin_bytes: bytes | None = None,
+) -> bytes:
     slots = _WRITER_SLOTS if mutation else _READER_SLOTS
     if not slots.acquire(blocking=False):
         raise WebError("busy", "All readers are busy. Try again shortly.")
     try:
-        return _bounded_reader_output(repository, mutation=mutation)
+        if stdin_bytes is None:
+            return _bounded_reader_output(repository, mutation=mutation)
+        return _bounded_reader_output(repository, mutation=mutation, stdin_bytes=stdin_bytes)
     finally:
         slots.release()
 
 
-def _bounded_reader_output(repository: Repository, *, mutation: bool = False) -> bytes:
+def _bounded_reader_output(
+    repository: Repository,
+    *,
+    mutation: bool = False,
+    stdin_bytes: bytes | None = None,
+) -> bytes:
     environment = os.environ.copy()
     for key in list(environment):
         if key in {"ANVIL_ROOT", "ANVIL_PRD", "ANVIL_STATE_LAYOUT", "PYTHONPATH"} or key.startswith(
@@ -236,7 +249,7 @@ def _bounded_reader_output(repository: Repository, *, mutation: bool = False) ->
                 ),
                 cwd=repository.root,
                 env=environment,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 start_new_session=os.name == "posix",
@@ -247,6 +260,24 @@ def _bounded_reader_output(repository: Repository, *, mutation: bool = False) ->
                 "reader_unavailable", "Cannot start the configured snapshot reader"
             ) from error
         output = bytearray()
+        writer: threading.Thread | None = None
+        if stdin_bytes is not None:
+
+            def write_stdin() -> None:
+                assert process.stdin is not None
+                try:
+                    process.stdin.write(stdin_bytes)
+                    process.stdin.flush()
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        process.stdin.close()
+                    except OSError:
+                        pass
+
+            writer = threading.Thread(target=write_stdin, daemon=True)
+            writer.start()
 
         def read_stdout() -> None:
             assert process.stdout is not None
@@ -261,20 +292,30 @@ def _bounded_reader_output(repository: Repository, *, mutation: bool = False) ->
         reader.start()
         try:
             process.wait(timeout=READER_TIMEOUT_SECONDS)
+            reader.join(timeout=1)
+            if reader.is_alive():
+                _kill_reader(process)
+                raise WebError("reader_timeout", "Snapshot reader output did not close")
         except subprocess.TimeoutExpired as error:
             _kill_reader(process)
             process.wait(timeout=2)
             reader.join(timeout=1)
+            if writer is not None:
+                writer.join(timeout=1)
             raise WebError(
                 "reader_timeout", "Configured snapshot reader exceeded 20 seconds"
             ) from error
         finally:
             if process.poll() is None:
                 _kill_reader(process)
-        reader.join(timeout=1)
-        if reader.is_alive():
-            _kill_reader(process)
-            raise WebError("reader_timeout", "Snapshot reader output did not close")
+            if writer is not None:
+                writer.join(timeout=1)
+            reader.join(timeout=1)
+            if process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
         if len(output) > MAX_OUTPUT_BYTES:
             raise WebError(
                 "reader_output_limit", "Snapshot reader exceeded its 17 MiB output limit"
@@ -588,7 +629,15 @@ class ExecutionCapabilities(BaseModel):
 
 
 _EXECUTION_MUTATIONS = {"execution_preview", "execution_confirm", "metadata_confirm"}
-_DISPATCH_OPERATIONS = {"execute", "execution_confirm", "metadata_confirm"}
+_DISPATCH_OPERATIONS = {
+    "execute",
+    "execution_confirm",
+    "metadata_confirm",
+    "task_revise",
+    "prd_revise",
+    "task_lock_execute",
+    "prd_action_execute",
+}
 
 
 def _native_writer(repository: Repository) -> bool:
@@ -605,25 +654,31 @@ def _native_writer(repository: Repository) -> bool:
 def _action_worker(
     repository: Repository, actor: str, operation: str, request: Any = None
 ) -> dict[str, Any]:
+    payload_bytes = json.dumps(
+        {
+            "repository": repository.model_dump(),
+            "actor": actor,
+            "request": request,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
     arguments = [
         sys.executable,
         "-I",
         "-m",
         "anvil.web_actions",
         operation,
-        json.dumps(
-            {
-                "repository": repository.model_dump(),
-                "actor": actor,
-                "request": request,
-            }
-        ),
+        "--stdin",
     ]
     worker = repository.model_copy(update={"reader_argv": arguments})
     try:
-        response = json.loads(_reader_output(
-            worker, mutation=operation == "execute" or operation in _EXECUTION_MUTATIONS,
-        ))
+        response = json.loads(
+            _reader_output(
+                worker,
+                mutation=operation in (_DISPATCH_OPERATIONS | _EXECUTION_MUTATIONS),
+                stdin_bytes=payload_bytes,
+            )
+        )
         if not isinstance(response, dict):
             raise ValueError("Invalid worker envelope")
         if response.get("ok") is False:
@@ -662,7 +717,24 @@ class WebHTTPServer(ThreadingHTTPServer):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.request_slots = threading.BoundedSemaphore(8)
+        self.sse_slots = threading.BoundedSemaphore(4)
+        self.shutdown_event = threading.Event()
+        self.sse_poll_interval: float = 0.25
+        self._request_slot_state = threading.local()
         super().__init__(*args, **kwargs)
+
+    def release_request_slot_for_sse(self) -> None:
+        if getattr(self._request_slot_state, "held", False):
+            self._request_slot_state.held = False
+            self.request_slots.release()
+
+    def shutdown(self) -> None:
+        self.shutdown_event.set()
+        super().shutdown()
+
+    def server_close(self) -> None:
+        self.shutdown_event.set()
+        super().server_close()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self.request_slots.acquire(blocking=False):
@@ -681,15 +753,28 @@ class WebHTTPServer(ThreadingHTTPServer):
             raise
 
     def process_request_thread(self, request: Any, client_address: Any) -> None:
+        self._request_slot_state.held = True
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.request_slots.release()
+            if getattr(self._request_slot_state, "held", False):
+                self._request_slot_state.held = False
+                self.request_slots.release()
 
     def get_request(self) -> tuple[Any, Any]:
         connection, address = super().get_request()
         connection.settimeout(5)
         return connection, address
+
+
+_WEB_ASSET_MIME_TYPES: dict[str, str] = {
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+_SAFE_WEB_ASSET_RE = re.compile(r"^/assets/([A-Za-z0-9._-]+\.(?:js|css|svg|png|woff2))$")
 
 
 def make_server(
@@ -698,7 +783,10 @@ def make_server(
     *,
     allow_writes: bool = False,
     actor: str | None = None,
+    sse_poll_interval: float = 0.25,
 ) -> WebHTTPServer:
+    from anvil.api.server import dispatch_api_v2_get
+    from anvil.api.writes import dispatch_api_v2_post
     config = load_config(config_path)
     if allow_writes and (not actor or not actor.strip() or len(actor) > 256):
         raise WebError(
@@ -713,7 +801,7 @@ def make_server(
             raise WebError("invalid_actor", str(error)) from error
     page = files("anvil").joinpath("_data/web/index.html").read_bytes()
     csrf_token = secrets.token_urlsafe(32)
-    previews: dict[str, tuple[float, Repository, dict[str, Any]]] = {}
+    previews: dict[str, tuple[float, Repository | None, dict[str, Any]]] = {}
     # ponytail: 128 retained handles per server; persistent handles need a native API.
     inspections: dict[str, tuple[Repository, dict[str, Any]]] = {}
     preview_lock = threading.Lock()
@@ -817,8 +905,9 @@ def make_server(
                 self.send_header("Retry-After", "1")
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+                "default-src 'none'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+                "base-uri 'none'; frame-ancestors 'none'",
             )
             self.end_headers()
             self.wfile.write(body)
@@ -857,8 +946,35 @@ def make_server(
             if not self._authorized_origin():
                 return
             try:
+                request_path, _, query = self.path.partition("?")
+                if request_path.startswith("/api/v2/"):
+                    dispatch_api_v2_get(
+                        handler=self,
+                        server=self.server,
+                        request_path=request_path,
+                        query=query,
+                        config_path=config_path,
+                        allow_writes=allow_writes,
+                        actor=actor,
+                        shared_read=shared_read,
+                        csrf_token=csrf_token,
+                    )
+                    return
                 if self.path == "/":
                     body, content_type = page, "text/html; charset=utf-8"
+                elif (
+                    "?" not in self.path
+                    and (asset_match := _SAFE_WEB_ASSET_RE.fullmatch(request_path)) is not None
+                    and ".." not in asset_match[1]
+                ):
+                    asset_name = asset_match[1]
+                    suffix = Path(asset_name).suffix
+                    mime = _WEB_ASSET_MIME_TYPES.get(suffix)
+                    asset = files("anvil").joinpath("_data/web/assets", asset_name)
+                    if mime is None or not asset.is_file():
+                        self.send_error(404)
+                        return
+                    body, content_type = asset.read_bytes(), mime
                 elif self.path == "/api/catalog":
                     data = catalog(load_config(config_path))
                     data.update(
@@ -871,7 +987,6 @@ def make_server(
                     )
                     body, content_type = json.dumps(data).encode(), "application/json"
                 else:
-                    request_path, _, query = self.path.partition("?")
                     execution_match = re.fullmatch(
                         r"/api/repositories/([0-9a-f]{24})/(execution-capabilities|execution-status)",
                         request_path,
@@ -1003,8 +1118,18 @@ def make_server(
             ):
                 self.send_error(403)
                 return
+            request_path, _, query = self.path.partition("?")
+            is_v2 = request_path.startswith("/api/v2/")
+            content_type = self.headers.get("Content-Type") or ""
+            valid_content_type = (
+                content_type.lower().replace(" ", "")
+                in {"application/json", "application/json;charset=utf-8"}
+                if is_v2
+                else content_type == "application/json"
+            )
             if (
-                self.headers.get("Content-Type") != "application/json"
+                not valid_content_type
+                or len(self.headers.get_all("Content-Type", [])) != 1
                 or self.headers.get("Transfer-Encoding") is not None
                 or len(self.headers.get_all("Content-Length", [])) != 1
             ):
@@ -1014,8 +1139,33 @@ def make_server(
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 length = 0
-            if not 0 < length <= MAX_ACTION_BYTES:
+            max_body_bytes = (
+                MAX_REVISION_BYTES
+                if is_v2 and request_path.endswith("/revise")
+                else MAX_ACTION_BYTES
+            )
+            if not 0 < length <= max_body_bytes:
                 self.send_error(413)
+                return
+            if is_v2:
+                raw_v2 = self.rfile.read(length)
+                if len(raw_v2) != length:
+                    self.send_error(400)
+                    return
+                assert actor is not None
+                dispatch_api_v2_post(
+                    handler=self,
+                    request_path=request_path,
+                    query=query,
+                    raw_body=raw_v2,
+                    config_path=config_path,
+                    actor=actor,
+                    action_worker=_action_worker,
+                    previews=previews,
+                    preview_lock=preview_lock,
+                    retain_inspection=retain_inspection,
+                    inspection_binding=inspection_binding,
+                )
                 return
             match = re.fullmatch(
                 r"/api/repositories/([0-9a-f]{24})/(preview|transition|bundle-preview|bundle-claim|"
@@ -1170,7 +1320,9 @@ def make_server(
             except WebError as error:
                 self._refuse(error, mutation=True)
 
-    return WebHTTPServer(("127.0.0.1", config.port if port is None else port), Handler)
+    server = WebHTTPServer(("127.0.0.1", config.port if port is None else port), Handler)
+    server.sse_poll_interval = sse_poll_interval
+    return server
 
 
 def _exec_reader() -> None:

@@ -1648,8 +1648,11 @@ class Task(BaseModel):
             data.pop("claims", None)
         if data.get("closure") is None:
             data.pop("closure", None)
+        if data.get("revision") == 1:
+            data.pop("revision", None)
         return data
     parent_task_id: TaskID | None = None
+    revision: int = Field(default=1, ge=1, le=(2**63) - 1)
     created_at: datetime.datetime
     updated_at: datetime.datetime
 
