@@ -1,10 +1,13 @@
 import { useMemo, useState } from "react";
+import type { ClaimTelemetryV2 } from "../api/schema.generated";
 import { STAGE_BANDS, statusToColumn } from "../api/snapshotTypes";
 import type { KanbanColumnId, TaskEntry } from "../api/snapshotTypes";
+import { ClaimTelemetryStrip } from "./ClaimTelemetryStrip";
 
 export interface StagesViewProps {
   tasks: TaskEntry[];
   taskRevisions: Record<string, number>;
+  claimTelemetry?: Record<string, ClaimTelemetryV2>;
   selectedTaskKey: string | null;
   onSelectTask: (task: TaskEntry) => void;
 }
@@ -12,6 +15,7 @@ export interface StagesViewProps {
 export function StagesView({
   tasks,
   taskRevisions,
+  claimTelemetry = {},
   selectedTaskKey,
   onSelectTask,
 }: StagesViewProps) {
@@ -79,6 +83,7 @@ export function StagesView({
                   bandTasks.map((task) => {
                     const isSelected = task.key === selectedTaskKey;
                     const rev = taskRevisions[task.key] ?? 1;
+                    const telemetry = claimTelemetry[task.key];
                     return (
                       <button
                         key={task.key}
@@ -87,15 +92,20 @@ export function StagesView({
                         aria-pressed={isSelected}
                         onClick={() => onSelectTask(task)}
                       >
-                        <span className="task-row-main">
-                          <span className="task-id-pill">{task.task_id}</span>
-                          <span className="task-row-title">{task.title}</span>
-                        </span>
-                        <span className="task-row-meta">
-                          <span className={`priority-pill is-${task.priority}`}>
-                            {task.priority}
+                        <span className="task-row-content">
+                          <span className="task-row-top">
+                            <span className="task-row-main">
+                              <span className="task-id-pill">{task.task_id}</span>
+                              <span className="task-row-title">{task.title}</span>
+                            </span>
+                            <span className="task-row-meta">
+                              <span className={`priority-pill is-${task.priority}`}>
+                                {task.priority}
+                              </span>
+                              <span className="rev-pill">v{rev}</span>
+                            </span>
                           </span>
-                          <span className="rev-pill">v{rev}</span>
+                          {telemetry && <ClaimTelemetryStrip telemetry={telemetry} variant="list" />}
                         </span>
                       </button>
                     );

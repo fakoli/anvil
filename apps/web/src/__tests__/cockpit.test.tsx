@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { AnvilApiClient } from "../api/client";
 import type { FrontierEventSourceLike } from "../api/useFrontierEvents";
+import { formatRemainingLease, inferHarnessLabel } from "../utils/claimTelemetry";
 
 const REPO_ID = "0123456789abcdef01234567";
 
@@ -385,5 +386,315 @@ describe("Review & Evidence cockpit and preview-first Agentic Strip", () => {
     expect(screen.getByText("Adversarial Review Gate (0/3 PASS)")).toBeTruthy();
     expect(screen.queryByText("stale-accepter")).toBeNull();
     expect(screen.queryByText("reopener")).toBeNull();
+  });
+
+  it("renders claim harness badges, expiring TTL warning, Preview -> Confirm Renew/Release, and Claims & Conflicts / Merge-Check inspector", async () => {
+    const now = Date.now();
+    let currentTelemetry = {
+      claim_id: "C9001",
+      claimed_by: "t005-dev",
+      session_id: "codex:sess-42",
+      created_at: new Date(now - 30 * 60_000).toISOString(),
+      lease_expires_at: new Date(now + 10 * 60_000).toISOString(),
+      last_heartbeat_at: new Date(now - 5 * 60_000).toISOString(),
+      last_renewed_at: new Date(now - 5 * 60_000).toISOString(),
+      renewal_count: 2,
+      latest_progress_phase: "implementing_ui",
+    };
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/catalog")) {
+        return jsonResponse({
+          api_version: "2.0",
+          machine: { id: "local", kind: "local", label: "dev" },
+          repositories: [
+            {
+              id: REPO_ID,
+              label: "anvil",
+              project_id: "anvil-ui-v2",
+              expected_schema_version: 28,
+              native_writer: true,
+              writable: true,
+            },
+          ],
+          workflow: { enabled: true, actor: "operator", reason: null },
+          csrf_token: "csrf-claims-1",
+        });
+      }
+      if (url.endsWith("/api/v2/inbox")) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: new Date(now).toISOString(),
+          summary: {
+            repositories_total: 1,
+            repositories_ok: 1,
+            repositories_failed: 0,
+            needs_review_count: 0,
+            decision_count: 0,
+          },
+          tasks: [],
+          decisions: [],
+          repository_errors: [],
+        });
+      }
+      if (url.includes(`/repositories/${REPO_ID}/snapshot`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: new Date(now).toISOString(),
+          machine: { id: "local", kind: "local", label: "dev" },
+          repository: {
+            id: REPO_ID,
+            label: "anvil",
+            project_id: "anvil-ui-v2",
+            expected_schema_version: 28,
+            native_writer: true,
+            writable: true,
+          },
+          snapshot: {
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Main", status: "approved" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "T010" },
+                  local_id: "T010",
+                  prd_ref: { prd_id: "default" },
+                  title: "Claimed UI Task",
+                  status: "claimed",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: ["Show telemetry"],
+                },
+              ],
+            },
+          },
+          claim_telemetry: {
+            "default:T010": currentTelemetry,
+          },
+          task_revisions: { "default:T010": 1 },
+          task_editability: { "default:T010": { editable: true, reason: null } },
+          workflow: {
+            enabled: true,
+            versions: { "default:T010": "v".repeat(64) },
+            actions: {
+              "default:T010": [
+                { id: "release", label: "Release", column: "ready", requires_reason: false },
+              ],
+            },
+          },
+        });
+      }
+      if (url.endsWith(`/tasks/default/T010/inspection`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_ID,
+          prd_id: "default",
+          task_id: "T010",
+          stored_task_id: "T010",
+          revision: 1,
+          editable: true,
+          task: {
+            id: "T010",
+            title: "Claimed UI Task",
+            status: "claimed",
+            priority: "high",
+            description: "Inspect claim telemetry",
+            updated_at: new Date(now).toISOString(),
+          },
+          actions: [{ id: "release", label: "Release", column: "ready", requires_reason: false }],
+          execution: {},
+          evidence: null,
+          claim_telemetry: currentTelemetry,
+          attempt_view: { current: { claim: { id: "C9001", claimed_by: "t005-dev" } } },
+          evidence_preflight: {},
+          reviews: [],
+          git_diff: { available: false, files_changed_count: 0 },
+        });
+      }
+      if (url.endsWith(`/tasks/default/T010/claim/renew/preview`)) {
+        return jsonResponse({
+          preview_id: "r".repeat(43),
+          title: "Renew claim C9001",
+          details: ["Task: default:T010", "Claim: C9001"],
+          requires_confirmation: true,
+          requires_reason: false,
+          resolutions: [],
+        });
+      }
+      if (url.endsWith(`/tasks/default/T010/claim/renew/confirm`)) {
+        const renewedExpiry = new Date(now + 240 * 60_000).toISOString();
+        const renewedAt = new Date(now).toISOString();
+        currentTelemetry = {
+          ...currentTelemetry,
+          lease_expires_at: renewedExpiry,
+          last_heartbeat_at: renewedAt,
+          last_renewed_at: renewedAt,
+          renewal_count: 3,
+        };
+        return jsonResponse({
+          ok: true,
+          claim_id: "C9001",
+          renewed: true,
+          lease_expires_at: renewedExpiry,
+          last_heartbeat_at: renewedAt,
+          last_renewed_at: renewedAt,
+          renewal_count: 3,
+          progress_source: "explicit",
+        });
+      }
+      if (url.endsWith(`/tasks/default/T010/preview`)) {
+        return jsonResponse({
+          preview_id: "x".repeat(43),
+          title: "Release claim C9001",
+          details: ["Task: default:T010"],
+          requires_confirmation: true,
+          requires_reason: false,
+          resolutions: [],
+        });
+      }
+      if (url.endsWith(`/tasks/default/T010/confirm`)) {
+        return jsonResponse({ ok: true, action: "release", claim_id: "C9001" });
+      }
+      if (url.includes(`/repositories/${REPO_ID}/conflicts`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_ID,
+          project_id: "anvil-ui-v2",
+          prd_id: "default",
+          count: 1,
+          conflict_groups: [
+            {
+              id: "CG-1",
+              name: "Web Shared UI",
+              reason: "Shares App.tsx",
+              task_ids: ["T010", "T011"],
+              active_task_ids: ["T010"],
+            },
+          ],
+          active_claims: [
+            {
+              ...currentTelemetry,
+              prd_id: "default",
+              task_id: "default:T010",
+              local_task_id: "T010",
+              branch: "agent/t010-ui",
+            },
+          ],
+        });
+      }
+      if (url.endsWith(`/tasks/default/T010/merge-check`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          repository_id: REPO_ID,
+          prd_id: "default",
+          task_id: "T010",
+          stored_task_id: "T010",
+          available: true,
+          ok: false,
+          branch: "agent/t010-ui",
+          base_ref: "main",
+          behind_count: 2,
+          has_conflicts: true,
+          conflict_probe: "merge-tree",
+          reason: "Overlaps with sibling branch",
+          siblings: {
+            conflicts: [
+              {
+                branch: "agent/t011-other",
+                files: ["apps/web/src/App.tsx"],
+                tasks: [{ task_id: "T011", claimed_by: "other-dev", claim_id: "C9002" }],
+              },
+            ],
+            shared_surfaces: [
+              {
+                branch: "agent/t012-css",
+                surfaces: [
+                  {
+                    surface: "styles",
+                    files: ["apps/web/src/styles/global.css"],
+                    sibling_files: ["apps/web/src/styles/global.css"],
+                  },
+                ],
+                tasks: [{ task_id: "T012", claimed_by: "css-dev", claim_id: "C9003" }],
+              },
+            ],
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+
+    expect(inferHarnessLabel("t005-dev", "codex:sess-42")).toBe("codex");
+    expect(formatRemainingLease(new Date(now + 10 * 60_000).toISOString(), now).isExpiring).toBe(
+      true,
+    );
+
+    const client = new AnvilApiClient({ fetchImpl: fetchMock });
+    render(<App client={client} createEventSource={passiveSource} />);
+
+    // List row shows harness/actor badge, expiring TTL warning, 2x renewed, and progress phase
+    const listTelemetry = await screen.findByTestId("claim-telemetry-list");
+    expect(within(listTelemetry).getByText("t005-dev")).toBeTruthy();
+    expect(within(listTelemetry).getByText("codex")).toBeTruthy();
+    expect(within(listTelemetry).getByText("2x renewed")).toBeTruthy();
+    expect(within(listTelemetry).getByText("implementing_ui")).toBeTruthy();
+    const listTtl = within(listTelemetry).getByText(/m left/);
+    expect(listTtl.className).toContain("is-expiring");
+
+    // Board card renders compact claim badges cleanly inside 220px column
+    fireEvent.click(screen.getByRole("tab", { name: "Board" }));
+    const boardCard = screen.getByTestId("kanban-card-T010");
+    const boardTelemetry = within(boardCard).getByTestId("claim-telemetry-board");
+    expect(within(boardTelemetry).getByText("t005-dev")).toBeTruthy();
+    expect(within(boardTelemetry).getByText("2x renewed")).toBeTruthy();
+    expect(within(boardTelemetry).getByText("implementing_ui")).toBeTruthy();
+
+    // Open Task Inspector -> shows detail telemetry + Renew & Release
+    fireEvent.click(within(boardCard).getByRole("button", { name: /Claimed UI Task/ }));
+    const detailTelemetry = await screen.findByTestId("claim-telemetry-detail");
+    expect(within(detailTelemetry).getByText("C9001")).toBeTruthy();
+    expect(within(detailTelemetry).getByText("2x renewed")).toBeTruthy();
+
+    // Click Renew -> Preview -> Confirm -> immediate TTL + renewal_count update
+    fireEvent.click(within(detailTelemetry).getByRole("button", { name: "Renew claim lease" }));
+    const renewDialog = await screen.findByRole("dialog");
+    expect(within(renewDialog).getByText("Renew claim C9001")).toBeTruthy();
+    fireEvent.click(within(renewDialog).getByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const updatedDetail = screen.getByTestId("claim-telemetry-detail");
+      expect(within(updatedDetail).getByText("3x renewed")).toBeTruthy();
+      expect(within(updatedDetail).getByText("4h left")).toBeTruthy();
+    });
+
+    // Review & Evidence tab also exposes Check Merge
+    fireEvent.click(screen.getByRole("tab", { name: "Review & Evidence" }));
+    const cockpitMergePanel = await screen.findByTestId("merge-check-panel");
+    fireEvent.click(within(cockpitMergePanel).getByRole("button", { name: "Check Merge" }));
+    await waitFor(() => {
+      expect(within(cockpitMergePanel).getByText("CONFLICTS")).toBeTruthy();
+      expect(within(cockpitMergePanel).getByText("2 behind")).toBeTruthy();
+      expect(within(cockpitMergePanel).getByText(/apps\/web\/src\/App\.tsx/)).toBeTruthy();
+    });
+
+    // Claims & Conflicts lens shows active claim, conflict group, and Merge Check + Release
+    fireEvent.click(screen.getByRole("button", { name: "Claims & Conflicts" }));
+    const claimsRegion = await screen.findByRole("region", {
+      name: "Active Claims and Conflicts",
+    });
+    expect(within(claimsRegion).getByText("Web Shared UI")).toBeTruthy();
+    expect(within(claimsRegion).getByText("1 active")).toBeTruthy();
+    expect(within(claimsRegion).getAllByText("agent/t010-ui").length).toBeGreaterThanOrEqual(1);
+
+    // Release from Claims & Conflicts routes through Preview -> Confirm
+    fireEvent.click(within(claimsRegion).getByRole("button", { name: "Release claim" }));
+    const releaseDialog = await screen.findByRole("dialog");
+    expect(within(releaseDialog).getByText("Release claim C9001")).toBeTruthy();
+    fireEvent.click(within(releaseDialog).getByRole("button", { name: "Confirm" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
   });
 });

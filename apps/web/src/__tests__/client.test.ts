@@ -228,4 +228,50 @@ describe("AnvilApiClient", () => {
       code: "http_502",
     });
   });
+
+  it("supports conflicts, merge-check, and claim renew preview/confirm with identifier validation", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse({ ok: true }));
+    const client = new AnvilApiClient({
+      baseUrl: "http://127.0.0.1:8780",
+      fetchImpl: fetchMock,
+      csrfToken: "tok-claim",
+    });
+
+    await client.getConflicts(REPO_ID);
+    await client.getConflicts(REPO_ID, { prd_id: "default" });
+    await client.getMergeCheck(REPO_ID, "default", "T001");
+    await client.previewClaimRenew(REPO_ID, "default", "T001", {
+      claim_id: "C123",
+      lease_minutes: 60,
+    });
+    await client.confirmClaimRenew(REPO_ID, "default", "T001", {
+      preview_id: "c".repeat(43),
+      confirmed: true,
+    });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/conflicts`,
+    );
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/conflicts?prd_id=default`,
+    );
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/tasks/default/T001/merge-check`,
+    );
+    expect(fetchMock.mock.calls[3]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/tasks/default/T001/claim/renew/preview`,
+    );
+    expect(fetchMock.mock.calls[4]?.[0]).toBe(
+      `http://127.0.0.1:8780/api/v2/repositories/${REPO_ID}/tasks/default/T001/claim/renew/confirm`,
+    );
+
+    await expect(client.getMergeCheck(REPO_ID, "bad:prd", "T001")).rejects.toMatchObject({
+      code: "invalid_identifier",
+    });
+    await expect(
+      client.previewClaimRenew(REPO_ID, "default", "../escape"),
+    ).rejects.toMatchObject({
+      code: "invalid_identifier",
+    });
+  });
 });

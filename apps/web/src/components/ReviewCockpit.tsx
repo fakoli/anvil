@@ -1,14 +1,28 @@
-import type { GitDiffFileStatV2, GitDiffSummaryV2 } from "../api/schema.generated";
+import type {
+  ClaimTelemetryV2,
+  GitDiffFileStatV2,
+  GitDiffSummaryV2,
+  MergeCheckResponseV2,
+} from "../api/schema.generated";
+import { ClaimTelemetryStrip } from "./ClaimTelemetryStrip";
+import { MergeCheckPanel } from "./MergeCheckPanel";
 
 export interface ReviewCockpitProps {
   reviews: Record<string, unknown>[];
   attemptView?: Record<string, unknown>;
+  claimTelemetry?: ClaimTelemetryV2 | null;
+  mergeCheck?: MergeCheckResponseV2 | null;
+  mergeCheckLoading?: boolean;
+  mergeCheckError?: string | null;
   evidence: Record<string, unknown> | null | undefined;
   evidencePreflight: Record<string, unknown>;
   gitDiff: GitDiffSummaryV2;
   workflowEnabled: boolean;
   actions: Record<string, unknown>[];
   onRequestAction: (actionId: string) => void;
+  onCheckMerge?: () => void;
+  onRenewClaim?: () => void;
+  onReleaseClaim?: () => void;
 }
 
 function asString(val: unknown, fallback = ""): string {
@@ -65,12 +79,19 @@ function classifyDiffLine(line: string): string {
 export function ReviewCockpit({
   reviews,
   attemptView,
+  claimTelemetry = null,
+  mergeCheck = null,
+  mergeCheckLoading = false,
+  mergeCheckError = null,
   evidence,
   evidencePreflight,
   gitDiff,
   workflowEnabled,
   actions,
   onRequestAction,
+  onCheckMerge,
+  onRenewClaim,
+  onReleaseClaim,
 }: ReviewCockpitProps) {
   const attemptCurrent = asRecord(attemptView?.current);
   const rawCurrentReviews = Array.isArray(attemptCurrent?.reviews)
@@ -113,6 +134,30 @@ export function ReviewCockpit({
 
   return (
     <div className="cockpit-stack">
+      {claimTelemetry && (
+        <section className="cockpit-section" aria-label="Active Claim Lease">
+          <h3 className="inbox-section-title">Active Claim Lease</h3>
+          <ClaimTelemetryStrip
+            telemetry={claimTelemetry}
+            variant="detail"
+            workflowEnabled={workflowEnabled}
+            onRenew={onRenewClaim}
+            onRelease={onReleaseClaim}
+          />
+        </section>
+      )}
+
+      {(onCheckMerge || mergeCheck || mergeCheckError) && (
+        <section className="cockpit-section" aria-label="Merge Check">
+          <MergeCheckPanel
+            result={mergeCheck}
+            loading={mergeCheckLoading}
+            error={mergeCheckError}
+            onRunCheck={onCheckMerge}
+          />
+        </section>
+      )}
+
       <section className="cockpit-section" aria-label="3-Reviewer Adversarial Gate">
         <div className="cockpit-section-header">
           <h3 className="inbox-section-title">
