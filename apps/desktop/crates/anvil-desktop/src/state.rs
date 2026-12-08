@@ -11,9 +11,10 @@ use crate::settings::SettingsModalState;
 use crate::theme::{DesignSystem, ThemeId, ThemePalette};
 use anvil_client::{
     BundlesResponseV2, CatalogResponseV2, ClaimTelemetryV2, ConflictsResponseV2,
-    ExecutionStatusResponseV2, FrontierEventV2, FrontierUpdate, InboxResponseV2,
-    MergeCheckResponseV2, PrdDocumentResponseV2, RepositorySnapshotResponseV2,
-    ScoreExpansionCandidateV2, ScoreJobStateV2, ScoreJobStatusV2, TaskInspectionResponseV2,
+    ExecutionStatusResponseV2, FrontierEventV2, FrontierUpdate, HostDiagnosticsResponseV2,
+    HostLogEntryV2, HostLogSourceV2, InboxResponseV2, MergeCheckResponseV2,
+    PrdDocumentResponseV2, RepositorySnapshotResponseV2, ScoreExpansionCandidateV2,
+    ScoreJobStateV2, ScoreJobStatusV2, TaskInspectionResponseV2,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -196,6 +197,7 @@ pub enum ActiveLens {
     Bundles,
     Claims,
     Frontier,
+    Host,
 }
 
 impl ActiveLens {
@@ -206,6 +208,7 @@ impl ActiveLens {
             Self::Bundles => "Bundles",
             Self::Claims => "Claims & Conflicts",
             Self::Frontier => "Event Frontier",
+            Self::Host => "Host Config & Logs",
         }
     }
 }
@@ -276,6 +279,7 @@ pub enum PaletteAction {
     OpenPrdEditor,
     OpenSettings,
     OpenHostManager,
+    OpenHostDiagnostics,
     OpenScorePanel,
     OpenCreatePrd,
     PreviewPlan,
@@ -339,6 +343,10 @@ pub struct AppState {
     pub host_switcher: HostSwitcherState,
     pub host_dropdown_open: bool,
     pub pending_host_switch: bool,
+    pub host_diagnostics: Option<HostDiagnosticsResponseV2>,
+    pub host_diagnostics_loading: bool,
+    pub host_diagnostics_error: Option<String>,
+    pub host_log_filter: Option<HostLogSourceV2>,
     pub score_jobs: Vec<ScoreJobStatusV2>,
     pub active_score_job: Option<ScoreJobStatusV2>,
     pub score_modal: ScoreModalState,
@@ -398,6 +406,10 @@ impl AppState {
             host_switcher: HostSwitcherState::default(),
             host_dropdown_open: false,
             pending_host_switch: false,
+            host_diagnostics: None,
+            host_diagnostics_loading: false,
+            host_diagnostics_error: None,
+            host_log_filter: None,
             score_jobs: Vec::new(),
             active_score_job: None,
             score_modal: ScoreModalState::default(),
@@ -561,6 +573,10 @@ impl AppState {
         self.decision_inputs.clear();
         self.active_decision_id = None;
         self.settings = SettingsModalState::default();
+        self.host_diagnostics = None;
+        self.host_diagnostics_loading = false;
+        self.host_diagnostics_error = None;
+        self.host_log_filter = None;
         self.score_jobs.clear();
         self.active_score_job = None;
         self.score_modal = ScoreModalState::default();
@@ -578,6 +594,19 @@ impl AppState {
             || self.prd_create_modal.is_open
             || self.bundle_create_modal.is_open
             || self.bundle_checkpoint_modal.is_open
+    }
+
+    pub fn filtered_host_logs(&self) -> Vec<&HostLogEntryV2> {
+        let Some(diag) = &self.host_diagnostics else {
+            return Vec::new();
+        };
+        diag.logs
+            .iter()
+            .filter(|entry| {
+                self.host_log_filter
+                    .is_none_or(|src| entry.source == src)
+            })
+            .collect()
     }
 
     pub fn apply_score_job_status(&mut self, job: ScoreJobStatusV2) {
@@ -1129,6 +1158,11 @@ impl AppState {
                 label: "Host: Manage Host Profiles".into(),
                 subtitle: "Add, remove, or switch saved Workbench host controllers".into(),
                 action: PaletteAction::OpenHostManager,
+            },
+            PaletteItem {
+                label: "Host: Config & Activity Logs".into(),
+                subtitle: "Inspect host identity, write policy, and redacted controller/frontier logs".into(),
+                action: PaletteAction::OpenHostDiagnostics,
             },
         ];
 

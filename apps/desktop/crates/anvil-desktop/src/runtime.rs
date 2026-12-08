@@ -10,7 +10,7 @@ use anvil_client::{
     ClaimRenewPreviewRequestV2, CloseResolution, ConfirmTaskActionOutcomeV2, ConflictsResponseV2,
     ExecutionConfirmation, ExecutionPreviewRequest, ExecutionStatusResponseV2,
     FrontierSubscription, FrontierUpdate, GlobalSettingsResponseV2, HarnessesResponseV2,
-    InboxResponseV2, MergeCheckResponseV2, MetadataPreviewRequest, PlanConfirmRequestV2,
+    HostDiagnosticsResponseV2, InboxResponseV2, MergeCheckResponseV2, MetadataPreviewRequest, PlanConfirmRequestV2,
     PlanPreviewRequestV2, PrdActionConfirmRequestV2, PrdActionPreviewRequestV2,
     PrdCreateConfirmRequestV2, PrdCreatePreviewRequestV2, PrdDocumentResponseV2,
     PrdReviseRequestV2, PreviewResponseV2, RepositorySnapshotResponseV2,
@@ -47,6 +47,7 @@ pub enum RuntimeCommand {
     LoadScoreJobs {
         repository_id: String,
     },
+    LoadHostDiagnostics,
     LoadConflicts {
         repository_id: String,
         prd_id: Option<String>,
@@ -177,6 +178,8 @@ pub enum RuntimeEvent {
         base_url: String,
         message: String,
     },
+    HostDiagnosticsLoaded(Box<HostDiagnosticsResponseV2>),
+    HostDiagnosticsError(String),
     Error(String),
 }
 
@@ -639,6 +642,24 @@ async fn handle_command(
                             .await;
                     }
                 }
+                match client.get_host_diagnostics().await {
+                    Ok(diag) => {
+                        let _ = send_event(
+                            events_tx,
+                            RuntimeEvent::HostDiagnosticsLoaded(Box::new(diag)),
+                            shutdown,
+                        )
+                        .await;
+                    }
+                    Err(err) => {
+                        let _ = send_event(
+                            events_tx,
+                            RuntimeEvent::HostDiagnosticsError(err.to_string()),
+                            shutdown,
+                        )
+                        .await;
+                    }
+                }
             } else {
                 bootstrap_initial(
                     client,
@@ -715,6 +736,24 @@ async fn handle_command(
                 }
             }
         }
+        RuntimeCommand::LoadHostDiagnostics => match client.get_host_diagnostics().await {
+            Ok(diag) => {
+                let _ = send_event(
+                    events_tx,
+                    RuntimeEvent::HostDiagnosticsLoaded(Box::new(diag)),
+                    shutdown,
+                )
+                .await;
+            }
+            Err(err) => {
+                let _ = send_event(
+                    events_tx,
+                    RuntimeEvent::HostDiagnosticsError(err.to_string()),
+                    shutdown,
+                )
+                .await;
+            }
+        },
         RuntimeCommand::LoadConflicts {
             repository_id,
             prd_id,
@@ -2024,6 +2063,9 @@ async fn handle_cas_confirm(
                     if let Ok(mut g) = active_prd.lock() {
                         *g = created_prd.clone();
                     }
+                    if let Ok(mut g) = active_task.lock() {
+                        *g = None;
+                    }
                     let _ = send_event(
                         events_tx,
                         RuntimeEvent::PrdCreated(doc),
@@ -2270,6 +2312,24 @@ async fn bootstrap_initial(
 
     if let Ok(inbox) = client.get_inbox().await {
         let _ = send_event(events_tx, RuntimeEvent::InboxLoaded(inbox), shutdown).await;
+    }
+    match client.get_host_diagnostics().await {
+        Ok(diag) => {
+            let _ = send_event(
+                events_tx,
+                RuntimeEvent::HostDiagnosticsLoaded(Box::new(diag)),
+                shutdown,
+            )
+            .await;
+        }
+        Err(err) => {
+            let _ = send_event(
+                events_tx,
+                RuntimeEvent::HostDiagnosticsError(err.to_string()),
+                shutdown,
+            )
+            .await;
+        }
     }
 }
 

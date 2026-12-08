@@ -72,21 +72,53 @@ pub fn render_rail(
             )
             .child(
                 div()
-                    .id("rail-host-manage-btn")
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .rounded(px(palette.radius_px))
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .bg(palette.bg_card)
-                    .text_size(px(state.design.typography.xs))
-                    .text_color(palette.ink_secondary)
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|shell, _, _, cx| shell.open_host_modal(cx)),
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("rail-host-logs-btn")
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(palette.radius_px))
+                            .border_1()
+                            .border_color(if state.active_lens == ActiveLens::Host {
+                                palette.accent
+                            } else {
+                                palette.border_subtle
+                            })
+                            .bg(if state.active_lens == ActiveLens::Host {
+                                palette.accent_soft
+                            } else {
+                                palette.bg_card
+                            })
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_secondary)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|shell, _, _, cx| shell.open_host_diagnostics(cx)),
+                            )
+                            .child("Logs"),
                     )
-                    .child("Manage"),
+                    .child(
+                        div()
+                            .id("rail-host-manage-btn")
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(palette.radius_px))
+                            .border_1()
+                            .border_color(palette.border_subtle)
+                            .bg(palette.bg_card)
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_secondary)
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|shell, _, _, cx| shell.open_host_modal(cx)),
+                            )
+                            .child("Manage"),
+                    ),
             ),
     );
 
@@ -227,6 +259,25 @@ pub fn render_rail(
         );
 
         host_section = host_section.child(menu);
+    }
+    if let Some(diag) = &state.host_diagnostics {
+        let mode_label = if diag.write_policy.allow_writes {
+            "rw"
+        } else {
+            "ro"
+        };
+        host_section = host_section.child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_muted)
+                .child(format!(
+                    "{} · v{} · s{} · {} repo(s) · {mode_label}",
+                    diag.host_label,
+                    diag.anvil_version,
+                    diag.schema_version,
+                    diag.enrolled_repositories
+                )),
+        );
     }
     top = top.child(host_section);
 
@@ -444,6 +495,7 @@ pub fn render_rail(
         ActiveLens::Bundles,
         ActiveLens::Claims,
         ActiveLens::Frontier,
+        ActiveLens::Host,
     ]
     .into_iter()
     .enumerate()

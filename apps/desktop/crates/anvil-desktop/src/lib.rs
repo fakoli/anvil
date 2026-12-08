@@ -32,8 +32,8 @@ use crate::state::{
 };
 use crate::theme::{DesignSystem, ThemePalette};
 use anvil_client::{
-    AnvilClientConfig, ExecutionPreviewOperation, LlmProviderNameV2, LlmReasoningEffortV2,
-    LlmTierNameV2, PrdActionKind, TaskActionKind,
+    AnvilClientConfig, ExecutionPreviewOperation, HostLogSourceV2, LlmProviderNameV2,
+    LlmReasoningEffortV2, LlmTierNameV2, PrdActionKind, TaskActionKind,
 };
 use gpui::{
     AnyElement, App, AppContext, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable,
@@ -584,6 +584,15 @@ impl WorkbenchShell {
                     state.pending_host_switch = false;
                     state.last_error = Some(format!("Failed switching host to {base_url}: {message}"));
                 }
+                RuntimeEvent::HostDiagnosticsLoaded(diag) => {
+                    state.host_diagnostics_loading = false;
+                    state.host_diagnostics_error = None;
+                    state.host_diagnostics = Some(*diag);
+                }
+                RuntimeEvent::HostDiagnosticsError(err) => {
+                    state.host_diagnostics_loading = false;
+                    state.host_diagnostics_error = Some(err);
+                }
                 RuntimeEvent::Error(err) => {
                     state.last_error = Some(err);
                 }
@@ -648,9 +657,45 @@ impl WorkbenchShell {
                         }
                     }
                 }
+                ActiveLens::Host => {
+                    self.refresh_host_diagnostics(cx);
+                }
                 _ => {}
             }
         }
+        cx.notify();
+    }
+
+    pub fn open_host_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.host_dropdown_open = false;
+            s.palette_open = false;
+            cx.notify();
+        });
+        self.switch_lens(ActiveLens::Host, cx);
+    }
+
+    pub fn refresh_host_diagnostics(&mut self, cx: &mut Context<Self>) {
+        self.state.update(cx, |s, cx| {
+            s.host_diagnostics_loading = true;
+            s.host_diagnostics_error = None;
+            cx.notify();
+        });
+        if let Some(bridge) = &self.bridge {
+            bridge.send(RuntimeCommand::LoadHostDiagnostics);
+        }
+        cx.notify();
+    }
+
+    pub fn set_host_log_filter(
+        &mut self,
+        filter: Option<HostLogSourceV2>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.update(cx, |s, cx| {
+            s.host_log_filter = filter;
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -2663,6 +2708,7 @@ impl WorkbenchShell {
             PaletteAction::OpenPrdEditor => self.open_prd_editor(cx),
             PaletteAction::OpenSettings => self.open_settings_modal(cx),
             PaletteAction::OpenHostManager => self.open_host_modal(cx),
+            PaletteAction::OpenHostDiagnostics => self.open_host_diagnostics(cx),
             PaletteAction::OpenScorePanel => self.open_score_modal(cx),
             PaletteAction::OpenCreatePrd => self.open_prd_create_modal(cx),
             PaletteAction::PreviewPlan => self.request_plan_preview(cx),

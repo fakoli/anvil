@@ -1,5 +1,7 @@
-use anvil_client::{AnvilClientConfig, PrdActionKind, ScoreJobStateV2, TaskActionKind};
+use anvil_client::{AnvilClientConfig, HostLogSourceV2, PrdActionKind, ScoreJobStateV2, TaskActionKind};
 use anvil_desktop::cas_modal::{CasModalState, CasPreviewTarget};
+use anvil_desktop::editor::DraftStore;
+use anvil_desktop::hosts::{HostProfile, HostProfileStore, WorkbenchHostsFile};
 use anvil_desktop::macos::{NotificationDispatcher, RecordingNotificationBackend};
 use anvil_desktop::runtime::{AnvilRuntimeBridge, RuntimeCommand};
 use anvil_desktop::state::{ActiveLens, AppState, ConnectionStatus, LeftViewMode};
@@ -871,4 +873,367 @@ Check ledger balances cleanly.
     .await;
 
     bridge.send(RuntimeCommand::Shutdown);
+}
+
+#[gpui::test]
+async fn desktop_dual_host_diagnostics_and_isolation_e2e(cx: &mut TestAppContext) {
+    let host_a = FixtureServerGuard::spawn();
+    let host_b = FixtureServerGuard::spawn();
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "anvil-desktop-dual-host-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&tmp_dir).expect("create temp host dir");
+    let hosts_path = tmp_dir.join("config").join("anvil").join("workbench-hosts.json");
+    let host_store = HostProfileStore::new(&hosts_path).expect("create host profile store");
+    let profile_a = HostProfile::new("host-a", "Fixture Host A", &host_a.base_url, None).unwrap();
+    let profile_b = HostProfile::new("host-b", "Fixture Host B", &host_b.base_url, None).unwrap();
+    host_store
+        .save(&WorkbenchHostsFile {
+            schema_version: 1,
+            active_host_id: Some("host-a".to_string()),
+            hosts: vec![profile_a, profile_b],
+        })
+        .expect("save host profiles");
+
+    let bridge = Arc::new(
+        AnvilRuntimeBridge::start_with_drafts(
+            AnvilClientConfig::local(&host_a.base_url),
+            DraftStore::new(tmp_dir.join("drafts")),
+        )
+        .expect("start desktop runtime bridge on host A"),
+    );
+
+    let design = DesignSystem::from_embedded().expect("valid embedded design tokens");
+    let recorder = Arc::new(RecordingNotificationBackend::default());
+    let notifier = NotificationDispatcher::with_backend(recorder);
+    cx.update(register_keybindings);
+
+    let bridge_view = Arc::clone(&bridge);
+    let store_view = host_store.clone();
+    let (shell_entity, _window) = cx.add_window_view(|window, cx| {
+        let view = WorkbenchShell::with_bridge_and_host_store_manual_pump(
+            design,
+            bridge_view,
+            notifier,
+            Some(store_view),
+            cx,
+        );
+        let focus = gpui::Focusable::focus_handle(&view, cx);
+        window.focus(&focus, cx);
+        view
+    });
+
+    // 1. Host A bootstraps catalog + host_diagnostics (schema 28, 2 repos, read_write).
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(12),
+        "Host A catalog & diagnostics loaded",
+        |s| {
+            s.catalog.is_some()
+                && s.selected_repo_id.is_some()
+                && s.host_diagnostics.is_some()
+                && s.last_error.is_none()
+        },
+    )
+    .await;
+
+    let alpha_a_id = cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let diag = s.host_diagnostics.as_ref().unwrap();
+        assert_eq!(diag.schema_version, 28);
+        assert_eq!(diag.enrolled_repositories, 2);
+        assert!(diag.write_policy.allow_writes);
+        s.selected_repo_id.clone().unwrap()
+    });
+
+    // Mutate Host A (create named PRD host-a-only & set auto_expand_threshold=2) to generate distinct state & controller logs.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_prd_create_modal(cx);
+            shell.state.update(cx, |s, _| {
+                s.prd_create_modal.prd_id = "host-a-only".into();
+                s.prd_create_modal.title = "Host A Only PRD".into();
+            });
+            shell.request_prd_create_preview(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "host-a-only PRD preview ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::PrdCreate { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "host-a-only PRD created on Host A",
+        |s| {
+            s.cas_modal.is_none()
+                && s.prds_in_snapshot().iter().any(|p| p.prd_id == "host-a-only")
+                && s.active_prd
+                    .as_ref()
+                    .is_some_and(|p| p.prd_id == "host-a-only")
+                && s.prd_draft.is_some()
+                && s.last_error.is_none()
+        },
+    )
+    .await;
+
+    // Save a revision on host-a-only so events.jsonl records target=prd:host-a-only, then run a deterministic Score job on default PRD.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.state.update(cx, |s, _| {
+                if let Some(pd) = &mut s.prd_draft {
+                    pd.markdown.push_str("\n## Host Marker\n- Host A log marker.\n");
+                    pd.dirty = true;
+                }
+            });
+            shell.save_active_draft(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "host-a-only PRD revised",
+        |s| {
+            !s.save_in_flight
+                && s.active_prd
+                    .as_ref()
+                    .is_some_and(|p| p.prd_id == "host-a-only" && p.revision >= 2)
+        },
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.select_prd("default".into(), cx);
+            shell.open_score_modal(cx);
+            shell.set_score_mode(false, None, cx);
+            shell.request_score_preview(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "Host A score preview ready",
+        |s| matches!(&s.cas_modal, Some(CasModalState::Ready(r)) if matches!(r.target, CasPreviewTarget::Score { .. })),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_cas_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(15),
+        "Host A deterministic score job succeeded",
+        |s| {
+            s.cas_modal.is_none()
+                && s.active_score_job
+                    .as_ref()
+                    .is_some_and(|j| j.state == ScoreJobStateV2::Succeeded)
+        },
+    )
+    .await;
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.open_settings_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "Host A settings loaded",
+        |s| s.settings.is_open && !s.settings.loading && s.settings.settings.is_some(),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_settings_auto_expand_threshold(2, cx);
+            shell.preview_settings_update(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "Host A settings preview ready",
+        |s| s.settings.pending_preview.is_some(),
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.confirm_settings_update(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "Host A settings confirmed (threshold=2)",
+        |s| {
+            !s.settings.busy
+                && s.settings.pending_preview.is_none()
+                && s.settings
+                    .settings
+                    .as_ref()
+                    .is_some_and(|cfg| cfg.auto_expand_threshold == 2)
+        },
+    )
+    .await;
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.close_settings_modal(cx);
+            shell.open_host_diagnostics(cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "Host A logs include host-a-only activity and score_job entry",
+        |s| {
+            s.active_lens == ActiveLens::Host
+                && !s.host_diagnostics_loading
+                && s.host_diagnostics.as_ref().is_some_and(|d| {
+                    let has_host_a_marker = d.logs.iter().any(|l| {
+                        l.message.contains("host-a-only")
+                            || l.target
+                                .as_deref()
+                                .is_some_and(|t| t.contains("host-a-only"))
+                    });
+                    let has_score_job = d.logs.iter().any(|l| l.source == HostLogSourceV2::ScoreJob);
+                    let has_controller = d.logs.iter().any(|l| l.source == HostLogSourceV2::Controller);
+                    has_host_a_marker && has_score_job && has_controller
+                })
+        },
+    )
+    .await;
+
+    // Exercise log filter in Host Config & Logs lens
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.set_host_log_filter(Some(HostLogSourceV2::Controller), cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert!(
+            s.filtered_host_logs()
+                .iter()
+                .all(|l| l.source == HostLogSourceV2::Controller)
+        );
+    });
+
+    // 2. Switch to Host B -> zero cross-contamination of repos, settings, PRDs, or logs.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.switch_to_host("host-b".to_string(), cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(15),
+        "Host B catalog & diagnostics loaded cleanly",
+        |s| {
+            !s.pending_host_switch
+                && s.catalog.is_some()
+                && s.snapshot.is_some()
+                && s.host_diagnostics.is_some()
+                && s.selected_repo_id.as_deref() != Some(alpha_a_id.as_str())
+                && s.last_error.is_none()
+        },
+    )
+    .await;
+
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(s.host_switcher.active_host_id.as_deref(), Some("host-b"));
+        assert!(!s.prds_in_snapshot().iter().any(|p| p.prd_id == "host-a-only"));
+        let diag_b = s.host_diagnostics.as_ref().unwrap();
+        assert_eq!(diag_b.enrolled_repositories, 2);
+        assert_eq!(diag_b.schema_version, 28);
+        assert!(
+            !diag_b.logs.iter().any(|l| {
+                l.source == HostLogSourceV2::ScoreJob
+                    || l.message.contains("host-a-only")
+                    || l.target
+                        .as_deref()
+                        .is_some_and(|t| t.contains("host-a-only"))
+            }),
+            "Host B logs must not contain Host A score_job or host-a-only activity"
+        );
+    });
+
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| shell.open_settings_modal(cx));
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(10),
+        "Host B untouched settings loaded",
+        |s| s.settings.is_open && !s.settings.loading && s.settings.settings.is_some(),
+    )
+    .await;
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        assert_eq!(
+            s.settings.settings.as_ref().unwrap().auto_expand_threshold,
+            4
+        );
+    });
+
+    // 3. Switch back to Host A -> Host A PRDs, settings (threshold=2), and logs return cleanly.
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.close_settings_modal(cx);
+            shell.switch_to_host("host-a".to_string(), cx);
+        });
+    });
+    pump_until(
+        cx,
+        &shell_entity,
+        &bridge,
+        Duration::from_secs(15),
+        "Switched back to Host A cleanly",
+        |s| {
+            !s.pending_host_switch
+                && s.selected_repo_id.as_deref() == Some(alpha_a_id.as_str())
+                && s.prds_in_snapshot().iter().any(|p| p.prd_id == "host-a-only")
+                && s.host_diagnostics.is_some()
+                && s.last_error.is_none()
+        },
+    )
+    .await;
+
+    bridge.send(RuntimeCommand::Shutdown);
+    drop(bridge);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

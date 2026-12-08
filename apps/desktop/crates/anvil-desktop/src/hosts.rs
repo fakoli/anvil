@@ -763,6 +763,80 @@ pub fn render_host_modal(
         );
     }
 
+    if let Some(diag) = &state.host_diagnostics {
+        let mode = if diag.write_policy.allow_writes {
+            format!(
+                "read_write (actor: {})",
+                diag.write_policy.actor.as_deref().unwrap_or("default")
+            )
+        } else {
+            "read_only".to_string()
+        };
+        card = card.child(
+            div()
+                .p(px(10.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_card)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.ink_primary)
+                                .child(format!(
+                                    "Active Host: {} ({}) · anvil v{} · schema v{}",
+                                    diag.host_label,
+                                    diag.machine.id,
+                                    diag.anvil_version,
+                                    diag.schema_version
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_secondary)
+                                .child(format!(
+                                    "{} repo(s) · {} · {} log(s)",
+                                    diag.enrolled_repositories,
+                                    mode,
+                                    diag.logs.len()
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("host-modal-open-logs-btn")
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_elevated)
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|shell, _, _, cx| {
+                                shell.close_host_modal(cx);
+                                shell.open_host_diagnostics(cx);
+                            }),
+                        )
+                        .child("Config & Logs"),
+                ),
+        );
+    }
+
     // Saved hosts list
     let mut list = div().flex().flex_col().gap(px(6.0)).child(
         div()

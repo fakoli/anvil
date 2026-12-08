@@ -345,6 +345,38 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
                     "config_digest": "e".repeat(64)
                 }),
             ),
+            ("GET", "/api/v2/host") => ServerReply::Json(
+                200,
+                json!({
+                    "api_version": "2.0",
+                    "observed_at": "2026-12-07T16:00:00Z",
+                    "machine": { "id": "local-dev", "label": "Local Node", "kind": "local" },
+                    "host_label": "Primary Node",
+                    "anvil_version": "0.1.0",
+                    "schema_version": 28,
+                    "enrolled_repositories": 2,
+                    "write_policy": {
+                        "allow_writes": true,
+                        "actor": "e2e-operator",
+                        "mode": "read_write",
+                        "writable_repositories": 2,
+                        "read_only_repositories": 0,
+                        "allowed_origins_count": 1
+                    },
+                    "logs": [{
+                        "timestamp": "2026-12-07T16:00:00Z",
+                        "source": "controller",
+                        "level": "info",
+                        "action": "server.started",
+                        "repository_id": REPO_ID,
+                        "repository_label": "Alpha App",
+                        "actor": "e2e-operator",
+                        "target": "default",
+                        "message": "Listening on 127.0.0.1"
+                    }],
+                    "logs_truncated": false
+                }),
+            ),
             ("GET", "/api/v2/harnesses") => ServerReply::Json(
                 200,
                 json!({
@@ -1132,6 +1164,13 @@ async fn enforces_csrf_origin_identifiers_redirects_and_all_v2_routes() {
 
     let inbox = client.get_inbox().await.unwrap();
     assert_eq!(inbox.summary.repositories_ok, 1);
+
+    let host_diag = client.get_host_diagnostics().await.unwrap();
+    assert_eq!(host_diag.host_label, "Primary Node");
+    assert_eq!(host_diag.schema_version, 28);
+    assert_eq!(host_diag.enrolled_repositories, 2);
+    assert_eq!(host_diag.logs.len(), 1);
+    assert_eq!(host_diag.logs[0].source, HostLogSourceV2::Controller);
 
     let settings = client.get_settings().await.unwrap();
     assert_eq!(settings.llm_provider, Some(LlmProviderNameV2::AgentSdk));
