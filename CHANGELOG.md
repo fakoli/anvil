@@ -6,6 +6,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.37] - 2026-12-08
+
+### Fixed
+
+- Restore `read_request_slots = 4` admission bound inside `anvil.web` to preserve HTTP capacity isolation under uncached cold-read contention while serving warm API v2 reads directly from `WebReadIndex`.
+
 ## [0.6.36] - 2026-12-08
 
 ### Added

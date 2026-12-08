@@ -1275,7 +1275,7 @@ def make_server(
     preview_lock = threading.Lock()
     reads: dict[str, Future[dict[str, Any]]] = {}
     read_lock = threading.Lock()
-    read_request_slots = threading.BoundedSemaphore(8)
+    read_request_slots = threading.BoundedSemaphore(4)
 
     def retain_inspection(repository: Repository, binding: dict[str, Any]) -> str:
         inspection_id = secrets.token_urlsafe(32)
