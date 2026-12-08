@@ -251,6 +251,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
     sample_job = "b" * 32
     get_samples = [
         "/api/v2/catalog",
+        "/api/v2/hosts",
         "/api/v2/inbox",
         "/api/v2/settings",
         "/api/v2/harnesses",
@@ -337,6 +338,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         assert any(rx.fullmatch(sample) for rx in declared_gets), f"Missing GET path: {sample}"
         if sample not in {
             "/api/v2/catalog",
+            "/api/v2/hosts",
             "/api/v2/inbox",
             "/api/v2/settings",
             "/api/v2/harnesses",
@@ -454,6 +456,12 @@ def test_runtime_payloads_conform_to_openapi_schemas(tmp_path: Path, monkeypatch
 
     with _running_v2_server(config_path) as server:
         # 1. Live GET endpoints
+        st, hosts_payload = _http_request(server, "GET", "/api/v2/hosts")
+        assert st == 200
+        _validate_against_schema(
+            hosts_payload, schemas["HostDirectoryResponseV2"], schemas, path="hosts"
+        )
+
         st, catalog = _http_request(server, "GET", "/api/v2/catalog")
         assert st == 200
         _validate_against_schema(catalog, schemas["CatalogResponseV2"], schemas, path="catalog")

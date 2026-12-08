@@ -1,7 +1,7 @@
 {
   "name": "anvil",
   "displayName": "Anvil",
-  "version": "0.6.33",
+  "version": "0.6.34",
   "description": "Local-first, runtime-neutral project state for humans and AI coding agents \u2014 turn PRDs into lockable, evidence-backed work packets.",
   "logo": "assets/logo-256.png",
   "author": {

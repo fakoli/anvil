@@ -96,6 +96,7 @@ from .models import (
     HarnessCapabilityV2,
     HarnessesResponseV2,
     HostDiagnosticsResponseV2,
+    HostDirectoryResponseV2,
     HostLogEntryV2,
     HostWritePolicyV2,
     InboxDecisionItemV2,
@@ -114,6 +115,7 @@ from .models import (
     MergeCheckSurfaceSkippedV2,
     PrdDecisionItemV2,
     PrdDocumentResponseV2,
+    RemoteHostSummaryV2,
     RepositorySnapshotResponseV2,
     RepositorySummaryV2,
     TaskEditabilityV2,
@@ -131,7 +133,8 @@ _SAFE_GIT_REF_RE = re.compile(r"^[0-9A-Za-z._/@^{}~-]{1,256}$")
 _PATH_PREFIX_RE = re.compile(r"(?:[A-Za-z]:\\|/)[^\s\"'`<>|]+")
 _HOST_LOG_PATH_RE = re.compile(
     r"(?:(?<=^)|(?<=[\s=(\"'`:,]))"
-    r"(?:[A-Za-z]:\\[^\s\"'`<>|]+|/(?!/)(?!api(?:/|$))[^\s\"'`<>|]+)"
+    r"(?:[A-Za-z]:\\[^\s\"'`<>|]+|/(?!/)"
+    r"(?!api(?:/|$)|hosts/[a-z0-9][a-z0-9_-]*/api(?:/|$))[^\s\"'`<>|]+)"
 )
 _GIT_SUBPROCESS_TIMEOUT_SECONDS = 5.0
 
@@ -727,6 +730,22 @@ def build_catalog(
             reason=None if allow_writes else "Read-only session.",
         ),
         csrf_token=csrf_token if allow_writes else None,
+    )
+
+
+def build_host_directory(config: WebConfig) -> HostDirectoryResponseV2:
+    """Return local identity and safe same-origin proxy paths for configured remote hosts."""
+    machine = MachineIdentityV2.model_validate(machine_identity())
+    return HostDirectoryResponseV2(
+        local=machine,
+        remote_hosts=[
+            RemoteHostSummaryV2(
+                id=host.id,
+                label=host.label,
+                proxy_path=f"/hosts/{host.id}",
+            )
+            for host in config.remote_hosts
+        ],
     )
 
 

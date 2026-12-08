@@ -66,6 +66,30 @@ pub struct RepositorySummaryV2 {
     pub native_writer: bool,
 }
 
+fn default_hosts_schema_id() -> String {
+    "anvil.api.v2.hosts".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteHostSummaryV2 {
+    pub id: String,
+    pub label: String,
+    pub proxy_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostDirectoryResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    #[serde(default = "default_hosts_schema_id")]
+    pub schema_id: String,
+    pub local: MachineIdentityV2,
+    #[serde(default)]
+    pub remote_hosts: Vec<RemoteHostSummaryV2>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogWorkflowV2 {

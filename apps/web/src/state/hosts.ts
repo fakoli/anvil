@@ -3,13 +3,17 @@ export const DEFAULT_HOST_ID = "local-controller";
 export const DEFAULT_HOST_LABEL = "Local Controller";
 export const DEFAULT_HOST_BASE_URL = "http://127.0.0.1:8780";
 
-const SAFE_HOST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const MAX_HOST_LABEL_LENGTH = 64;
+const SAFE_HOST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const GATEWAY_PROXY_PATH_RE = /^\/hosts\/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/;
+const MAX_HOST_LABEL_LENGTH = 128;
+
+export type HostProfileSource = "local" | "gateway" | "custom";
 
 export interface HostProfile {
   id: string;
   label: string;
   baseUrl: string;
+  source?: HostProfileSource;
 }
 
 export interface HostStoreState {
@@ -36,6 +40,20 @@ export function validateHostUrl(rawUrl: string): HostValidationResult<string> {
   }
   if (trimmed.includes("?") || trimmed.includes("#")) {
     return { ok: false, error: "Controller URL must not contain query or fragment components." };
+  }
+
+  if (trimmed.startsWith("/")) {
+    if (
+      !GATEWAY_PROXY_PATH_RE.test(trimmed) ||
+      trimmed === "/hosts/local" ||
+      trimmed === "/hosts/local-controller"
+    ) {
+      return {
+        ok: false,
+        error: "Same-origin proxy endpoints must use /hosts/<host-id>.",
+      };
+    }
+    return { ok: true, value: trimmed };
   }
 
   const schemeSep = trimmed.indexOf("://");
@@ -70,7 +88,7 @@ export function validateHostUrl(rawUrl: string): HostValidationResult<string> {
     return { ok: false, error: "Controller URL port must be between 1 and 65535." };
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, "");
   if (!hostname) {
     return { ok: false, error: "Controller URL must specify a host." };
   }
@@ -197,11 +215,18 @@ function sanitizeHostProfiles(rawHosts: unknown): HostProfile[] {
     }
     seenIds.add(candidate.id);
     seenUrls.add(urlCheck.value);
+    const source: HostProfileSource | undefined =
+      candidate.source === "local" ||
+      candidate.source === "gateway" ||
+      candidate.source === "custom"
+        ? candidate.source
+        : undefined;
     // Deliberately drop any extra properties (including any stray token fields).
     sanitized.push({
       id: candidate.id,
       label: labelCheck.value,
       baseUrl: urlCheck.value,
+      ...(source ? { source } : {}),
     });
   }
   return sanitized;
@@ -278,6 +303,89 @@ function createHostId(label: string, existingIds: Set<string>): string {
   return `${base}-${suffix}`;
 }
 
+export function mergeGatewayHosts(
+  state: HostStoreState,
+  directory: {
+    local: { id: string; label: string };
+    remote_hosts?: Array<{ id: string; label: string; proxy_path: string }>;
+  },
+): HostStoreState {
+  const existingLocal = state.hosts.find((host) => host.id === DEFAULT_HOST_ID);
+  const localLabelCheck = validateHostLabel(directory.local.label);
+  const localHost: HostProfile = {
+    id: DEFAULT_HOST_ID,
+    label: localLabelCheck.ok
+      ? localLabelCheck.value
+      : existingLocal?.label ?? DEFAULT_HOST_LABEL,
+    baseUrl: existingLocal?.baseUrl ?? getDefaultHostBaseUrl(),
+    source: "local",
+  };
+
+  const seenUrls = new Set<string>([localHost.baseUrl]);
+  const seenIds = new Set<string>([localHost.id]);
+  const gatewayHosts: HostProfile[] = [];
+
+  for (const remote of directory.remote_hosts ?? []) {
+    const candidateId = `gateway-${remote.id}`;
+    const labelCheck = validateHostLabel(remote.label);
+    const urlCheck = validateHostUrl(remote.proxy_path);
+    if (
+      !SAFE_HOST_ID_RE.test(candidateId) ||
+      !labelCheck.ok ||
+      !urlCheck.ok ||
+      !urlCheck.value.startsWith("/hosts/") ||
+      seenIds.has(candidateId) ||
+      seenUrls.has(urlCheck.value)
+    ) {
+      continue;
+    }
+    seenIds.add(candidateId);
+    seenUrls.add(urlCheck.value);
+    gatewayHosts.push({
+      id: candidateId,
+      label: labelCheck.value,
+      baseUrl: urlCheck.value,
+      source: "gateway",
+    });
+  }
+
+  const customHosts = state.hosts.filter((host) => {
+    if (host.id === DEFAULT_HOST_ID || host.source === "gateway") {
+      return false;
+    }
+    if (seenIds.has(host.id) || seenUrls.has(host.baseUrl)) {
+      return false;
+    }
+    seenIds.add(host.id);
+    seenUrls.add(host.baseUrl);
+    return true;
+  });
+
+  const mergedHosts = [localHost, ...gatewayHosts, ...customHosts];
+  const nextActiveHostId = mergedHosts.some((host) => host.id === state.activeHostId)
+    ? state.activeHostId
+    : DEFAULT_HOST_ID;
+
+  if (
+    state.activeHostId === nextActiveHostId &&
+    state.hosts.length === mergedHosts.length &&
+    state.hosts.every(
+      (host, idx) =>
+        host.id === mergedHosts[idx]?.id &&
+        host.label === mergedHosts[idx]?.label &&
+        host.baseUrl === mergedHosts[idx]?.baseUrl &&
+        host.source === mergedHosts[idx]?.source,
+    )
+  ) {
+    return state;
+  }
+
+  return {
+    activeHostId: nextActiveHostId,
+    hosts: mergedHosts,
+  };
+}
+
 export function getActiveHost(state: HostStoreState): HostProfile {
   return state.hosts.find((h) => h.id === state.activeHostId) ?? state.hosts[0]!;
 }
@@ -296,9 +404,16 @@ export function upsertHostProfile(
     return urlCheck;
   }
 
-  const editingExisting = Boolean(input.id && state.hosts.some((h) => h.id === input.id));
+  const existing = input.id ? state.hosts.find((h) => h.id === input.id) : undefined;
+  if (existing?.source === "gateway") {
+    return {
+      ok: false,
+      error: "Gateway-managed fleet hosts are configured on the controller.",
+    };
+  }
+  const editingExisting = Boolean(existing);
   const targetId = editingExisting
-    ? input.id!
+    ? existing!.id
     : createHostId(labelCheck.value, new Set(state.hosts.map((h) => h.id)));
 
   const duplicateUrlHost = state.hosts.find(
@@ -315,6 +430,7 @@ export function upsertHostProfile(
     id: targetId,
     label: labelCheck.value,
     baseUrl: urlCheck.value,
+    source: existing?.source ?? (targetId === DEFAULT_HOST_ID ? "local" : "custom"),
   };
 
   const nextHosts = editingExisting
@@ -332,8 +448,15 @@ export function removeHostProfile(
   state: HostStoreState,
   hostId: string,
 ): { ok: true; state: HostStoreState } | { ok: false; error: string } {
-  if (!state.hosts.some((h) => h.id === hostId)) {
+  const target = state.hosts.find((h) => h.id === hostId);
+  if (!target) {
     return { ok: false, error: "Selected host profile was not found." };
+  }
+  if (target.source === "gateway") {
+    return {
+      ok: false,
+      error: "Gateway-managed fleet hosts are configured on the controller.",
+    };
   }
   if (state.hosts.length <= 1) {
     return { ok: false, error: "At least one host profile must remain." };

@@ -1698,11 +1698,11 @@ None.
 ```json
 {
   "api_version": "26",
-  "engine_version": "0.6.33",
-  "display_version": "0.6.33",
+  "engine_version": "0.6.34",
+  "display_version": "0.6.34",
   "build_kind": "release_artifact",
   "commit": "abcdef123456",
-  "tag": "v0.6.33",
+  "tag": "v0.6.34",
   "tag_distance": 0,
   "dirty": false,
   "schema_version": 26,
@@ -1715,8 +1715,8 @@ None.
       {"path": ["prd"], "kind": "group", "flags": []},
       {"path": ["prd", "source-name"], "kind": "command", "flags": ["--cwd", "--json", "--prd"]}
     ],
-    "contract_count": 112,
-    "count": 99
+    "contract_count": 115,
+    "count": 102
   },
   "mcp": {
     "tools": ["claim_task", "..."],
@@ -1795,7 +1795,7 @@ object with a stable `code`, e.g.
 schema compatibility failures, which are bounded and path-free:
 
 ```json
-{"error":{"code":"schema_mismatch","database_schema":27,"direction":"newer","engine_version":"0.6.33","guidance":"Upgrade anvil-state, then restart the CLI, harness, and MCP server. Do not delete state.","remediation_code":"upgrade_engine","restart_required":true,"supported_schema":26}}
+{"error":{"code":"schema_mismatch","database_schema":27,"direction":"newer","engine_version":"0.6.34","guidance":"Upgrade anvil-state, then restart the CLI, harness, and MCP server. Do not delete state.","remediation_code":"upgrade_engine","restart_required":true,"supported_schema":26}}
 ```
 
 The server closes a backend that fails initialization. Because each tool call opens fresh

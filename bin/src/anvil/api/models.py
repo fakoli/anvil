@@ -27,6 +27,7 @@ __all__ = [
     "HarnessCapabilityV2",
     "HarnessesResponseV2",
     "HostDiagnosticsResponseV2",
+    "HostDirectoryResponseV2",
     "HostLogEntryV2",
     "HostWritePolicyV2",
     "InboxDecisionItemV2",
@@ -45,6 +46,7 @@ __all__ = [
     "MergeCheckSurfaceSkippedV2",
     "PrdDecisionItemV2",
     "PrdDocumentResponseV2",
+    "RemoteHostSummaryV2",
     "RepositorySnapshotResponseV2",
     "RepositorySummaryV2",
     "SettingsPreviewResponseV2",
@@ -88,6 +90,23 @@ class CatalogWorkflowV2(BaseModel):
     enabled: bool
     actor: str | None = None
     reason: str | None = None
+
+
+class RemoteHostSummaryV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(pattern=r"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")
+    label: str = Field(min_length=1, max_length=128)
+    proxy_path: str = Field(pattern=r"^/hosts/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")
+
+
+class HostDirectoryResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    schema_id: Literal["anvil.api.v2.hosts"] = "anvil.api.v2.hosts"
+    local: MachineIdentityV2
+    remote_hosts: list[RemoteHostSummaryV2] = Field(default_factory=list)
 
 
 class CatalogResponseV2(BaseModel):

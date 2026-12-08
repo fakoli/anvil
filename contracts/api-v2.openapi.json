@@ -1883,6 +1883,38 @@
         "title": "HostDiagnosticsResponseV2",
         "type": "object"
       },
+      "HostDirectoryResponseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "2.0",
+            "default": "2.0",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "local": {
+            "$ref": "#/components/schemas/MachineIdentityV2"
+          },
+          "remote_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/RemoteHostSummaryV2"
+            },
+            "title": "Remote Hosts",
+            "type": "array"
+          },
+          "schema_id": {
+            "const": "anvil.api.v2.hosts",
+            "default": "anvil.api.v2.hosts",
+            "title": "Schema Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "local"
+        ],
+        "title": "HostDirectoryResponseV2",
+        "type": "object"
+      },
       "HostLogEntryV2": {
         "additionalProperties": false,
         "properties": {
@@ -3468,6 +3500,34 @@
           "preview_id"
         ],
         "title": "PreviewResponseV2",
+        "type": "object"
+      },
+      "RemoteHostSummaryV2": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "proxy_path": {
+            "pattern": "^/hosts/[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$",
+            "title": "Proxy Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "proxy_path"
+        ],
+        "title": "RemoteHostSummaryV2",
         "type": "object"
       },
       "RepositorySnapshotResponseV2": {
@@ -5150,6 +5210,74 @@
           }
         },
         "summary": "Read local host identity, Anvil/schema versions, active write policy, and redacted controller/frontier logs."
+      }
+    },
+    "/api/v2/hosts": {
+      "get": {
+        "operationId": "listHosts",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostDirectoryResponseV2"
+                }
+              }
+            },
+            "description": "Local identity and remote host proxy paths."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "summary": "List local controller identity and gateway-proxied remote hosts."
       }
     },
     "/api/v2/inbox": {

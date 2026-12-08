@@ -9,6 +9,7 @@ import {
   HOSTS_STORAGE_KEY,
   createDefaultHostStore,
   loadHostStore,
+  mergeGatewayHosts,
   removeHostProfile,
   saveHostStore,
   selectActiveHost,
@@ -77,6 +78,10 @@ describe("hosts state and URL validation", () => {
       ok: true,
       value: "https://companion.example.test",
     });
+    expect(validateHostUrl("/hosts/companion-node")).toEqual({
+      ok: true,
+      value: "/hosts/companion-node",
+    });
 
     const rejected = [
       "",
@@ -101,6 +106,12 @@ describe("hosts state and URL validation", () => {
       "http://127.0.0.1\\@evil.example.test",
       "https://primary.example.test:0",
       "https://primary.example.test /bad",
+      "https://localhost.:8452",
+      "https://sub.localhost.:8452",
+      "/hosts/local",
+      "/hosts/../etc",
+      "/hosts/bad/sub",
+      "/other/path",
     ];
     for (const raw of rejected) {
       expect(validateHostUrl(raw).ok, `expected rejection for ${JSON.stringify(raw)}`).toBe(false);
@@ -110,7 +121,7 @@ describe("hosts state and URL validation", () => {
   it("validates host labels and printable-ASCII bearer tokens", () => {
     expect(validateHostLabel("  Primary Node  ")).toEqual({ ok: true, value: "Primary Node" });
     expect(validateHostLabel("   ").ok).toBe(false);
-    expect(validateHostLabel("a".repeat(65)).ok).toBe(false);
+    expect(validateHostLabel("a".repeat(129)).ok).toBe(false);
 
     expect(validateBearerToken("   ")).toEqual({ ok: true, value: null });
     expect(validateBearerToken("tok_abc-123.xyz")).toEqual({
@@ -844,5 +855,209 @@ describe("Host Switcher & HostManagerModal integration in App", () => {
     const localRow = dialog.querySelector('[data-host-id="local-controller"]') as HTMLElement;
     const removeBtn = within(localRow).getByRole("button", { name: "Remove" }) as HTMLButtonElement;
     expect(removeBtn.disabled).toBe(true);
+  });
+
+  it("discovers gateway-proxied fleet hosts from /api/v2/hosts and switches cleanly", async () => {
+    const storeWithCustom = saveHostStore({
+      activeHostId: "local-controller",
+      hosts: [
+        { id: "local-controller", label: "Local Controller", baseUrl: "http://127.0.0.1:8780", source: "local" },
+        { id: "custom-box", label: "Custom Box", baseUrl: "https://custom.example.test:8452", source: "custom" },
+      ],
+    });
+    const merged = mergeGatewayHosts(storeWithCustom, {
+      local: { id: "primary-node", label: "Primary Node" },
+      remote_hosts: [
+        { id: "companion-node", label: "Companion Node", proxy_path: "/hosts/companion-node" },
+      ],
+    });
+    expect(merged.hosts.map((h) => h.id)).toEqual([
+      "local-controller",
+      "gateway-companion-node",
+      "custom-box",
+    ]);
+    expect(merged.hosts[0]?.label).toBe("Primary Node");
+    expect(upsertHostProfile(merged, { id: "gateway-companion-node", label: "X", baseUrl: "https://x.example.test" }).ok).toBe(false);
+    expect(removeHostProfile(merged, "gateway-companion-node").ok).toBe(false);
+
+    window.localStorage.removeItem(HOSTS_STORAGE_KEY);
+    const sources: ControlledEventSource[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === "/api/v2/hosts") {
+        return jsonResponse({
+          api_version: "2.0",
+          schema_id: "anvil.api.v2.hosts",
+          local: { id: "primary-node", label: "Primary Node", kind: "local" },
+          remote_hosts: [
+            { id: "companion-node", label: "Companion Node", proxy_path: "/hosts/companion-node" },
+          ],
+        });
+      }
+      if (url === "/hosts/companion-node/api/v2/catalog") {
+        return jsonResponse({
+          api_version: "2.0",
+          machine: { id: "companion-node", kind: "local", label: "Companion Node" },
+          repositories: [
+            {
+              id: REPO_B_ID,
+              label: "Companion Fleet Repo",
+              project_id: "companion-proj",
+              expected_schema_version: 28,
+              writable: true,
+              native_writer: true,
+            },
+          ],
+          workflow: { enabled: true, actor: "fleet-op", reason: null },
+          csrf_token: "csrf-companion",
+        });
+      }
+      if (url === `/hosts/companion-node/api/v2/repositories/${REPO_B_ID}/snapshot`) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          machine: { id: "companion-node", kind: "local", label: "Companion Node" },
+          repository: {
+            id: REPO_B_ID,
+            label: "Companion Fleet Repo",
+            project_id: "companion-proj",
+            expected_schema_version: 28,
+            writable: true,
+            native_writer: true,
+          },
+          snapshot: {
+            snapshot_digest: "b".repeat(64),
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Companion PRD", status: "approved" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "T001" },
+                  local_id: "T001",
+                  prd_ref: { prd_id: "default" },
+                  title: "Proxied Companion Task",
+                  status: "ready",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: ["Runs via proxy"],
+                },
+              ],
+            },
+          },
+          workflow: { enabled: true, versions: { "default:T001": "b".repeat(64) }, actions: {} },
+          task_revisions: { "default:T001": 1 },
+          task_editability: { "default:T001": { editable: true } },
+          prd_revisions: { default: 1 },
+        });
+      }
+      if (url.endsWith("/api/v2/catalog")) {
+        return jsonResponse({
+          api_version: "2.0",
+          machine: { id: "primary-node", kind: "local", label: "Primary Node" },
+          repositories: [
+            {
+              id: REPO_A_ID,
+              label: "Primary Alpha Repo",
+              project_id: "primary-proj",
+              expected_schema_version: 28,
+              writable: true,
+              native_writer: true,
+            },
+          ],
+          workflow: { enabled: true, actor: "primary-op", reason: null },
+          csrf_token: "csrf-primary",
+        });
+      }
+      if (url.endsWith(`/api/v2/repositories/${REPO_A_ID}/snapshot`)) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          machine: { id: "primary-node", kind: "local", label: "Primary Node" },
+          repository: {
+            id: REPO_A_ID,
+            label: "Primary Alpha Repo",
+            project_id: "primary-proj",
+            expected_schema_version: 28,
+            writable: true,
+            native_writer: true,
+          },
+          snapshot: {
+            snapshot_digest: "a".repeat(64),
+            payload: {
+              prds: [{ ref: { prd_id: "default" }, title: "Primary PRD", status: "approved" }],
+              features: [],
+              tasks: [
+                {
+                  ref: { prd_id: "default", task_id: "T001" },
+                  local_id: "T001",
+                  prd_ref: { prd_id: "default" },
+                  title: "Primary Local Task",
+                  status: "ready",
+                  priority: "high",
+                  dependency_refs: [],
+                  acceptance_criteria: ["Runs locally"],
+                },
+              ],
+            },
+          },
+          workflow: { enabled: true, versions: { "default:T001": "a".repeat(64) }, actions: {} },
+          task_revisions: { "default:T001": 1 },
+          task_editability: { "default:T001": { editable: true } },
+          prd_revisions: { default: 1 },
+        });
+      }
+      if (url.endsWith("/api/v2/inbox")) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          summary: {
+            repositories_total: 1,
+            repositories_ok: 1,
+            repositories_failed: 0,
+            needs_review_count: 0,
+            decision_count: 0,
+          },
+          tasks: [],
+          decisions: [],
+          repository_errors: [],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    render(
+      <App
+        client={new AnvilApiClient({ fetchImpl: fetchMock })}
+        createEventSource={(url) => {
+          const s = new ControlledEventSource(url);
+          sources.push(s);
+          return s;
+        }}
+      />,
+    );
+
+    await screen.findByText("Primary Local Task");
+    const hostSelect = (await screen.findByLabelText("Select host controller")) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(
+        Array.from(hostSelect.options).map((o) => o.value),
+      ).toContain("gateway-companion-node");
+    });
+
+    // HostManagerModal displays Gateway badge without Edit/Remove
+    fireEvent.click(screen.getByRole("button", { name: "Manage host profiles" }));
+    const dialog = await screen.findByRole("dialog", { name: /Manage Workbench Host Profiles/i });
+    const gwRow = dialog.querySelector('[data-host-id="gateway-companion-node"]') as HTMLElement;
+    expect(within(gwRow).getByText("Gateway")).toBeTruthy();
+    expect(within(gwRow).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(gwRow).queryByRole("button", { name: "Remove" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close host manager" }));
+
+    // Switching via #host-selector repopulates from /hosts/companion-node
+    fireEvent.change(hostSelect, { target: { value: "gateway-companion-node" } });
+    await screen.findByText("Proxied Companion Task");
+    expect(screen.queryByText("Primary Local Task")).toBeNull();
+    expect(sources.some((s) => s.url === "/hosts/companion-node/api/v2/events")).toBe(true);
   });
 });

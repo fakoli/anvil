@@ -26,6 +26,7 @@ from .reads import (
     build_global_settings,
     build_harnesses_response,
     build_host_diagnostics,
+    build_host_directory,
     build_inbox,
     build_merge_check,
     build_prd_document,
@@ -166,6 +167,11 @@ def dispatch_api_v2_get(
                 actor=actor,
                 csrf_token=csrf_token,
             ).model_dump_json().encode("utf-8")
+        elif request_path == "/api/v2/hosts":
+            _reject_unexpected_query(query)
+            payload_bytes = build_host_directory(load_config(config_path)).model_dump_json().encode(
+                "utf-8"
+            )
         elif request_path == "/api/v2/inbox":
             _reject_unexpected_query(query)
             payload_bytes = build_inbox(

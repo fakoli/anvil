@@ -44,6 +44,7 @@ from .models import (
     HarnessCapabilityV2,
     HarnessesResponseV2,
     HostDiagnosticsResponseV2,
+    HostDirectoryResponseV2,
     HostLogEntryV2,
     HostWritePolicyV2,
     InboxDecisionItemV2,
@@ -63,6 +64,7 @@ from .models import (
     PlanOutcomeV2,
     PrdDecisionItemV2,
     PrdDocumentResponseV2,
+    RemoteHostSummaryV2,
     RepositorySnapshotResponseV2,
     RepositorySummaryV2,
     ReviewTaskBlockedItemV2,
@@ -359,6 +361,7 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         HarnessCapabilityV2,
         HarnessesResponseV2,
         HostDiagnosticsResponseV2,
+        HostDirectoryResponseV2,
         HostLogEntryV2,
         HostWritePolicyV2,
         InboxDecisionItemV2,
@@ -380,6 +383,7 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         PrdDocumentResponseV2,
         PreviewResolutionV2,
         PreviewResponseV2,
+        RemoteHostSummaryV2,
         RepositorySnapshotResponseV2,
         RepositorySummaryV2,
         ReviewTaskBlockedItemV2,
@@ -467,6 +471,21 @@ def build_openapi_v2() -> dict[str, Any]:
                     "200": {
                         "description": "Repository catalog and workflow status.",
                         "content": _json_content("CatalogResponseV2"),
+                    },
+                    **_common_error_responses(include_not_found=False),
+                },
+            }
+        },
+        "/api/v2/hosts": {
+            "get": {
+                "operationId": "listHosts",
+                "summary": (
+                    "List local controller identity and gateway-proxied remote hosts."
+                ),
+                "responses": {
+                    "200": {
+                        "description": "Local identity and remote host proxy paths.",
+                        "content": _json_content("HostDirectoryResponseV2"),
                     },
                     **_common_error_responses(include_not_found=False),
                 },

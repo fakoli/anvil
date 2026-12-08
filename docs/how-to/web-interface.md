@@ -24,6 +24,7 @@ project or creates `.anvil` in the directory where it is launched.
 
 Enroll each existing project explicitly. `anvil web list --json` shows the
 persisted catalog; `anvil web remove REPOSITORY_ID` removes enrollment only.
+To proxy explicit secondary Anvil controllers through a gateway origin (for example behind a reverse proxy), register them explicitly with `anvil web host-add HOST_ID https://node.example.test:8452 --label "Node Label"` (`anvil web host-list` / `anvil web host-remove HOST_ID`), which exposes `GET /api/v2/hosts` and `/hosts/<host_id>/api/v2/...` without inferring federation automatically.
 Enrollment refuses inaccessible/uninitialized state rather than initializing or
 migrating it. Its owner-private configuration is `~/.anvil/web/config.json`,
 written atomically with owner-only POSIX file permissions. Windows uses the

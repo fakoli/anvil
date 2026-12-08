@@ -31,8 +31,8 @@ def test_discovery_matches_registered_commands_and_both_wire_surfaces(tmp_path, 
     assert manifest["cli"]["contracts"] == contracts
     assert manifest["cli"]["options"] == options
     assert manifest["cli"]["commands"] == sorted(options)
-    assert manifest["cli"]["count"] == len(options) == 99
-    assert manifest["cli"]["contract_count"] == len(contracts) == 112
+    assert manifest["cli"]["count"] == len(options) == 102
+    assert manifest["cli"]["contract_count"] == len(contracts) == 115
     assert {"run", "run-configure", "run-status", "run-capabilities", "continue"} <= set(options)
     assert {"--task", "--provider", "--model", "--thinking", "--wall-seconds"} <= set(options["continue"])
     assert {"--upgrade", "--preview", "--confirm"} <= set(options["run-configure"])
