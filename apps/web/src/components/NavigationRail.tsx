@@ -15,9 +15,12 @@ export interface NavigationRailProps {
   inboxPendingCount: number;
   frontierStatus: FrontierConnectionStatus;
   theme: ThemeId;
+  canWrite?: boolean;
   onSelectHost?: (hostId: string) => void;
   onOpenHostManager?: () => void;
   onOpenHostDiagnostics?: () => void;
+  onOpenWorkspaceModal?: () => void;
+  onCloseRepository?: (repository: RepositorySummaryV2) => void;
   onSelectInbox: () => void;
   onSelectRepository: (repositoryId: string) => void;
   onSelectLens: (lens: WorkbenchLens) => void;
@@ -42,9 +45,12 @@ export function NavigationRail({
   inboxPendingCount,
   frontierStatus,
   theme,
+  canWrite = false,
   onSelectHost,
   onOpenHostManager,
   onOpenHostDiagnostics,
+  onOpenWorkspaceModal,
+  onCloseRepository,
   onSelectInbox,
   onSelectRepository,
   onSelectLens,
@@ -147,9 +153,32 @@ export function NavigationRail({
         </div>
 
         <div className="rail-section">
-          <div className="rail-section-label">Repository</div>
+          <div className="rail-section-header">
+            <div className="rail-section-label">Repository</div>
+            {canWrite && onOpenWorkspaceModal && (
+              <button
+                type="button"
+                className="rail-inline-btn"
+                onClick={onOpenWorkspaceModal}
+                aria-label="Open repository directory"
+              >
+                Open...
+              </button>
+            )}
+          </div>
           {repositories.length === 0 ? (
-            <p className="pane-muted">No repositories enrolled.</p>
+            <div className="rail-empty-repo">
+              <p className="pane-muted">No repositories enrolled.</p>
+              {canWrite && onOpenWorkspaceModal && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={onOpenWorkspaceModal}
+                >
+                  Open Repository...
+                </button>
+              )}
+            </div>
           ) : (
             (() => {
               const currentRepo =
@@ -181,11 +210,24 @@ export function NavigationRail({
                       <span className="rail-repo-sub" title={currentRepo.project_id}>
                         {currentRepo.project_id}
                       </span>
-                      {!currentRepo.writable && (
-                        <span className="rail-badge" title="Read-only repository">
-                          ro
-                        </span>
-                      )}
+                      <span className="rail-meta-actions">
+                        {!currentRepo.writable && (
+                          <span className="rail-badge" title="Read-only repository">
+                            ro
+                          </span>
+                        )}
+                        {canWrite && currentRepo.removable && onCloseRepository && (
+                          <button
+                            type="button"
+                            className="rail-inline-btn"
+                            onClick={() => onCloseRepository(currentRepo)}
+                            aria-label={`Close ${currentRepo.label}`}
+                            title="Remove from web workspaces (keeps files on disk)"
+                          >
+                            Close
+                          </button>
+                        )}
+                      </span>
                     </div>
                   )}
                 </div>

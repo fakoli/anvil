@@ -16,6 +16,7 @@ from anvil.web import (
     default_config_path,
     enroll_repository,
     load_config,
+    load_runtime_config,
     make_server,
     save_config,
 )
@@ -99,7 +100,7 @@ def enroll(
 def list_repositories(context: typer.Context, json_output: bool = JSON_OPTION) -> None:
     """List explicit local enrollment without opening any project state."""
     try:
-        data = catalog(load_config(context.obj["web_config"]))
+        data = catalog(load_runtime_config(context.obj["web_config"]))
     except WebError as error:
         fail_with("web list", str(error), code=error.code)
     if json_output:

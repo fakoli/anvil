@@ -1992,3 +1992,28 @@ def _scores_complete(task: Task) -> bool:
             s.agent_suitability,
         )
     )
+
+
+def auto_enroll_parsed_project(
+    cwd: Path | None,
+    *,
+    project_id: str,
+    label: str | None,
+    schema_version: int,
+    config_path: Path | None = None,
+) -> bool:
+    """Best-effort auto-enrollment into ~/.anvil/web/workspaces.json after PRD parse."""
+    try:
+        from anvil.web import auto_enroll_web_workspace
+
+        raw_dir = _resolve_project_dir(cwd)
+        enroll_root = raw_dir if _is_local_layout() else _canonical_project_root(raw_dir)
+        return auto_enroll_web_workspace(
+            enroll_root,
+            project_id=project_id,
+            label=label,
+            schema_version=schema_version,
+            config_path=config_path,
+        )
+    except Exception:
+        return False

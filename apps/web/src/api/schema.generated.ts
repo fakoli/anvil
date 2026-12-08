@@ -223,6 +223,34 @@ export interface ExecutionStatusResponseV2 {
   task_id?: string | null;
 }
 
+export interface FilesystemBrowseResponseV2 {
+  api_version?: "2.0";
+  current_already_open?: boolean;
+  current_has_anvil_state?: boolean;
+  current_path: string;
+  current_project_id?: string | null;
+  current_project_name?: string | null;
+  entries?: FilesystemEntryV2[];
+  entries_truncated?: boolean;
+  parent_path?: string | null;
+  roots?: FilesystemRootV2[];
+}
+
+export interface FilesystemEntryV2 {
+  already_open?: boolean;
+  has_anvil_state?: boolean;
+  is_git_repo?: boolean;
+  name: string;
+  path: string;
+  project_id?: string | null;
+  project_name?: string | null;
+}
+
+export interface FilesystemRootV2 {
+  label: string;
+  path: string;
+}
+
 export interface FrontierEventV2 {
   api_version?: "2.0";
   observed_at: string;
@@ -235,6 +263,7 @@ export interface FrontierRepoStateV2 {
   frontier_sha256?: string | null;
   repository_id: string;
   size_bytes?: number | null;
+  state_revision_tag?: string | null;
 }
 
 export interface GitDiffFileStatV2 {
@@ -578,6 +607,23 @@ export interface RemoteHostSummaryV2 {
   proxy_path: string;
 }
 
+export interface RepositoryCloseResponseV2 {
+  action?: "closed";
+  api_version?: "2.0";
+  repository_id: string;
+}
+
+export interface RepositoryOpenRequestV2 {
+  label?: string | null;
+  root: string;
+}
+
+export interface RepositoryOpenResponseV2 {
+  action: "opened" | "already_open";
+  api_version?: "2.0";
+  repository: RepositorySummaryV2;
+}
+
 export interface RepositorySnapshotResponseV2 {
   api_version?: "2.0";
   claim_telemetry?: Record<string, ClaimTelemetryV2>;
@@ -596,6 +642,8 @@ export interface RepositorySummaryV2 {
   label: string;
   native_writer: boolean;
   project_id: string;
+  removable?: boolean;
+  source?: "config" | "web_ui" | "auto_prd";
   writable: boolean;
 }
 

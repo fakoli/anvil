@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from anvil.cli._helpers import resolve_enrolled_state_dir
-from anvil.web import Repository, load_config
+from anvil.web import Repository, load_runtime_config, workspaces_path
 
 from .models import FrontierEventV2, FrontierRepoStateV2
 
@@ -29,23 +29,56 @@ _FULL_HASH_MAX_BYTES = 33_554_432
 _TAIL_HASH_BYTES = 65_536
 
 
+def _optional_stat_sig(path: Path) -> tuple[int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
+
+
+def _state_revision_tag(state_dir: Path) -> str | None:
+    parts = (
+        _optional_stat_sig(state_dir / "events.jsonl"),
+        _optional_stat_sig(state_dir / "state.db"),
+        _optional_stat_sig(state_dir / "state.db-wal"),
+    )
+    if parts[0] is None and parts[1] is None:
+        return None
+    return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()[:16]
+
+
 class FrontierTracker:
-    """Stat-cached, lock-free events.jsonl frontier monitor across enrolled repos."""
+    """Stat-cached, lock-free events.jsonl and SQLite/WAL frontier monitor."""
 
     def __init__(self, config_path: Path, *, repository_id: str | None = None) -> None:
         self._config_path = config_path
+        self._ws_path = workspaces_path(config_path)
         self._repository_id = repository_id
+        self._config_sig: tuple[tuple[int, int, int] | None, tuple[int, int, int] | None] | None = (
+            None
+        )
+        self._cached_repos: list[Repository] = []
         self._path_cache: dict[str, tuple[str, Path]] = {}
         self._stat_cache: dict[str, tuple[str, int, int, int | None, str]] = {}
         self._last_signature: (
-            tuple[tuple[str, bool, int | None, str | None, int | None], ...] | None
+            tuple[tuple[str, str, bool, int | None, str | None, int | None, str | None], ...]
+            | None
         ) = None
 
     def _target_repos(self) -> list[Repository]:
-        try:
-            repos = load_config(self._config_path).repositories
-        except (OSError, ValueError):
-            return []
+        sig = (
+            _optional_stat_sig(self._config_path),
+            _optional_stat_sig(self._ws_path),
+        )
+        if sig != self._config_sig:
+            try:
+                repos = load_runtime_config(self._config_path).repositories
+            except (OSError, ValueError):
+                return []
+            self._config_sig = sig
+            self._cached_repos = repos
+        repos = self._cached_repos
         if self._repository_id is not None:
             return [repo for repo in repos if repo.id == self._repository_id]
         return repos
@@ -104,18 +137,20 @@ class FrontierTracker:
                 event_count,
                 frontier_sha256,
             )
+        rev_tag = _state_revision_tag(events_path.parent)
         return FrontierRepoStateV2(
             repository_id=repo.id,
             available=True,
             event_count=event_count,
             frontier_sha256=frontier_sha256,
             size_bytes=size_bytes,
+            state_revision_tag=rev_tag,
         )
 
     def snapshot(self) -> FrontierEventV2:
         repos = self._target_repos()
         states = [self._scan_repo(repo) for repo in repos]
-        self._last_signature = _signature(states)
+        self._last_signature = _signature(repos, states)
         return FrontierEventV2(
             observed_at=datetime.now(UTC).isoformat(),
             repositories=states,
@@ -124,7 +159,7 @@ class FrontierTracker:
     def poll(self) -> FrontierEventV2 | None:
         repos = self._target_repos()
         states = [self._scan_repo(repo) for repo in repos]
-        sig = _signature(states)
+        sig = _signature(repos, states)
         if sig == self._last_signature:
             return None
         self._last_signature = sig
@@ -135,10 +170,20 @@ class FrontierTracker:
 
 
 def _signature(
+    repos: list[Repository],
     states: list[FrontierRepoStateV2],
-) -> tuple[tuple[str, bool, int | None, str | None, int | None], ...]:
+) -> tuple[tuple[str, str, bool, int | None, str | None, int | None, str | None], ...]:
+    labels = {repo.id: repo.label for repo in repos}
     return tuple(
-        (s.repository_id, s.available, s.event_count, s.frontier_sha256, s.size_bytes)
+        (
+            s.repository_id,
+            labels.get(s.repository_id, ""),
+            s.available,
+            s.event_count,
+            s.frontier_sha256,
+            s.size_bytes,
+            s.state_revision_tag,
+        )
         for s in states
     )
 

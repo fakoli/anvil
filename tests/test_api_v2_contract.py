@@ -257,6 +257,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
         "/api/v2/harnesses",
         "/api/v2/host",
         "/api/v2/events",
+        "/api/v2/filesystem/browse",
         f"/api/v2/repositories/{sample_repo}/snapshot",
         f"/api/v2/repositories/{sample_repo}/conflicts",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/inspection",
@@ -269,6 +270,8 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
     post_samples = [
         "/api/v2/settings/preview",
         "/api/v2/settings/confirm",
+        "/api/v2/repositories/open",
+        f"/api/v2/repositories/{sample_repo}/close",
         f"/api/v2/repositories/{sample_repo}/tasks/default/T001/revise",
         f"/api/v2/repositories/{sample_repo}/prds/default/revise",
         f"/api/v2/repositories/{sample_repo}/prds/create/preview",
@@ -318,6 +321,7 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
     )
     write_regexes = (
         api_writes._SETTINGS_ACTION_RE,
+        api_writes._REPO_CLOSE_RE,
         api_writes._TASK_REVISE_RE,
         api_writes._PRD_REVISE_RE,
         api_writes._PRD_CREATE_RE,
@@ -344,12 +348,14 @@ def test_openapi_covers_all_v2_routes_and_resolves_all_refs() -> None:
             "/api/v2/harnesses",
             "/api/v2/host",
             "/api/v2/events",
+            "/api/v2/filesystem/browse",
         }:
             assert any(rx.fullmatch(sample) for rx in server_regexes), sample
 
     for sample in post_samples:
         assert any(rx.fullmatch(sample) for rx in declared_posts), f"Missing POST path: {sample}"
-        assert any(rx.fullmatch(sample) for rx in write_regexes), sample
+        if sample != "/api/v2/repositories/open":
+            assert any(rx.fullmatch(sample) for rx in write_regexes), sample
 
     bundles_params = {
         p["name"]: p for p in paths["/api/v2/repositories/{repository_id}/bundles"]["get"]["parameters"]

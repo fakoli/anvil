@@ -19,6 +19,9 @@ __all__ = [
     "ClaimTelemetryV2",
     "ConflictGroupItemV2",
     "ConflictsResponseV2",
+    "FilesystemBrowseResponseV2",
+    "FilesystemEntryV2",
+    "FilesystemRootV2",
     "FrontierEventV2",
     "FrontierRepoStateV2",
     "GitDiffFileStatV2",
@@ -47,6 +50,9 @@ __all__ = [
     "PrdDecisionItemV2",
     "PrdDocumentResponseV2",
     "RemoteHostSummaryV2",
+    "RepositoryCloseResponseV2",
+    "RepositoryOpenRequestV2",
+    "RepositoryOpenResponseV2",
     "RepositorySnapshotResponseV2",
     "RepositorySummaryV2",
     "SettingsPreviewResponseV2",
@@ -82,6 +88,8 @@ class RepositorySummaryV2(BaseModel):
     expected_schema_version: int = Field(ge=1)
     writable: bool
     native_writer: bool
+    source: Literal["config", "web_ui", "auto_prd"] = "config"
+    removable: bool = False
 
 
 class CatalogWorkflowV2(BaseModel):
@@ -312,6 +320,7 @@ class FrontierRepoStateV2(BaseModel):
     event_count: int | None = Field(default=None, ge=0)
     frontier_sha256: str | None = None
     size_bytes: int | None = Field(default=None, ge=0)
+    state_revision_tag: str | None = None
 
 
 class FrontierEventV2(BaseModel):
@@ -681,3 +690,60 @@ class HostDiagnosticsResponseV2(BaseModel):
     write_policy: HostWritePolicyV2
     logs: list[HostLogEntryV2] = Field(default_factory=list)
     logs_truncated: bool = False
+
+
+class FilesystemRootV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    label: str = Field(min_length=1, max_length=256)
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class FilesystemEntryV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    name: str = Field(min_length=1, max_length=512)
+    path: str = Field(min_length=1, max_length=4096)
+    has_anvil_state: bool = False
+    is_git_repo: bool = False
+    project_id: str | None = Field(default=None, max_length=256)
+    project_name: str | None = Field(default=None, max_length=256)
+    already_open: bool = False
+
+
+class FilesystemBrowseResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    current_path: str = Field(min_length=1, max_length=4096)
+    parent_path: str | None = Field(default=None, max_length=4096)
+    roots: list[FilesystemRootV2] = Field(default_factory=list)
+    entries: list[FilesystemEntryV2] = Field(default_factory=list)
+    entries_truncated: bool = False
+    current_has_anvil_state: bool = False
+    current_project_id: str | None = Field(default=None, max_length=256)
+    current_project_name: str | None = Field(default=None, max_length=256)
+    current_already_open: bool = False
+
+
+class RepositoryOpenRequestV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    root: str = Field(min_length=1, max_length=4096)
+    label: str | None = Field(default=None, max_length=256)
+
+
+class RepositoryOpenResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    action: Literal["opened", "already_open"]
+    repository: RepositorySummaryV2
+
+
+class RepositoryCloseResponseV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    api_version: Literal["2.0"] = "2.0"
+    action: Literal["closed"] = "closed"
+    repository_id: str = Field(pattern=r"^[0-9a-f]{24}$")

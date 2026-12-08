@@ -117,9 +117,15 @@ describe("AnvilApiClient", () => {
           headers: { "Content-Type": "text/html" },
         }),
       )
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
       .mockResolvedValueOnce(new Response("", { status: 503 }));
 
-    const client = new AnvilApiClient({ fetchImpl: fetchMock, csrfToken: "tok" });
+    const client = new AnvilApiClient({
+      fetchImpl: fetchMock,
+      csrfToken: "tok",
+      getRetryDelaysMs: [1, 1],
+    });
 
     let caughtUnknown: unknown;
     try {
@@ -369,5 +375,86 @@ describe("AnvilApiClient", () => {
       "http://127.0.0.1:8780/api/v2/host",
       expect.objectContaining({ method: "GET" }),
     );
+  });
+
+  it("retries transient 503 on GET requests cleanly without retrying POST mutations", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("", { status: 503 }))
+      .mockResolvedValueOnce(jsonResponse({ api_version: "2.0", observed_at: "2026-12-08T00:00:00Z", tasks: [], decisions: [], repository_errors: [], summary: { repositories_total: 0, repositories_ok: 0, repositories_failed: 0, needs_review_count: 0, decision_count: 0 } }))
+      .mockResolvedValueOnce(new Response("", { status: 503 }));
+
+    const client = new AnvilApiClient({
+      baseUrl: "http://127.0.0.1:8780",
+      fetchImpl: fetchMock,
+      csrfToken: "tok",
+      getRetryDelaysMs: [1, 1],
+    });
+    const inbox = await client.getInbox();
+    expect(inbox.summary.repositories_total).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(
+      client.openRepository({ root: "/data/workspaces/demo" }),
+    ).rejects.toMatchObject({ status: 503, code: "http_503" });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("calls browseFilesystem, openRepository, and closeRepository endpoints", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          api_version: "2.0",
+          current_path: "/data/workspaces",
+          parent_path: "/data",
+          roots: [{ label: "workspaces", path: "/data/workspaces" }],
+          entries: [],
+          entries_truncated: false,
+          current_has_anvil_state: false,
+          current_already_open: false,
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          api_version: "2.0",
+          action: "opened",
+          repository: {
+            id: REPO_ID,
+            label: "Demo Repo",
+            project_id: "demo",
+            expected_schema_version: 28,
+            native_writer: true,
+            writable: true,
+            source: "web_ui",
+            removable: true,
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          api_version: "2.0",
+          action: "closed",
+          repository_id: REPO_ID,
+        }),
+      );
+
+    const client = new AnvilApiClient({
+      baseUrl: "http://127.0.0.1:8780",
+      fetchImpl: fetchMock,
+      csrfToken: "tok",
+    });
+    const browse = await client.browseFilesystem("/data/workspaces");
+    expect(browse.current_path).toBe("/data/workspaces");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "http://127.0.0.1:8780/api/v2/filesystem/browse?path=%2Fdata%2Fworkspaces",
+    );
+
+    const opened = await client.openRepository({ root: "/data/workspaces/demo" });
+    expect(opened.action).toBe("opened");
+    expect(opened.repository.removable).toBe(true);
+
+    const closed = await client.closeRepository(REPO_ID);
+    expect(closed.repository_id).toBe(REPO_ID);
   });
 });

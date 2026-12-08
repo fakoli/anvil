@@ -470,6 +470,85 @@ def test_two_server_proxy_get_post_sse_and_security_boundaries(
         assert err_payload["error"]["code"] == "remote_host_unreachable"
 
 
+def test_proxy_forwards_filesystem_browse_and_open_close_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("ANVIL_STATE_LAYOUT", raising=False)
+
+    cfg_a, _ = _seed_single_repo_config(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        name="gw-a",
+        project_id="gw-a",
+        label="Gateway A",
+        task_title="Gateway task",
+    )
+    cfg_b, _ = _seed_single_repo_config(
+        tmp_path=tmp_path,
+        monkeypatch=monkeypatch,
+        name="ws-b",
+        project_id="ws-b",
+        label="Remote B",
+        task_title="Remote task",
+    )
+    extra_dir = tmp_path / "extra-remote"
+    _init_git_repo(extra_dir)
+    extra_sd = _resolve_state_dir(extra_dir)
+    extra_sd.mkdir(parents=True, exist_ok=True)
+    extra_backend = _new_backend(extra_sd, extra_dir, FrozenClock(datetime(2026, 12, 8, 12, 0, tzinfo=UTC)))
+    _seed_project(extra_backend, "extra-remote", "Extra Remote")
+    extra_backend.close()
+
+    remote_server = web.make_server(cfg_b, port=0, allow_writes=True, actor="fakoli")
+    with _running_server(remote_server):
+        remote_port = remote_server.server_port
+        loaded_gw = web.load_config(cfg_a)
+        loaded_gw.remote_hosts = [
+            web.RemoteHost(
+                id="fleet-b", label="Remote B", base_url=f"http://127.0.0.1:{remote_port}"
+            )
+        ]
+        web.save_config(cfg_a, loaded_gw)
+        gateway = web.make_server(cfg_a, port=0, allow_writes=True, actor="gateway-op")
+        with _running_server(gateway):
+            gw_port = gateway.server_port
+            gw_origin = f"http://127.0.0.1:{gw_port}"
+            st_cat, _, remote_cat = _request(gw_port, "GET", "/hosts/fleet-b/api/v2/catalog")
+            assert st_cat == 200
+            csrf = remote_cat["csrf_token"]
+
+            st_br, _, br_body = _request(
+                gw_port,
+                "GET",
+                f"/hosts/fleet-b/api/v2/filesystem/browse?path={tmp_path}",
+            )
+            assert st_br == 200
+            assert any(e["name"] == "extra-remote" and e["has_anvil_state"] for e in br_body["entries"])
+
+            st_op, _, op_body = _request(
+                gw_port,
+                "POST",
+                "/hosts/fleet-b/api/v2/repositories/open",
+                body={"root": str(extra_dir)},
+                headers={"Origin": gw_origin, "X-Anvil-CSRF": csrf},
+            )
+            assert st_op == 200
+            opened_id = op_body["repository"]["id"]
+
+            st_cl, _, cl_body = _request(
+                gw_port,
+                "POST",
+                f"/hosts/fleet-b/api/v2/repositories/{opened_id}/close",
+                body={},
+                headers={"Origin": gw_origin, "X-Anvil-CSRF": csrf},
+            )
+            assert st_cl == 200
+            assert cl_body["repository_id"] == opened_id
+
+
 def test_proxy_never_forwards_cookies_or_arbitrary_headers(tmp_path: Path) -> None:
     captured_headers: dict[str, str] = {}
 

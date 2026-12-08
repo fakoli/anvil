@@ -3078,7 +3078,11 @@ def parse_prd(
             path when ``file`` is given (but still honoured for the partition).
         cwd:  Project root. Defaults to Path.cwd().
     """
-    from anvil.cli._helpers import _DEFAULT_PRD_IDS, _resolve_project_root
+    from anvil.cli._helpers import (
+        _DEFAULT_PRD_IDS,
+        _resolve_project_root,
+        auto_enroll_parsed_project,
+    )
     from anvil.clock import SystemClock
     from anvil.planning.diagnostics import parse_diagnostic_report
     from anvil.planning.prd_persistence import (
@@ -3131,6 +3135,8 @@ def parse_prd(
             prd_path=source_identity,
         )
 
+    project_id = "project"
+    project_name: str | None = None
     backend = _open_backend(
         state_dir, project_root=_resolve_project_dir(Path(cwd) if cwd else None)
     )
@@ -3138,6 +3144,7 @@ def parse_prd(
         clock = SystemClock()
         project = backend.get_project()
         project_id = project.id if project is not None else "project"
+        project_name = project.name if project is not None and project.name else project_id
         stored_prd_id = result.prd.id
         is_default_prd = parse_prd_id in _DEFAULT_PRD_IDS
         effective_status = result.prd.status.value
@@ -3170,6 +3177,15 @@ def parse_prd(
                 effective_status = persisted_prd.status.value
     finally:
         backend.close()
+
+    from anvil.state.schema import get_schema_version
+
+    auto_enroll_parsed_project(
+        Path(cwd) if cwd else None,
+        project_id=project_id,
+        label=project_name or project_id,
+        schema_version=get_schema_version(),
+    )
 
     return ParsePrdResponse(
         prd_status=effective_status,

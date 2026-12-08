@@ -553,3 +553,155 @@ def test_bounded_reader_output_uses_scratch_cwd_only_for_internal_web_actions(
     )
     assert web._bounded_reader_output(external_repo, mutation=False) == b'{"ok": true}'
     assert seen_cwds[-1][1] == repo.root
+
+
+def test_web_workspaces_persistence_merge_and_config_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from anvil.cli._helpers import _resolve_state_dir
+    from anvil.clock import FrozenClock
+    from tests.test_api_v2_reads import _ingest_prd, _init_git_repo, _new_backend, _seed_project
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("ANVIL_STATE_LAYOUT", raising=False)
+    config_path = fake_home / ".anvil" / "web" / "config.json"
+    cfg_root = tmp_path / "cfg-repo"
+    ws_root = tmp_path / "ws-repo"
+    _init_git_repo(cfg_root)
+    ws_root.mkdir()
+    state_dir = _resolve_state_dir(cfg_root)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    backend = _new_backend(state_dir, cfg_root, FrozenClock(datetime(2026, 12, 8, 12, 0, tzinfo=UTC)))
+    _seed_project(backend, "cfg-proj", "Config Repo")
+    backend.close()
+    _ingest_prd(
+        cfg_root,
+        state_dir,
+        prd_id="default",
+        title="Config Repo",
+        markdown=(
+            "# Config Repo\n\n"
+            "## Summary\nSeed project.\n\n"
+            "## Goals\n- Test workspaces.\n\n"
+            "## Requirements\n- R001: Ok.\n\n"
+            "## Features\n### F001: Core\n**Requirements:** R001\n\n"
+            "## Tasks\n### T001: Task one\n**Feature:** F001\n"
+            "**Priority:** medium\n**Likely files:** README.md\n\nTask body.\n\n"
+            "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `true`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+
+    cfg_repo = web.enroll_repository(config_path, cfg_root)
+    opened_repo, action = web.upsert_web_workspace(
+        config_path,
+        root=ws_root,
+        project_id="ws-proj",
+        label="Opened Workspace",
+        schema_version=get_schema_version(),
+        source="web_ui",
+    )
+    assert action == "opened"
+    assert web._native_writer(opened_repo) is True
+
+    # Already-open config entry returns already_open without duplicating into workspaces.json
+    dup_cfg, dup_action = web.upsert_web_workspace(
+        config_path,
+        root=cfg_root,
+        project_id="override-proj",
+        label="Override Attempt",
+        schema_version=get_schema_version(),
+        source="web_ui",
+    )
+    assert dup_action == "already_open"
+    assert dup_cfg.id == cfg_repo.id
+
+    runtime = web.load_runtime_config(config_path)
+    sources = web.workspace_sources(config_path)
+    assert [r.id for r in runtime.repositories] == [cfg_repo.id, opened_repo.id]
+    assert sources[cfg_repo.id] == "config"
+    assert sources[opened_repo.id] == "web_ui"
+
+    assert web.remove_web_workspace(config_path, cfg_repo.id) == "config_managed"
+    assert web.remove_web_workspace(config_path, opened_repo.id) == "closed"
+    assert web.remove_web_workspace(config_path, opened_repo.id) == "not_found"
+    assert [r.id for r in web.load_runtime_config(config_path).repositories] == [cfg_repo.id]
+
+
+def test_auto_enroll_web_workspace_and_prd_parse_skips_temp_and_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from anvil.cli._helpers import _resolve_state_dir
+    from anvil.clock import FrozenClock
+    from tests.test_api_v2_reads import _init_git_repo, _new_backend, _seed_project
+
+    config_path = tmp_path / "web" / "config.json"
+    monkeypatch.setenv("ANVIL_STATE_LAYOUT", "local")
+    monkeypatch.setattr(web, "default_config_path", lambda: config_path)
+    repo_root = tmp_path / "auto-prd-repo"
+    _init_git_repo(repo_root)
+    state_dir = _resolve_state_dir(repo_root)
+    state_dir.mkdir(parents=True, exist_ok=True)
+    backend = _new_backend(state_dir, repo_root, FrozenClock(datetime(2026, 12, 8, 12, 0, tzinfo=UTC)))
+    _seed_project(backend, "auto-prd-repo", "Auto PRD Repo")
+    backend.close()
+    (state_dir / "prd.md").write_text(
+        "# Auto PRD\n\n## Summary\nTest auto enroll.\n\n## Goals\n- Verify auto enroll.\n\n"
+        "## Requirements\n- R001: Works cleanly.\n\n"
+        "## Features\n### F001: Core\n**Requirements:** R001\n\n"
+        "## Tasks\n### T001: Auto task\n**Feature:** F001\n"
+        "**Acceptance criteria:**\n- Works\n\n**Verification:**\n- `true`\n",
+        encoding="utf-8",
+    )
+
+    # 1. Under pytest (PYTEST_CURRENT_TEST set) AND on temp paths, config_path=None skips auto-enrollment
+    assert (
+        web.auto_enroll_web_workspace(
+            repo_root,
+            project_id="auto-prd-repo",
+            label="Temp Auto PRD",
+            schema_version=get_schema_version(),
+        )
+        is False
+    )
+    with monkeypatch.context() as mp:
+        mp.delenv("PYTEST_CURRENT_TEST", raising=False)
+        assert (
+            web.auto_enroll_web_workspace(
+                repo_root,
+                project_id="auto-prd-repo",
+                label="Temp Auto PRD",
+                schema_version=get_schema_version(),
+            )
+            is False
+        )
+    assert web.load_workspaces(config_path).repositories == []
+
+    # 2. With non-temp path guard disabled and PYTEST_CURRENT_TEST cleared, ANVIL_WEB_AUTO_ENROLL=0 still skips
+    monkeypatch.setattr(web, "_is_temp_workspace_path", lambda _path: False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    runner = CliRunner()
+    with monkeypatch.context() as mp:
+        mp.chdir(repo_root)
+        mp.setenv("ANVIL_WEB_AUTO_ENROLL", "0")
+        parse_off = runner.invoke(app, ["prd", "parse"])
+        assert parse_off.exit_code == 0, parse_off.output
+    assert web.load_workspaces(config_path).repositories == []
+
+    # 3. Normal `anvil prd parse` auto-enrolls the project into workspaces.json
+    with monkeypatch.context() as mp:
+        mp.chdir(repo_root)
+        mp.delenv("ANVIL_WEB_AUTO_ENROLL", raising=False)
+        parse_on = runner.invoke(app, ["prd", "parse"])
+        assert parse_on.exit_code == 0, parse_on.output
+
+    ws = web.load_workspaces(config_path)
+    assert len(ws.repositories) == 1
+    assert ws.repositories[0].source == "auto_prd"
+    assert Path(ws.repositories[0].root) == repo_root.resolve()

@@ -36,6 +36,9 @@ from .models import (
     ClaimTelemetryV2,
     ConflictGroupItemV2,
     ConflictsResponseV2,
+    FilesystemBrowseResponseV2,
+    FilesystemEntryV2,
+    FilesystemRootV2,
     FrontierEventV2,
     FrontierRepoStateV2,
     GitDiffFileStatV2,
@@ -65,6 +68,9 @@ from .models import (
     PrdDecisionItemV2,
     PrdDocumentResponseV2,
     RemoteHostSummaryV2,
+    RepositoryCloseResponseV2,
+    RepositoryOpenRequestV2,
+    RepositoryOpenResponseV2,
     RepositorySnapshotResponseV2,
     RepositorySummaryV2,
     ReviewTaskBlockedItemV2,
@@ -327,6 +333,7 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         PrdCreateConfirmRequestV2,
         PrdCreatePreviewRequestV2,
         PrdReviseRequestV2,
+        RepositoryOpenRequestV2,
         ReviewTasksConfirmRequestV2,
         ReviewTasksPreviewRequestV2,
         ScoreConfirmRequestV2,
@@ -353,6 +360,9 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         ConflictsResponseV2,
         ExecutionPreviewResponseV2,
         ExecutionStatusResponseV2,
+        FilesystemBrowseResponseV2,
+        FilesystemEntryV2,
+        FilesystemRootV2,
         FrontierEventV2,
         FrontierRepoStateV2,
         GitDiffFileStatV2,
@@ -384,6 +394,8 @@ def _schema_pairs() -> list[tuple[type[BaseModel], JsonSchemaMode]]:
         PreviewResolutionV2,
         PreviewResponseV2,
         RemoteHostSummaryV2,
+        RepositoryCloseResponseV2,
+        RepositoryOpenResponseV2,
         RepositorySnapshotResponseV2,
         RepositorySummaryV2,
         ReviewTaskBlockedItemV2,
@@ -567,6 +579,69 @@ def build_openapi_v2() -> dict[str, Any]:
                         "content": _json_content("HostDiagnosticsResponseV2"),
                     },
                     **_common_error_responses(include_not_found=False),
+                },
+            }
+        },
+        "/api/v2/filesystem/browse": {
+            "get": {
+                "operationId": "browseFilesystem",
+                "summary": (
+                    "List subdirectories and detected Anvil workspace state for "
+                    "Web Open Repository browsing."
+                ),
+                "parameters": [
+                    {
+                        "name": "path",
+                        "in": "query",
+                        "required": False,
+                        "schema": {"type": "string", "maxLength": 2048},
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Directory entries and detected Anvil state metadata.",
+                        "content": _json_content("FilesystemBrowseResponseV2"),
+                    },
+                    **_common_error_responses(include_write=True),
+                },
+            }
+        },
+        "/api/v2/repositories/open": {
+            "post": {
+                "operationId": "openRepository",
+                "summary": (
+                    "Open and persist an initialized Anvil repository/workspace into "
+                    "web-managed workspaces.json."
+                ),
+                "security": [{"AnvilCsrfHeader": []}],
+                "requestBody": {
+                    "required": True,
+                    "content": _json_content("RepositoryOpenRequestV2"),
+                },
+                "responses": {
+                    "200": {
+                        "description": "Workspace opened or already open.",
+                        "content": _json_content("RepositoryOpenResponseV2"),
+                    },
+                    **_common_error_responses(include_write=True),
+                },
+            }
+        },
+        "/api/v2/repositories/{repository_id}/close": {
+            "post": {
+                "operationId": "closeRepository",
+                "summary": (
+                    "Remove a web-opened or auto-enrolled repository from workspaces.json "
+                    "without touching disk state."
+                ),
+                "security": [{"AnvilCsrfHeader": []}],
+                "parameters": [_repo_id_param()],
+                "responses": {
+                    "200": {
+                        "description": "Workspace removed from web-opened workspaces.",
+                        "content": _json_content("RepositoryCloseResponseV2"),
+                    },
+                    **_common_error_responses(include_write=True),
                 },
             }
         },

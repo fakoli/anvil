@@ -2879,3 +2879,105 @@ def test_background_score_dispatch_polling_sse_and_slot_isolation(
             time.sleep(0.05)
         else:
             raise AssertionError("Slow background score did not finish after release")
+
+
+def test_open_and_close_workspace_endpoints_and_cache_invalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anvil.cli._helpers import resolve_enrolled_state_dir
+    from tests.test_api_v2_reads import _ingest_prd, _seed_project
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("ANVIL_STATE_LAYOUT", raising=False)
+
+    cfg_root = tmp_path / "cfg-ws"
+    extra_root = tmp_path / "extra-ws"
+    uninit_root = tmp_path / "uninit-ws"
+    uninit_root.mkdir()
+    _init_git_repo(cfg_root)
+    _init_git_repo(extra_root)
+    clock = FrozenClock(datetime(2026, 12, 8, 12, 0, tzinfo=UTC))
+    sample_prd = (
+        "# Workspace\n\n## Summary\nDemo.\n\n## Goals\n- Verify open/close.\n\n"
+        "## Requirements\n- R001: Demo.\n\n"
+        "## Features\n### F001: Core\n**Requirements:** R001\n\n"
+        "## Tasks\n### T001: Task\n**Feature:** F001\n"
+        "**Priority:** medium\n**Likely files:** README.md\n\nTask body.\n\n"
+        "**Acceptance criteria:**\n- Done\n\n**Verification:**\n- `true`\n"
+    )
+    for root, pid, lbl in ((cfg_root, "cfg-ws", "Cfg WS"), (extra_root, "extra-ws", "Extra WS")):
+        sd = _resolve_state_dir(root)
+        sd.mkdir(parents=True, exist_ok=True)
+        b = _new_backend(sd, root, clock)
+        _seed_project(b, pid, lbl)
+        b.close()
+        _ingest_prd(root, sd, prd_id="default", title=lbl, markdown=sample_prd, monkeypatch=monkeypatch)
+
+    config_path = fake_home / ".anvil" / "web" / "config.json"
+    cfg_repo = web.enroll_repository(config_path, cfg_root)
+
+    with _running_v2_server(config_path, allow_writes=True, actor="fakoli") as server:
+        token = _csrf_token(server)
+
+        # 1. Uninitialized folder -> 400 not_an_anvil_workspace
+        st_uninit, body_uninit = _http_json(
+            server,
+            "POST",
+            "/api/v2/repositories/open",
+            {"root": str(uninit_root)},
+            token=token,
+        )
+        assert st_uninit == 400
+        assert body_uninit["error"]["code"] == "not_an_anvil_workspace"
+
+        # 2. Initialized workspace -> 200 opened, appears in catalog, snapshot works
+        st_open, body_open = _http_json(
+            server,
+            "POST",
+            "/api/v2/repositories/open",
+            {"root": str(extra_root), "label": "Extra Live WS"},
+            token=token,
+        )
+        assert st_open == 200
+        assert body_open["action"] == "opened"
+        opened_id = body_open["repository"]["id"]
+        assert body_open["repository"]["source"] == "web_ui"
+        assert body_open["repository"]["removable"] is True
+
+        st_cat, body_cat = _http_json(server, "GET", "/api/v2/catalog")
+        assert st_cat == 200
+        assert {r["id"] for r in body_cat["repositories"]} == {cfg_repo.id, opened_id}
+
+        # Populate read cache for opened repo, then verify /close invalidates + removes it
+        st_snap, _ = _http_json(server, "GET", f"/api/v2/repositories/{opened_id}/snapshot")
+        assert st_snap == 200
+        assert server.read_index is not None
+
+        # 3. Attempting to close config-managed repo returns 409 config_managed_repository
+        st_cfg_close, body_cfg_close = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{cfg_repo.id}/close",
+            {},
+            token=token,
+        )
+        assert st_cfg_close == 409
+        assert body_cfg_close["error"]["code"] == "config_managed_repository"
+
+        # 4. Closing web-opened repo removes it without deleting disk files
+        st_close, body_close = _http_json(
+            server,
+            "POST",
+            f"/api/v2/repositories/{opened_id}/close",
+            {},
+            token=token,
+        )
+        assert st_close == 200
+        assert body_close["repository_id"] == opened_id
+        assert (resolve_enrolled_state_dir(extra_root) / "state.db").exists()
+
+        st_cat_after, body_cat_after = _http_json(server, "GET", "/api/v2/catalog")
+        assert st_cat_after == 200
+        assert [r["id"] for r in body_cat_after["repositories"]] == [cfg_repo.id]

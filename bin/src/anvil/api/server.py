@@ -15,7 +15,8 @@ from anvil.web import (
     MAX_OUTPUT_BYTES,
     Repository,
     WebError,
-    load_config,
+    load_runtime_config,
+    workspace_sources,
 )
 
 from .models import ApiV2Error, ScoreJobListResponseV2
@@ -23,6 +24,7 @@ from .reads import (
     build_bundles,
     build_catalog,
     build_conflicts,
+    build_filesystem_browse,
     build_global_settings,
     build_harnesses_response,
     build_host_diagnostics,
@@ -95,7 +97,11 @@ def _send_v2_error(
 
 def _lookup_repository(config_path: Path, repository_id: str) -> Repository:
     repo = next(
-        (item for item in load_config(config_path).repositories if item.id == repository_id),
+        (
+            item
+            for item in load_runtime_config(config_path).repositories
+            if item.id == repository_id
+        ),
         None,
     )
     if repo is None:
@@ -156,28 +162,53 @@ def dispatch_api_v2_get(
     actor: str | None,
     shared_read: Callable[[Repository, str, dict[str, Any] | None], dict[str, Any]],
     csrf_token: str | None = None,
+    read_index: Any = None,
 ) -> None:
     """Handle one GET request targeting /api/v2/... after origin verification."""
     try:
+        def _cached(repo: Repository, key: str, compute: Callable[[], bytes]) -> bytes:
+            if read_index is not None:
+                return read_index.get_or_compute(repo, key, compute)
+            return compute()
+
         if request_path == "/api/v2/catalog":
             _reject_unexpected_query(query)
             payload_bytes = build_catalog(
-                load_config(config_path),
+                load_runtime_config(config_path),
                 allow_writes=allow_writes,
                 actor=actor,
                 csrf_token=csrf_token,
+                sources=workspace_sources(config_path),
             ).model_dump_json().encode("utf-8")
         elif request_path == "/api/v2/hosts":
             _reject_unexpected_query(query)
-            payload_bytes = build_host_directory(load_config(config_path)).model_dump_json().encode(
-                "utf-8"
+            payload_bytes = (
+                build_host_directory(load_runtime_config(config_path))
+                .model_dump_json()
+                .encode("utf-8")
             )
         elif request_path == "/api/v2/inbox":
             _reject_unexpected_query(query)
             payload_bytes = build_inbox(
-                load_config(config_path),
+                load_runtime_config(config_path),
                 actor=(actor or "") if allow_writes else "",
+                read_index=read_index,
             ).model_dump_json().encode("utf-8")
+        elif request_path == "/api/v2/filesystem/browse":
+            params = _parse_query_params(
+                query,
+                allowed_keys=frozenset({"path"}),
+                max_length=2048,
+            )
+            payload_bytes = (
+                build_filesystem_browse(
+                    config_path,
+                    params.get("path"),
+                    allow_writes=allow_writes,
+                )
+                .model_dump_json()
+                .encode("utf-8")
+            )
         elif request_path == "/api/v2/settings":
             _reject_unexpected_query(query)
             payload_bytes = (
@@ -198,7 +229,7 @@ def dispatch_api_v2_get(
             controller_logs = recent_fn() if callable(recent_fn) else None
             payload_bytes = (
                 build_host_diagnostics(
-                    load_config(config_path),
+                    load_runtime_config(config_path),
                     allow_writes=allow_writes,
                     actor=actor,
                     controller_logs=controller_logs,
@@ -258,22 +289,34 @@ def dispatch_api_v2_get(
         elif (match := _REPO_SNAPSHOT_RE.fullmatch(request_path)) is not None:
             _reject_unexpected_query(query)
             repository = _lookup_repository(config_path, match[1])
-            payload_bytes = build_repository_snapshot(
+            repo_source = workspace_sources(config_path).get(repository.id, "config")
+            payload_bytes = _cached(
                 repository,
-                allow_writes=allow_writes,
-                actor=actor,
-                shared_reader=shared_read,
-            ).model_dump_json().encode("utf-8")
+                f"snapshot:{int(allow_writes)}:{actor or ''}:{repo_source}",
+                lambda: build_repository_snapshot(
+                    repository,
+                    allow_writes=allow_writes,
+                    actor=actor,
+                    shared_reader=shared_read,
+                    source=repo_source,
+                ).model_dump_json().encode("utf-8"),
+            )
         elif (match := _TASK_INSPECTION_RE.fullmatch(request_path)) is not None:
             _reject_unexpected_query(query)
             repository = _lookup_repository(config_path, match[1])
-            payload_bytes = build_task_inspection(
+            prd_seg = unquote(match[2])
+            task_seg = unquote(match[3])
+            payload_bytes = _cached(
                 repository,
-                unquote(match[2]),
-                unquote(match[3]),
-                allow_writes=allow_writes,
-                actor=actor,
-            ).model_dump_json().encode("utf-8")
+                f"task:{prd_seg}:{task_seg}:{int(allow_writes)}:{actor or ''}",
+                lambda: build_task_inspection(
+                    repository,
+                    prd_seg,
+                    task_seg,
+                    allow_writes=allow_writes,
+                    actor=actor,
+                ).model_dump_json().encode("utf-8"),
+            )
         elif (match := _MERGE_CHECK_RE.fullmatch(request_path)) is not None:
             _reject_unexpected_query(query)
             repository = _lookup_repository(config_path, match[1])
@@ -289,17 +332,27 @@ def dispatch_api_v2_get(
                 max_length=256,
             )
             repository = _lookup_repository(config_path, match[1])
-            payload_bytes = build_conflicts(
+            prd_filter = params.get("prd_id")
+            payload_bytes = _cached(
                 repository,
-                prd_id=params.get("prd_id"),
-            ).model_dump_json().encode("utf-8")
+                f"conflicts:{prd_filter or ''}",
+                lambda: build_conflicts(
+                    repository,
+                    prd_id=prd_filter,
+                ).model_dump_json().encode("utf-8"),
+            )
         elif (match := _PRD_DOC_RE.fullmatch(request_path)) is not None:
             _reject_unexpected_query(query)
             repository = _lookup_repository(config_path, match[1])
-            payload_bytes = (
-                build_prd_document(repository, unquote(match[2]))
-                .model_dump_json()
-                .encode("utf-8")
+            prd_seg = unquote(match[2])
+            payload_bytes = _cached(
+                repository,
+                f"prd:{prd_seg}",
+                lambda: (
+                    build_prd_document(repository, prd_seg)
+                    .model_dump_json()
+                    .encode("utf-8")
+                ),
             )
         elif (match := _BUNDLES_RE.fullmatch(request_path)) is not None:
             params = _parse_query_params(
@@ -309,12 +362,19 @@ def dispatch_api_v2_get(
                 error_code="invalid_batch_query",
             )
             repository = _lookup_repository(config_path, match[1])
-            payload_bytes = build_bundles(
+            prd_filter = params.get("prd_id")
+            after_cursor = params.get("after_bundle_id")
+            eff_actor = actor or "viewer"
+            payload_bytes = _cached(
                 repository,
-                prd_id=params.get("prd_id"),
-                after_bundle_id=params.get("after_bundle_id"),
-                actor=actor or "viewer",
-            ).model_dump_json().encode("utf-8")
+                f"bundles:{prd_filter or ''}:{after_cursor or ''}:{eff_actor}",
+                lambda: build_bundles(
+                    repository,
+                    prd_id=prd_filter,
+                    after_bundle_id=after_cursor,
+                    actor=eff_actor,
+                ).model_dump_json().encode("utf-8"),
+            )
         elif (match := _SCORE_JOBS_LIST_RE.fullmatch(request_path)) is not None:
             _reject_unexpected_query(query)
             repository = _lookup_repository(config_path, match[1])
