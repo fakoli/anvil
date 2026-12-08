@@ -50,6 +50,9 @@ fn openapi_contract_contains_all_typed_schemas() {
         "ExecutionPreviewRequest",
         "ExecutionPreviewResponseV2",
         "ExecutionStatusResponseV2",
+        "FilesystemBrowseResponseV2",
+        "FilesystemEntryV2",
+        "FilesystemRootV2",
         "FrontierEventV2",
         "FrontierRepoStateV2",
         "GitDiffFileStatV2",
@@ -89,6 +92,9 @@ fn openapi_contract_contains_all_typed_schemas() {
         "PreviewResolutionV2",
         "PreviewResponseV2",
         "RemoteHostSummaryV2",
+        "RepositoryCloseResponseV2",
+        "RepositoryOpenRequestV2",
+        "RepositoryOpenResponseV2",
         "RepositorySnapshotResponseV2",
         "RepositorySummaryV2",
         "ReviewTaskBlockedItemV2",
@@ -769,4 +775,73 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
     let mut bad_hosts_dir = hosts_dir_json;
     bad_hosts_dir["unexpected"] = json!(1);
     assert!(serde_json::from_value::<HostDirectoryResponseV2>(bad_hosts_dir).is_err());
+
+    let browse_json = json!({
+        "api_version": "2.0",
+        "current_path": "/data/workspaces",
+        "parent_path": "/data",
+        "current_has_anvil_state": false,
+        "current_already_open": false,
+        "roots": [{ "label": "Workspaces", "path": "/data/workspaces" }],
+        "entries": [{
+            "name": "anvil",
+            "path": "/data/workspaces/anvil",
+            "is_git_repo": true,
+            "has_anvil_state": true,
+            "project_id": "anvil",
+            "project_name": "Anvil",
+            "already_open": true
+        }],
+        "entries_truncated": false
+    });
+    let browse: FilesystemBrowseResponseV2 =
+        serde_json::from_value(browse_json.clone()).expect("filesystem browse fixture");
+    assert_eq!(browse.current_path, "/data/workspaces");
+    assert_eq!(browse.entries.len(), 1);
+    assert!(browse.entries[0].has_anvil_state);
+    let mut bad_browse = browse_json;
+    bad_browse["extra"] = json!(true);
+    assert!(serde_json::from_value::<FilesystemBrowseResponseV2>(bad_browse).is_err());
+
+    let open_req_json = json!({ "root": "/data/workspaces/repo-graph", "label": "Repo Graph" });
+    let open_req: RepositoryOpenRequestV2 =
+        serde_json::from_value(open_req_json.clone()).expect("open request fixture");
+    assert_eq!(open_req.root, "/data/workspaces/repo-graph");
+    assert_eq!(open_req.label.as_deref(), Some("Repo Graph"));
+
+    let open_resp_json = json!({
+        "api_version": "2.0",
+        "action": "opened",
+        "repository": {
+            "id": repo_id,
+            "label": "Repo Graph",
+            "project_id": "repo-graph",
+            "expected_schema_version": 28,
+            "writable": true,
+            "native_writer": true,
+            "source": "web_ui",
+            "removable": true
+        }
+    });
+    let open_resp: RepositoryOpenResponseV2 =
+        serde_json::from_value(open_resp_json.clone()).expect("open response fixture");
+    assert_eq!(open_resp.action, "opened");
+    assert_eq!(open_resp.repository.source, "web_ui");
+    assert!(open_resp.repository.removable);
+    let mut bad_open_resp = open_resp_json;
+    bad_open_resp["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<RepositoryOpenResponseV2>(bad_open_resp).is_err());
+
+    let close_resp_json = json!({
+        "api_version": "2.0",
+        "action": "closed",
+        "repository_id": repo_id
+    });
+    let close_resp: RepositoryCloseResponseV2 =
+        serde_json::from_value(close_resp_json.clone()).expect("close response fixture");
+    assert_eq!(close_resp.action, "closed");
+    assert_eq!(close_resp.repository_id, repo_id);
+    let mut bad_close_resp = close_resp_json;
+    bad_close_resp["unexpected"] = json!(true);
+    assert!(serde_json::from_value::<RepositoryCloseResponseV2>(bad_close_resp).is_err());
 }

@@ -2041,6 +2041,7 @@ def test_build_inbox_coalesces_cold_scans_and_does_not_cache_errors(
     multi_repo_v2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor
+
     from anvil.api.cache import WebReadIndex
     from anvil.api.models import InboxRepoErrorV2
 
