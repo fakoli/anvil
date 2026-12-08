@@ -348,6 +348,45 @@ describe("Host Switcher & HostManagerModal integration in App", () => {
             workflow: { enabled: true, versions: {}, actions: {} },
           });
         }
+        if (url.endsWith("/api/v2/host")) {
+          return jsonResponse({
+            api_version: "2.0",
+            observed_at: "2026-12-07T16:00:00Z",
+            host_label: "companion-node",
+            machine: { id: "host-b", kind: "remote", label: "companion-node" },
+            anvil_version: "0.2.9",
+            schema_version: 28,
+            enrolled_repositories: 1,
+            write_policy: {
+              allow_writes: true,
+              actor: "companion-op",
+              mode: "read_write",
+              writable_repositories: 1,
+              read_only_repositories: 0,
+              allowed_origins_count: 1,
+            },
+            logs: [
+              {
+                timestamp: "2026-12-07T16:00:00Z",
+                source: "controller",
+                level: "info",
+                action: "host.boot",
+                actor: "companion-op",
+                repository_label: "repo-companion",
+                message: "Companion Node controller ready (redacted)",
+              },
+              {
+                timestamp: "2026-12-07T15:59:00Z",
+                source: "score_job",
+                level: "warn",
+                action: "score.queued",
+                repository_label: "repo-companion",
+                message: "Companion queued score run",
+              },
+            ],
+            logs_truncated: false,
+          });
+        }
         if (url.endsWith("/api/v2/settings")) {
           return jsonResponse({
             api_version: "2.0",
@@ -489,6 +528,36 @@ describe("Host Switcher & HostManagerModal integration in App", () => {
           evidence_preflight: {},
           reviews: [],
           git_diff: { available: false, files_changed_count: 0 },
+        });
+      }
+      if (url.endsWith("/api/v2/host")) {
+        return jsonResponse({
+          api_version: "2.0",
+          observed_at: "2026-12-07T15:00:00Z",
+          host_label: "local-box",
+          machine: { id: "host-a", kind: "local", label: "local-box" },
+          anvil_version: "0.2.8",
+          schema_version: 28,
+          enrolled_repositories: 1,
+          write_policy: {
+            allow_writes: true,
+            actor: "local-op",
+            mode: "read_write",
+            writable_repositories: 1,
+            read_only_repositories: 0,
+            allowed_origins_count: 0,
+          },
+          logs: [
+            {
+              timestamp: "2026-12-07T15:00:00Z",
+              source: "frontier",
+              level: "info",
+              action: "frontier.poll",
+              repository_label: "repo-local",
+              message: "Local Host A frontier healthy",
+            },
+          ],
+          logs_truncated: false,
         });
       }
       if (url.endsWith("/api/v2/settings")) {
@@ -649,6 +718,20 @@ describe("Host Switcher & HostManagerModal integration in App", () => {
     expect(await within(settingsDialog).findByText(/digest bbbbbbbbbbbb/i)).toBeTruthy();
     fireEvent.click(within(settingsDialog).getByRole("button", { name: "Close" }));
 
+    // Open Host Config & Logs -> loads Host B's diagnostics and supports log filtering
+    fireEvent.click(screen.getByRole("button", { name: "Inspect host config and logs" }));
+    const diagB = await screen.findByRole("dialog", { name: /Host Config and Logs/i });
+    expect(await within(diagB).findByText("companion-node")).toBeTruthy();
+    expect(within(diagB).getByText("v0.2.9")).toBeTruthy();
+    expect(within(diagB).getByText("Companion Node controller ready (redacted)")).toBeTruthy();
+    expect(within(diagB).getByText("Companion queued score run")).toBeTruthy();
+    fireEvent.change(within(diagB).getByLabelText("Filter logs by source"), {
+      target: { value: "score_job" },
+    });
+    expect(within(diagB).queryByText("Companion Node controller ready (redacted)")).toBeNull();
+    expect(within(diagB).getByText("Companion queued score run")).toBeTruthy();
+    fireEvent.click(within(diagB).getByRole("button", { name: "Close host diagnostics" }));
+
     // Switch back to Host A using the rail <select>
     const hostSelect = screen.getByLabelText("Select host controller") as HTMLSelectElement;
     fireEvent.change(hostSelect, { target: { value: "local-controller" } });
@@ -658,6 +741,14 @@ describe("Host Switcher & HostManagerModal integration in App", () => {
       expect(screen.getByText("Local Host Task")).toBeTruthy();
       expect(screen.getByText("write: local-op")).toBeTruthy();
     });
+
+    // Host Config & Logs on Host A shows Host A identity & logs, zero Host B contamination
+    fireEvent.click(screen.getByRole("button", { name: "Inspect host config and logs" }));
+    const diagA = await screen.findByRole("dialog", { name: /Host Config and Logs/i });
+    expect(await within(diagA).findByText("local-box")).toBeTruthy();
+    expect(within(diagA).getByText("Local Host A frontier healthy")).toBeTruthy();
+    expect(within(diagA).queryByText("Companion Node controller ready (redacted)")).toBeNull();
+    fireEvent.click(within(diagA).getByRole("button", { name: "Close host diagnostics" }));
 
     // Latest Host A calls did NOT carry Host B's bearer token
     const latestHostACalls = seenAuthHeaders.filter(

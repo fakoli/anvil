@@ -39,6 +39,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import type { CommandPaletteItem } from "./components/CommandPalette";
 import { CreatePrdModal } from "./components/CreatePrdModal";
 import { EventFrontierLens } from "./components/EventFrontierLens";
+import { HostDiagnosticsModal } from "./components/HostDiagnosticsModal";
 import { HostManagerModal } from "./components/HostManagerModal";
 import type { HostSaveInput } from "./components/HostManagerModal";
 import { LeftPane } from "./components/LeftPane";
@@ -128,6 +129,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [hasSwitchedHost, setHasSwitchedHost] = useState<boolean>(false);
   const [hostSwitchEpoch, setHostSwitchEpoch] = useState<number>(0);
   const [hostManagerOpen, setHostManagerOpen] = useState<boolean>(false);
+  const [hostDiagnosticsOpen, setHostDiagnosticsOpen] = useState<boolean>(false);
 
   const activeHost = useMemo(() => getActiveHost(hostStore), [hostStore]);
   const activeHostToken = hostTokens[activeHost.id] ?? null;
@@ -783,6 +785,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     setCasLoading(false);
     setPaletteOpen(false);
     setSettingsOpen(false);
+    setHostDiagnosticsOpen(false);
     setScoreModalOpen(false);
     setCreatePrdModalOpen(false);
     setLoading(true);
@@ -2134,6 +2137,12 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSelect: () => setHostManagerOpen(true),
       },
       {
+        id: "action-host-diagnostics",
+        label: "Host Config & Logs — Inspect controller diagnostics",
+        category: "Host",
+        onSelect: () => setHostDiagnosticsOpen(true),
+      },
+      {
         id: "action-settings",
         label: "Open Global Settings & Harnesses",
         category: "Preference",
@@ -2453,6 +2462,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         theme={resolvedTheme}
         onSelectHost={handleSelectHost}
         onOpenHostManager={() => setHostManagerOpen(true)}
+        onOpenHostDiagnostics={() => setHostDiagnosticsOpen(true)}
         onSelectInbox={() => {
           previewSeqRef.current += 1;
           setBoardExpanded(false);
@@ -2584,6 +2594,15 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onSelectHost={handleSelectHost}
         onSaveHost={handleSaveHost}
         onRemoveHost={handleRemoveHost}
+      />
+
+      <HostDiagnosticsModal
+        key={`host-diag-${hostSwitchEpoch}`}
+        open={hostDiagnosticsOpen}
+        client={client}
+        activeHost={activeHost}
+        activeHostHasToken={Boolean(activeHostToken)}
+        onClose={() => setHostDiagnosticsOpen(false)}
       />
 
       <ScoreModal
