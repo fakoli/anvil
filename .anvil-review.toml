@@ -1,0 +1,53 @@
+# .anvil-review.toml — read strictly from base_sha, never from PR head.
+
+ignore_paths = ["site/**", "docs/img/**", "assets/**", "CHANGELOG.md"]
+max_inline_comments = 5
+
+[tier_thresholds]
+light_max_lines = 150
+light_max_files = 3
+deep_min_lines = 1000
+deep_min_files = 15
+
+[policy_docs]
+always_include = ["AGENTS.md", "CLAUDE.md"]
+charter_doc = "AGENTS.md"
+
+[[contract_docs]]
+path_globs = ["bin/src/anvil/api_v2/**", "contracts/**", "bin/src/anvil/mcp_server.py"]
+doc = "docs/contracts/provider-reads-v1.md"
+max_bytes = 8192
+
+[[contract_docs]]
+path_globs = ["bin/src/anvil/**"]
+doc = "docs/architecture.md"
+max_bytes = 8192
+
+[[contract_docs]]
+path_globs = ["bin/src/anvil/cli/**"]
+doc = "docs/cli-reference.md"
+max_bytes = 8192
+
+[[contract_docs]]
+path_globs = ["hooks/**", "bin/src/anvil/hooks/**"]
+doc = "docs/hooks-reference.md"
+max_bytes = 8192
+
+[[contract_docs]]
+path_globs = ["bin/src/anvil/**"]
+doc = "docs/evidence-buffer.md"
+max_bytes = 8192
+
+[charter_gate]
+enabled = false
+tiers = ["deep"]
+max_subsystems = 5
+
+[labels]
+core-state = ["bin/src/anvil/**"]
+mcp = ["bin/src/anvil/mcp_server.py", "tests/*mcp*"]
+cli = ["bin/src/anvil/cli/**"]
+contracts = ["contracts/**", "docs/contracts/**"]
+hooks = ["hooks/**", "bin/src/anvil/hooks/**"]
+docs = ["docs/**", "README.md", "AGENTS.md", "CLAUDE.md"]
+packaging = ["packaging/**", "plugin.json", ".claude-plugin/**"]
