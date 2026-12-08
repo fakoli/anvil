@@ -286,13 +286,13 @@ def build_manifest() -> dict[str, Any]:
 
         {
           "api_version": "26",
-          "engine_version": "0.6.34",
-          "display_version": "0.6.34",
+          "engine_version": "0.6.35",
+          "display_version": "0.6.35",
           "schema_version": 28,
           "envelope": "v1.24",
           "build_kind": "release_artifact",
           "commit": "abcdef123456",
-          "tag": "v0.6.34",
+          "tag": "v0.6.35",
           "tag_distance": 0,
           "dirty": false,
           "cli": {
