@@ -20,6 +20,36 @@ Open `http://127.0.0.1:8780/`. The dedicated `anvil-web` executable runs the sam
 anvil web --allow-writes --actor human
 ```
 
+## From coding harness to Web Workbench (live PRD workflow)
+
+You can initialize a repository, draft a PRD, and move seamlessly between a terminal coding agent (such as Claude Code, Codex, or Pi) and the browser workbench over the same State. Because `anvil prd parse` automatically registers non-temporary repositories into `~/.anvil/web/workspaces.json`, the project appears in the workbench sidebar as soon as the PRD is parsed:
+
+<video controls playsinline preload="metadata" poster="../../media/anvil-harness-to-workbench-poster.webp">
+  <source src="../../media/anvil-harness-to-workbench.mp4" type="video/mp4">
+  Your browser cannot play the embedded MP4 walkthrough; <a href="../../media/anvil-harness-to-workbench.mp4">download the video</a>.
+</video>
+
+1. **Create and parse the PRD in your harness:** Run `anvil init`, author `prd.md` inside the echoed workspace directory, and run `anvil prd parse`, `anvil prd assess`, and `anvil prd review`. Parsing writes the `auto_prd` entry into `~/.anvil/web/workspaces.json` so `anvil web` picks up the repository over SSE with no restart.
+
+<figure markdown="1">
+![Claude Code initializing Anvil in beacon-api, authoring prd.md, and running anvil prd parse, assess, and review](../img/web/12-claude-prd-harness.webp)
+<figcaption>Live Claude Code session initializing Anvil in a repository, authoring a PRD, and running parse, assess, and review from the harness CLI.</figcaption>
+</figure>
+
+2. **Approve and plan in either surface while watching SSE sync:** Select the newly enrolled repository in **Repository**, inspect the parsed document via **Edit PRD**, then run `anvil prd review --approve && anvil plan` in the CLI (or click **Approve PRD** and **Plan** in the workbench). Expand **Proposed / Drafted / Reviewed** in **List** view to inspect planned tasks as they stream into the browser over `Event Frontier`.
+
+<figure markdown="1">
+![Side-by-side Claude Code approving and planning beacon-api while Web Workbench v2 streams drafted tasks live over SSE](../img/web/13-harness-workbench-split.webp)
+<figcaption>Split-screen handoff: approving and planning tasks from Claude Code streams all four planned tasks live into Anvil Web Workbench v2 via SSE.</figcaption>
+</figure>
+
+3. **Score and promote tasks to `Ready`:** Click **Score** in the workbench toolbar (choose `Active PRD`, click **Preview Score**, and **Confirm**), wait for the `Score: succeeded` SSE banner, then click **Promote Ready → Confirm**. Tasks move immediately into **Ready Queue** (`Board` Ready column), matching `anvil list` output in the CLI.
+
+<figure markdown="1">
+![Anvil State Web Workbench v2 showing Beacon API tasks scored and promoted to Ready Queue with Preview Run active](../img/web/14-workbench-score-promote.webp)
+<figcaption>After Web Score and Promote Ready, all four tasks sit in Ready Queue with Preview Run enabled for bounded agent execution.</figcaption>
+</figure>
+
 ## Workbench anatomy
 
 The workbench layout stays consistent across every repository and host: a fixed **Navigation Rail** on the left, a **Titlebar** across the top, and a resizable **Split Pane** pairing a primary view on the left with a contextual **Task & PRD Cockpit** on the right.
