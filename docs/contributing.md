@@ -33,8 +33,9 @@ in inherited `PYTEST_ADDOPTS`, where it could silently narrow nested test runs.
 
 ## Lint and type checks
 
-CI also enforces the repository-wide Ruff baseline and type-checks three
-modules with mypy. Run both before opening a pull request:
+CI also enforces the repository-wide Ruff baseline (including `apps/web/e2e/`
+and `tests/`) and type-checks three modules with mypy. Run Ruff from `bin/` and
+mypy from the repo root before opening a pull request:
 
 ```sh
 (cd bin && uv run --locked ruff check ..)
@@ -47,7 +48,7 @@ Changes to API v2, shared design tokens, the React workbench (`apps/web`), or
 the Rust/GPUI desktop workbench (`apps/desktop`) have hermetic contract, unit,
 and end-to-end checks that run with zero external network access.
 
-1. **Contract drift and OpenAPI v2 conformance:**
+1. **Contract drift, OpenAPI v2, and Rust `anvil-client` conformance:**
 
    ```sh
    uv run --project bin --locked pytest -q \
@@ -55,6 +56,12 @@ and end-to-end checks that run with zero external network access.
      tests/test_skill_cli_contract.py \
      tests/test_api_v2_contract.py
    ```
+
+   When adding or modifying endpoints or response fields in
+   `contracts/api-v2.openapi.json`, also update the Rust client structs and
+   fixture tests in `apps/desktop/crates/anvil-client/src/types.rs` and
+   `apps/desktop/crates/anvil-client/tests/contract_fixtures.rs`, then verify
+   with `cd apps/desktop && cargo clippy --all-targets -- -D warnings && cargo test -p anvil-client`.
 
 2. **Web workbench (`apps/web`):**
 
@@ -77,7 +84,10 @@ and end-to-end checks that run with zero external network access.
    `contracts/api-v2.openapi.json` match the generated CSS tokens and
    TypeScript API types. `npm run test:e2e` runs the full Playwright suite
    (single-host and dual-host journeys `J01`–`J12`) hermetically against the
-   local fixture server.
+   local fixture server. Playwright runs with strict locator checks: scope
+   assertions on shared chrome (for example, anchor `[data-status="connected"]`
+   inside `.titlebar` or `.nav-rail`) so adding status indicators never causes
+   ambiguous multi-element matches.
 
 3. **Desktop GPUI workbench (`apps/desktop`):**
 

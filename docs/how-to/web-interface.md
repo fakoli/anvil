@@ -1,264 +1,237 @@
-# Kanban web interface
+# Anvil State Web Workbench
 
-Anvil's native web interface navigates **machine → repository → campaign/PRD →
-task**. The board reads canonical snapshots from Anvil’s SQLite state through
-the state engine, the same source used by CLI and MCP consumers. It does not
-scan task markdown files or keep a second task database. Enrollment stores only
-presentation settings.
-Only the local connected machine is implemented; remote federation is not inferred
-from a label, path or Tailscale connection.
+Anvil State's web workbench navigates **host → repository → PRD → task** directly over Anvil's canonical SQLite and JSONL ledger. It never scans task Markdown files or keeps a second task database: every view, board move, and inspection reads and mutates the same State used by the `anvil` CLI and `anvil-mcp`.
 
-## Start once, use from any directory
+## Quick start
 
-In an installed build containing this interface:
+Launch the local workbench from any directory:
 
 ```sh
-anvil web enroll /path/to/repository --label "My repository"
 anvil web
 ```
 
-Open `http://127.0.0.1:8780/`. The dedicated `anvil-web` executable invokes the
-same implementation and can be installed in a scoped environment while an older
-global `anvil` remains in use. Neither launch command depends on the current
-project or creates `.anvil` in the directory where it is launched.
+Open `http://127.0.0.1:8780/`. The dedicated `anvil-web` executable runs the same server and can live in an isolated tool environment alongside an older global `anvil` CLI.
 
-Enroll each existing project explicitly. `anvil web list --json` shows the
-persisted catalog; `anvil web remove REPOSITORY_ID` removes enrollment only.
-To proxy explicit secondary Anvil controllers through a gateway origin (for example behind a reverse proxy), register them explicitly with `anvil web host-add HOST_ID https://node.example.test:8452 --label "Node Label"` (`anvil web host-list` / `anvil web host-remove HOST_ID`), which exposes `GET /api/v2/hosts` and `/hosts/<host_id>/api/v2/...` without inferring federation automatically.
-Enrollment refuses inaccessible/uninitialized state rather than initializing or
-migrating it. Its owner-private configuration is `~/.anvil/web/config.json`,
-written atomically with owner-only POSIX file permissions. Windows uses the
-owner profile's file ACLs instead of interpreting POSIX write bits. Run enrollment changes
-serially and reload the page afterward. `--config PATH` selects another catalog;
-`--port NUMBER` overrides the configured loopback port. These are web-group
-options, for example `anvil web --config /path/to/config.json list --json`. Custom catalogs and every containing path must be trusted and protected against replacement: reader argv is executable operator configuration, and final-file mode checks do not establish owner/parent custody.
-
-Select a repository before a campaign. Switching repositories immediately clears
-the previous task set; aborted or late responses cannot populate another
-repository's board. The page renders at most 500 cards at once. **Previous** and **Next** reach
-every task in larger campaigns; the page indicator shows the visible range and
-total. Column counts describe the current page. Choosing a repository or campaign
-returns to the first page; refreshing keeps the current page when it still exists. The API retains the complete bounded
-snapshot. Each card retains its exact canonical status, dependencies,
-criteria and verification summary. Source details expose repository root,
-project identity, configured reader, observed schema, digest and event frontier.
-A task in In review or Closed is a workflow state, not proof of a successful
-experiment, deployment or permission to start one. Closed tasks show their
-resolution separately from their exact status, including in read-only sessions.
-
-## Move work through the board
-
-The default session is read-only. To enable human workflow actions, launch with
-an explicit actor:
+- **Automatic workspace enrollment:** Whenever you run `anvil prd parse` or MCP `parse_prd` in a real project directory, Anvil automatically registers that repository in `~/.anvil/web/workspaces.json` so it appears in the workbench without restarting the server. Set `ANVIL_WEB_AUTO_ENROLL=0` to disable auto-enrollment.
+- **Explicit CLI enrollment:** To add or inspect repositories manually from the terminal, use `anvil web enroll /path/to/repo --label "My repo"`, `anvil web list --json`, and `anvil web remove REPOSITORY_ID`.
+- **Enable human workflow actions:** The default session is read-only. To edit specs, transition tasks, claim bundles, or dispatch runs from the browser, pass an explicit actor:
 
 ```sh
 anvil web --allow-writes --actor human
 ```
 
-Only repositories using this installation’s native reader can be changed. A
-separate compatible reader remains read-only; selecting it never grants writer
-authority. The actor is recorded attribution, not an authentication mechanism.
-Everyone who can use this enabled session acts as that configured actor.
+## Workbench anatomy
+
+The workbench layout stays consistent across every repository and host: a fixed **Navigation Rail** on the left, a **Titlebar** across the top, and a resizable **Split Pane** pairing a primary view on the left with a contextual **Task & PRD Cockpit** on the right.
+
+| Region | Controls | Purpose |
+| --- | --- | --- |
+| **Navigation Rail** | `Host` selector (`Manage`, `Logs`), `Review Inbox`, `Repository` selector (`Open...`, `Close`), `Lenses`, `Frontier`, `Settings`, `Theme` | Switch target hosts, browse or close workspaces, jump across global lenses, and inspect host diagnostics or harness settings. |
+| **Titlebar** | Active repo/host subtitle, `Live` SSE badge, `Refresh`, active provider badge, `⌘K Jump`, mode badge (`read-only` or `write: <actor>`) | Shows live watcher health, triggers a manual snapshot reload, opens the command palette, and confirms write authority at a glance. |
+| **Primary Pane** | PRD selector, `+ New PRD`, `Edit PRD`, `Plan`, `Score`, `Promote Ready`, `List` / `Board` / `Dependencies` tabs, task filter | Drives PRD lifecycle actions and switches between grouped stages, Kanban columns, and the dependency DAG (or hosts the active lens). |
+| **Detail Cockpit** | `Details`, `Review & Evidence`, `Versions & Activity`, or `Edit PRD` + `Unresolved Decisions` | Inspects and edits task specs with optimistic CAS checks, reviews diffs and proofs, resolves PRD decisions, and previews agent runs. |
+
+Drag the vertical divider between the primary and cockpit panes (or focus it and press `ArrowLeft` / `ArrowRight`) to resize the split; your split ratio persists locally in browser storage (`anvil.ui.split_percent.v2`).
+
+### Walkthrough: full workbench tour
+
+<video controls playsinline preload="metadata" poster="../../media/anvil-web-tour-poster.webp">
+  <source src="../../media/anvil-web-tour.mp4" type="video/mp4">
+  Your browser cannot play the embedded MP4 walkthrough; <a href="../../media/anvil-web-tour.mp4">download the video</a>.
+</video>
+
+- **0:00 – 0:12:** Inspect `Alpha App` in **List** view, step through **Task Cockpit** tabs (`Details`, `Review & Evidence`), and expand **Board** and **Dependencies**.
+- **0:12 – 0:26:** Switch repositories to `Beta Service`, triage pending work in the cross-repository **Review Inbox**, and inspect **Claims & Conflicts** plus **Execution Bundles**.
+- **0:26 – 0:40:** Open the **Open Anvil Workspace** directory browser modal, then switch the **Host** selector to `Companion Node` to view `Gamma Worker`.
+
+## Navigating workflows and views
+
+### Workspace List and Task Cockpit
+
+*When to use this view:* Use **List** when triaging a PRD backlog or stepping sequentially through tasks (`j` / `k`) with the full **Task & PRD Cockpit** open beside the queue.
+
+<figure markdown="1">
+![Anvil State Web Workbench List view and Task Inspection Cockpit in Forge Dark theme](../img/web/01-workbench-list-cockpit.webp)
+<figcaption>Workspace List groups tasks into collapsible lifecycle bands beside the three-tab Task Cockpit and Preview-First Agentic Execution panel.</figcaption>
+</figure>
+
+The **List** view groups the selected PRD's tasks into collapsible bands (`Needs Review`, `In Progress & Claimed`, `Ready Queue`, `Blocked`, `Proposed / Drafted / Reviewed`, and `Done & Closed`) and filters by task ID, title, or feature ID.
+
+Selecting any task opens the **Task & PRD Cockpit**:
+
+- **Details:** Edit `Title`, `Priority`, Markdown `Description` (`Write` / `Preview`), `Acceptance Criteria`, `Verification Commands`, and `Likely Files` when the task is editable, or inspect the read-only banner explaining why a claimed, under-review, or terminal task is locked. Beneath the form, **Agentic Execution (Preview-First)** lets you run **Inspect Capabilities**, **Preview Run**, or **Continue...** against an explicit provider, model, and wall-clock budget.
+- **Review & Evidence:** Inspect the latest proof submission, command captures, recorded git diff summary, `Merge Check`, and `Approve` / `Request changes` actions when a task is in `needs_review`.
+- **Versions & Activity:** Audit revision history, attempt events, and active lease metadata (`ClaimTelemetryStrip`) with one-click `Renew` or `Release` when owned by the session actor.
+
+### Kanban Board
+
+*When to use this view:* Use **Board** for visual flow control across workflow stages and single-confirmation status moves.
+
+<figure markdown="1">
+![Anvil State Web Workbench expanded Kanban Board across six columns](../img/web/02-workbench-board.webp)
+<figcaption>Kanban Board columns map canonical Anvil statuses into six lanes; click Expand Board for full-width triage or press Escape to restore the split cockpit.</figcaption>
+</figure>
 
 | Column | Canonical task statuses |
 | --- | --- |
-| Backlog | `proposed`, `drafted`, `reviewed`, `rejected` |
-| Ready | `ready` |
-| In progress | `claimed`, `in_progress` |
-| Blocked | `blocked` |
-| In review | `needs_review` |
-| Closed | `accepted`, `done`, `closed` |
+| `Backlog` | `proposed`, `drafted`, `reviewed`, `rejected` |
+| `Ready` | `ready` |
+| `In Progress` | `claimed`, `in_progress` |
+| `Blocked` | `blocked` |
+| `In Review` | `needs_review` |
+| `Closed` | `accepted`, `done`, `closed` |
 
-Drag a card to a highlighted destination, or use its **Move…** button. The
-board offers named actions from the engine, not arbitrary status assignments.
-Dropping a card opens a preview; the card stays in place until you confirm and
-Anvil accepts the change. Escape cancels. Keyboard and touch users can choose
-the same moves through buttons.
+Drag a card to a highlighted destination column or choose **Move…** on the card for keyboard and touch parity. Every move opens a **Confirmation Preview** dialog; the card stays in place until Anvil validates custody and accepts the change. Click **Expand Board** (`Escape` to collapse) to hide the right pane while managing wide boards. Large PRDs paginate cleanly at up to 500 cards per page (`Previous` / `Next`) from a single bounded snapshot.
 
-Available actions depend on the task and its current custody. Drafted or
-reviewed work can become Ready when its readiness requirements pass. Ready
-work can return to Backlog. Starting, blocking and resuming work require a
-current claim owned by the configured actor. Evidence submission, detailed
-bundle coordination and protected root operations retain their CLI/MCP paths. A drag does not acquire a lease, run work, fabricate
-evidence or skip directly from Backlog to successful completion.
+### Dependency Graph
 
-Open **Execution batches** to inspect current bundles, 50 per page. **Previous
-batches** and **Next batches** navigate every batch in the selected campaign;
-**All campaigns** includes the whole repository. Pages use stable bundle IDs,
-so earlier batches leaving the current list cannot skip later batches. Each page
-reads current State; **Refresh** starts from the first page to include earlier
-additions. A planned bundle
-owned by the session actor offers **Preview batch claim**. Confirmation calls the
-native claim path with an exact project/source/member scope digest; changed scope refuses
-without partial custody. Members must be independent; split dependency chains
-into successive cohorts. This authorizes execution under one coordinator lease;
-it does not start workers or accept completion. Member counts and the next
-advisory wave refresh from the same State used by the CLI. See the
-[concurrent execution journeys](concurrent-execution-journeys.md).
+*When to use this view:* Use **Dependencies** to spot blocked chains, fan-in gates, and unblocked parallel tracks before claiming or bundling work.
 
-To approve submitted work, move an In review card to Closed and inspect the
-preview’s task, evidence, submitting actor, commit and commands. **Approve and
-close** records acceptance through Anvil’s existing strict `apply` path. Required
-independent reviews and your project validation must be complete before you
-confirm; the displayed evidence summary alone does not establish those reviews.
-**Request changes** returns work to Backlog with a recorded reason.
+<figure markdown="1">
+![Anvil State Web Workbench Dependencies DAG view with directed edges](../img/web/03-workbench-dependencies.webp)
+<figcaption>Dependencies arranges tasks into topological layers with directed edges from prerequisite tasks to downstream dependents.</figcaption>
+</figure>
 
-**Close without completion** records a non-success disposition: Duplicate,
-Cancelled, Won’t do, Obsolete or Cannot reproduce. A reason is required;
-Duplicate also requires an existing task. An unqualified ID such as `T002`
-means the current campaign; `campaign:T002` selects another campaign and
-`default:T002` selects the default campaign. This closure does not satisfy
-dependent tasks’ successful-completion requirements.
+Selecting any node in the graph opens its **Task Cockpit** on the right without leaving the diagram.
 
-Previews expire after five minutes and are single-use. Confirmation checks the
-selected task and evidence again, so another task can advance without
-invalidating your preview. A change to the selected task, evidence or enrollment
-requires a fresh preview. If a response is uncertain, refresh before deciding
-what to do next; the board never retries a mutation automatically.
+### Edit PRD and Open Decisions
 
-The web UI is optional for agent throughput. Agents keep using native
-claim/progress/submit/apply operations and may use `anvil task-action` for
-supported direct moves without a browser preview round trip. The same engine
-custody and transition checks apply.
+*When to use this view:* Use **Edit PRD** when authoring requirements, resolving `[NEEDS DECISION]` markers, or advancing a PRD from `draft` → `reviewed` → `approved`.
 
-## Run and continue work
+<figure markdown="1">
+![Anvil State Web Workbench Edit PRD Markdown editor and Unresolved Decisions panel](../img/web/04-prd-editor.webp)
+<figcaption>Edit PRD pairs a Write/Preview Markdown editor with optimistic revision saves (Save New Version) and inline resolution of open PRD decisions.</figcaption>
+</figure>
 
-With a native adapter already registered, choose **Run…** on an eligible card,
-review the preview, and select **Confirm run**. **Default** inherits the adapter's
-configuration without sending model or thinking overrides. The server checks
-current task scope, source and claim ownership before dispatch. Card availability
-is only a hint; a preview can refuse work that is no longer eligible.
+The PRD strip above the primary pane also provides `+ New PRD`, `Plan`, `Score` (to launch and monitor background readiness scoring jobs), and `Promote Ready` (running `review tasks`). Unsaved edits persist as local drafts in browser storage and validate `expected_revision` on save; if another session updated the PRD first, the **CAS Conflict** dialog lets you reload server state, adopt the server copy, or retry cleanly.
 
-Confirmation returns after dispatch, closes the dialog and leaves the board usable.
-The selected run's status appears above the board. Successful proof submission
-ends in **Awaiting review**, without accepting the work. Independent tasks can
-continue during that human review; dependencies and exclusive adapter ownership
-still apply. **Make ready**, **Start claimed work**, drag and drop, and approval
-never launch a harness themselves.
+### Cross-Repository Review Inbox
 
-Expand **Advanced options** to choose an exact provider/model pair and thinking
-level. Choices come from verified metadata for that model. **Refresh model
-choices…** or **Refresh this model…** opens its own confirmation and performs a
-bounded metadata request, not a task run. Reopen Run after metadata is ready.
-Unknown or stale metadata disables advanced choices while Default remains
-available. Changing a choice invalidates the previous preview. Observed thinking
-settings are not defaults, and unsupported levels are never invented or substituted.
+*When to use this view:* Use **Review Inbox** as your starting triage queue across every open repository on the active host.
 
-To continue saved work, select an inspected run under **Runs in this repository**,
-then choose **Continue…** on an eligible task. A saved conversation must be
-positively reported by the native engine; the browser never guesses a latest
-session. For the same task, explicitly **Request changes**, prepare the revised
-scope and **Make ready** before a new Continue preview. An independent approved
-follow-up may instead continue the saved conversation under its own fresh claim.
-Work awaiting review or already closed does not relaunch itself. Inspect and
-commit returned edits through the normal workflow before continuing when native
-source checks require it.
+<figure markdown="1">
+![Anvil State Web Workbench cross-repository Review Inbox lens](../img/web/05-review-inbox.webp)
+<figcaption>Review Inbox aggregates needs_review tasks with evidence readiness badges alongside unresolved PRD decisions across all enrolled repositories.</figcaption>
+</figure>
 
-**Inspect a known run ID** accepts the exact run ID from the CLI and reads that
-one run. It does not scan history, dispatch work or grant authority to Continue.
-The configured project writer has the same status access as the native CLI;
-actor names are audit attribution, not a separate authentication system. Fresh
-Run/Continue admission still checks the current configured actor and claim.
+The rail badge shows the combined count of pending reviews and open decisions (`inboxPendingCount`). Clicking any item jumps directly to that repository, PRD, and task or decision panel. Unavailable or locked repositories appear in a non-blocking **Unavailable Repositories** banner rather than hiding healthy repositories.
 
-If confirmation loses its response, use **Inspect status**. The page retains a
-separate opaque reference to that exact preview after its single-use confirmation
-token expires or is consumed. Unconfirmed or incomplete outcomes remain unknown;
-there is no automatic retry. Inspection references are bounded to 128 on the
-server and in the page; an evicted reference cannot prove whether dispatch
-occurred. The CLI remains the durable inspection path after a page or server restart.
+### Claims & Conflicts
 
-Only one visible selected run is polled, with at most one request in flight.
-Polling pauses in a hidden tab, stops at a terminal result, and pauses after ten
-minutes until **Inspect status** is used again. **Running or interrupted** does
-not establish that the worker is alive; **Reconciliation required** stays unresolved.
-Hiding status or closing the browser never cancels, restarts or takes custody of
-a worker. These controls use the installed native worker and are unavailable for
-read-only or custom-reader enrollments.
+*When to use this view:* Use **Claims & Conflicts** to monitor active agent leases, renew expiring heartbeats, run sibling `Merge Check` probes, and spot overlapping file surfaces.
 
-## Reader identity and compatibility
+<figure markdown="1">
+![Anvil State Web Workbench Claims and Conflicts lens](../img/web/06-claims-conflicts.webp)
+<figcaption>Claims and Conflicts displays active lease TTL, heartbeat counts, branch attribution, Merge Check diagnostics, and shared-surface conflict groups.</figcaption>
+</figure>
 
-The default reader is the current installed Python/Anvil module running
-`project snapshot --json` in the enrolled repository. Module readers use isolated
-Python startup (`-I`) so repository modules and `sitecustomize.py` cannot replace
-the installed worker/CLI. It clears inherited
-`ANVIL_ROOT`, `ANVIL_PRD`, `ANVIL_STATE_LAYOUT` and `PYTHONPATH` so launching from
-another harness cannot silently select a different project. The default uses Anvil’s HOME-workspace layout; a local-only legacy `.anvil` project needs an explicit trusted reader that sets `ANVIL_STATE_LAYOUT=local` itself. Merely selecting another Anvil executable does not select the local layout. If both layouts exist, the default reads HOME state; native per-repository layout selection is deferred.
+### Execution Bundles
 
-A repository with newer existing state needs an explicitly selected compatible
-reader; this interface never downgrades state, performs a migration, merges an
-unrelated feature or silently falls back to another engine. Supply a private
-JSON argv once with `enroll --reader-argv` and a descriptive `--reader-label`.
-For example, an operator may enroll a repository using an independently pinned
-Anvil executable followed by `project snapshot --json`. The executable must be
-absolute; argv contains no shell syntax or secrets. Explicit reader argv is
-trusted operator configuration: Python module readers should include `-I`, and
-executables must come from a reviewed installed environment, not the repository. The public source contains
-no private executable, repository, machine or tailnet paths.
+*When to use this view:* Use **Execution Bundles** to group independent `ready` tasks into a coordinated cohort, authorize a scoped coordinator lease, or record a delivery checkpoint.
 
-Enrollment binds the observed project ID and schema. Later identity/schema
-changes refuse until deliberate reenrollment. Canonical payload models and
-payload digests are validated; incomplete, malformed or unsupported operation
-snapshots refuse. The configured reader label is an operator declaration;
-observed schema/API/digest are separate evidence, not a source-signature claim.
-A compatibility override does not upgrade the interface's own state engine.
+<figure markdown="1">
+![Anvil State Web Workbench Execution Bundles lens](../img/web/07-execution-bundles.webp)
+<figcaption>Execution Bundles lists planned and active cohorts with Create Bundle, scoped Claim Bundle, and Checkpoint actions.</figcaption>
+</figure>
 
-## Access and resource boundaries
+Bundles paginate 50 entries at a time by stable bundle ID. Claiming a planned bundle validates the exact `expected_scope_digest` over the native bundle path, refusing without partial custody if tasks or dependencies changed. See [concurrent execution journeys](concurrent-execution-journeys.md) for the full multi-worker coordinator protocol.
 
-The viewer binds only loopback. A trusted private TLS proxy may preserve an
-explicitly allowlisted HTTPS origin in the private config:
+### Event Frontier and live workflow
 
-```json
-{
-  "schema_id": "anvil.web.config.v1",
-  "port": 8780,
-  "allowed_https_origins": ["https://board.example.test:8452"],
-  "repositories": []
-}
-```
+*When to use this view:* Use **Event Frontier** to verify that the browser's server-sent event (SSE) stream is watching `events.jsonl` and SQLite state revisions in real time across repositories.
 
-Merge origin settings into the existing file rather than replacing its enrolled
-repositories. Host and Origin checks remain exact; HTTP variants, wildcards,
-foreign origins and cross-site API requests refuse. There is no CORS, remote
-path/argv input, arbitrary file server or external asset loading. Writes require
-the explicit session flag, exact same-origin requests, a session CSRF token and
-a validated action preview. Browser input cannot supply executable commands.
-A private proxy's access policy is the authentication boundary; public exposure
-needs separate design and authorization. Real proxy/service configuration and
-lifecycle belong in the operator's private deployment system. The foreground
-viewer stops with Ctrl-C; it does not install a daemon or boot service itself.
+<figure markdown="1">
+![Anvil State Web Workbench Event Frontier live SSE lens](../img/web/08-event-frontier.webp)
+<figcaption>Event Frontier streams lock-free state revision snapshots over GET /api/v2/events whenever a repository ledger advances.</figcaption>
+</figure>
 
-The server allows eight request threads and at most four isolated reader workers,
-with a 20-second child deadline, 17 MiB output ceiling and an isolated temporary
-directory. Reader workers also have a 64 MiB per-file ceiling on POSIX; Windows
-retains their output/time limits without that file-size limit. Writer workers
-retain the output/time bounds but have no per-file limit, so existing state
-databases and event logs can grow beyond 64 MiB.
-Canonical provider limits also apply. At most 16 repositories and four HTTPS
-origins are enrolled in a 64 KiB config. Catalog reads contain metadata only;
-`GET /api/repositories/ID/snapshot` reads exactly the selected repository.
-Idle HTTP sockets have a five-second deadline. A refusal remains visible; the
-viewer does not hide it with a previous successful repository's data. This is a
-bounded local board, not a qualified multi-user service. Excess request or
-reader capacity returns a visible busy response; it does not create an unbounded
-queue. The state engine serializes mutations under its existing writer lock.
+When the SSE stream (`GET /api/v2/events`) reports an advanced frontier hash or event count, the workbench automatically invalidates stale views and refreshes the active repository, inbox, and claims without manual polling.
+
+#### Walkthrough: live workflow and Event Frontier sync
+
+<video controls playsinline preload="metadata" poster="../../media/anvil-live-workflow-poster.webp">
+  <source src="../../media/anvil-live-workflow.mp4" type="video/mp4">
+  Your browser cannot play the embedded MP4 walkthrough; <a href="../../media/anvil-live-workflow.mp4">download the video</a>.
+</video>
+
+- **0:00 – 0:10:** Edit task `T004` in the **Details** cockpit and save `v2` cleanly with optimistic revision checking.
+- **0:10 – 0:18:** Transition `T003` back to `Backlog` through the single-use **Confirmation Preview** modal.
+- **0:18 – 0:25:** Save a follow-up revision (`v3`) and watch **Event Frontier** stream the new repository event counts and frontier digest live.
+
+## Opening and managing workspaces dynamically
+
+You do not need to stop `anvil web` or edit JSON files by hand to add or remove projects.
+
+<figure markdown="1">
+![Anvil State Web Workbench Open Anvil Workspace directory browser modal](../img/web/09-open-workspace-modal.webp)
+<figcaption>Click Open... in the Navigation Rail to browse host directories, spot initialized Anvil repositories by badge, and open them into workspaces.json.</figcaption>
+</figure>
+
+- **Interactive browser (`Open...`):** Available whenever the session runs with `--allow-writes`. Click **Open...** in the **Repository** section to browse directories (`GET /api/v2/filesystem/browse`), filter entries, recognize initialized `.anvil` repositories via their project badge, or enter an absolute path directly (`POST /api/v2/repositories/open`).
+- **Inline `Close`:** Repositories opened from the UI or auto-enrolled by `anvil prd parse` show an inline **Close** button (`POST /api/v2/repositories/{id}/close`). Closing removes the workspace from `~/.anvil/web/workspaces.json` without touching `.anvil/` state or source files on disk.
+- **Persistence split:** Explicit CLI enrollments (`anvil web enroll`) live in `~/.anvil/web/config.json`; dynamic UI-opened and `anvil prd parse` workspaces live in `~/.anvil/web/workspaces.json` (schema `anvil.web.workspaces.v1`, `0600` permissions, up to 64 merged workspaces). Config-file entries take precedence on duplicate IDs and cannot be closed from the browser.
+
+## Multi-host switching, diagnostics, and global settings
+
+One workbench browser tab can inspect and operate multiple Anvil controllers across machines.
+
+<figure markdown="1">
+![Anvil State Web Workbench multi-host switcher and Host Config and Logs modal](../img/web/10-host-switcher-diagnostics.webp)
+<figcaption>Switch hosts from the Navigation Rail or click Logs to inspect controller version, schema, write policy, and path-scrubbed activity logs.</figcaption>
+</figure>
+
+- **Gateway proxy hosts (`anvil web host-add`):** Register remote Anvil controllers on a gateway server with `anvil web host-add HOST_ID https://node.example.test:8452 --label "Node Label"` (`host-list`, `host-remove`). The server exposes `GET /api/v2/hosts` and proxies `/hosts/<host_id>/api/v2/...` to explicit `https://` or `http://127.0.0.1` origins.
+- **Browser Host Manager (`Manage`):** Add, switch, or remove host profiles in browser storage (`Host` → **Manage**), optionally attaching an in-memory-only bearer token (never persisted to `localStorage`) when connecting directly to a token-protected TLS reverse proxy.
+- **Host Config & Logs (`Logs`):** Opens a read-only diagnostics modal (`GET /api/v2/host/diagnostics`) displaying controller version, schema version, write policy, enrolled repo counts, and path-scrubbed recent `controller`, `frontier`, and `score_job` log entries with source, level, and text filters.
+- **Global Settings (`Settings / Harnesses`):** Inspect and update machine-wide defaults (`llm_provider`, `llm_model`, `llm_tier`, `llm_reasoning_effort`, `auto_expand`, `score_ceiling`, `default_actor`) via `GET/POST /api/v2/settings`, and probe local CLI/SDK readiness (`agent-sdk`, `codex`, `agy`) via `GET /api/v2/harnesses`.
+
+## Keyboard shortcuts and themes
+
+### Keyboard shortcuts
+
+| Context | Shortcut | Action |
+| --- | --- | --- |
+| **Global** | `⌘K` / `Ctrl+K` | Open or close the **Command Palette** (jump to any repository, PRD, task, or lens). |
+| **Workspace (`List` / `Board`)** | `j` / `k` | Select the next or previous task in the active PRD (when focus is not inside an input). |
+| **Workspace (`Board`)** | `Escape` | Collapse **Expand Board** back to the split view (or close an open modal). |
+| **Task / PRD Cockpit** | `⌘S` / `Ctrl+S` | Save the current task revision or PRD version (when dirty and editable). |
+| **Split Pane Divider** | `ArrowLeft` / `ArrowRight` | Resize the left and right panes by 2% when the divider handle is focused (`Home` / `End` jump to bounds; `Enter` or `0` resets to 47%). |
+
+### Themes
+
+Click **Theme** in the footer of the **Navigation Rail** to toggle between **Forge Dark** and **Drafting Table** (light). By default, the workbench follows your OS `prefers-color-scheme` and persists explicit selections in browser storage.
+
+<figure markdown="1">
+![Anvil State Web Workbench Drafting Table light theme](../img/web/11-workbench-light.webp)
+<figcaption>Drafting Table light theme renders the full Navigation Rail, List view, and Task Inspection Cockpit with high-contrast ink tokens.</figcaption>
+</figure>
+
+## Safety, read caching, and authority boundaries
+
+### Persistent read cache (`WebReadIndex`)
+
+On large repositories, full snapshot extraction and multi-PRD scans can take multiple seconds if recomputed on every click. `anvil web` maintains a persistent stat-fingerprinted read cache (`WebReadIndex`) at `~/.anvil/web/read-cache.sqlite` (SQLite WAL + in-memory LRU + single-flight request coalescing):
+
+- **Fingerprint invalidation:** Each cache entry keys on `state.db`, `events.jsonl`, `prd.md`, `prds/*.md`, and non-empty `state.db-wal` stat tokens. Transient zero-byte `state.db-wal` files created when SQLite opens a WAL database read-only are normalized identically to missing WAL files so read opens never self-invalidate cached payloads or emit spurious `frontier` events.
+- **Snapshot lock hygiene:** Multi-second cross-repo scans (such as `Review Inbox` slices) acquire short `snapshot=True` captures rather than holding exclusive `events.jsonl` file locks across slow reads, preventing concurrent snapshot requests from hitting the 5-second flock timeout.
+- **Coalesced cold reads:** Concurrent requests for the same uncached snapshot share one in-flight worker (`single-flight`) and map transient `SchemaProbeFailed` / `StateLocked` read contention to retryable HTTP `503` (`Retry-After: 1`) without caching errors.
+
+### Authority and confirmation model
+
+- **Read-only by default:** Without `--allow-writes --actor <name>`, all mutation endpoints return read-only refusals. When enabled, `--actor` is recorded audit attribution, not multi-user authentication; protect any reverse-proxied deployment at the TLS proxy layer.
+- **Single-use previews and CAS:** Workflow transitions, bundle claims, PRD lifecycle actions, and execution dispatches require a server-issued confirmation preview token (5-minute lifetime, single-use, re-verified against live State on confirm). Task and PRD edits require exact `expected_revision` CAS tokens.
+- **Loopback and origin safety:** The server binds `127.0.0.1` only (`localhost` is rejected). Browser API writes require exact same-origin or explicitly configured `allowed_https_origins` (`~/.anvil/web/config.json`) plus a session CSRF token. No external CDN assets, CORS wildcards, or arbitrary shell strings are ever accepted from the browser.
+- **Reader identity and compatibility:** Default native readers run `python -I -m anvil.cli project snapshot --json` with inherited `ANVIL_ROOT`, `ANVIL_PRD`, `ANVIL_STATE_LAYOUT`, and `PYTHONPATH` stripped. Custom `--reader-argv` enrollments stay permanently read-only and require an absolute executable path.
+
+### Bounded server limits
+
+| Resource | Limit |
+| --- | --- |
+| Request threads / reader workers / writer slots | `8` HTTP threads · `4` concurrent reader workers · `2` writer slots |
+| Child reader deadline & output cap | `20 s` timeout (`300 s` for background score jobs) · `17 MiB` stdout cap · `64 MiB` POSIX reader file-size cap |
+| Config & workspace caps | `64 KiB` per config/workspace JSON · `64` merged repositories · `16` remote hosts · `4` HTTPS origins |
+| Preview lifetime & run inspection cache | `300 s` (5 min) single-use preview TTL · `128` retained execution inspection references |
 
 ## Provenance
 
-The initial Kanban layout, exact-origin controls and read-only workflow derive
-from the user-owned LayerSpeak board deliveries
-[PR20](https://github.com/fakoli/layerspeak/pull/20) and
-[PR21](https://github.com/fakoli/layerspeak/pull/21). The native Anvil integration
-adds persisted independent enrollment, repository isolation, canonical payload
-validation and packaged CLI/assets. Anvil's existing MIT license and copyright
-apply; original source attribution is retained.
-
-Automatic reads run every 30 seconds while the page is idle. Keyboard focus, an
-open details panel, dragging, a confirmation dialog or a hidden tab pauses
-automatic reads. Turn off **Auto-refresh** to pause explicitly, or use **Refresh**
-for an immediate read. Rendering stays bounded at 500 cards per page; campaign filtering and pagination
-use the current snapshot without extra network reads or per-card requests.
-
-The interaction follows Jira’s [status-to-column mapping](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/),
-[workflow-controlled transitions](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/)
-and separate [closure resolutions](https://support.atlassian.com/jira-cloud-administration/docs/what-is-a-resolution-in-jira/).
-Anvil’s own state and evidence rules remain authoritative.
+The initial Kanban layout, exact-origin controls, and read-only workflow derive from user-owned LayerSpeak deliveries ([PR20](https://github.com/fakoli/layerspeak/pull/20) and [PR21](https://github.com/fakoli/layerspeak/pull/21)). The native Anvil integration adds persisted independent enrollment, dynamic `workspaces.json`, `WebReadIndex` caching, multi-host gateway proxying, canonical payload validation, and packaged React/CLI assets under Anvil's MIT license. Column mapping and separate closure resolutions follow Jira's [status-to-column](https://support.atlassian.com/jira-software-cloud/docs/configure-columns/), [workflow transition](https://support.atlassian.com/jira-software-cloud/docs/transition-an-issue/), and [resolution](https://support.atlassian.com/jira-cloud-administration/docs/what-is-a-resolution-in-jira/) patterns while keeping Anvil's own State and evidence rules authoritative.
