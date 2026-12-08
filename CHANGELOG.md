@@ -6,6 +6,16 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.32] - 2026-12-07
+
+### Added
+
+- Bump state database `SCHEMA_VERSION` to `28` with `task.revised` events and CAS task-revision helpers for Web and Desktop editing.
+- Add API v2 read projections, mutation endpoints, SSE event-frontier streaming, global settings/harnesses, claim telemetry/conflicts/merge-check, background score/plan/review-tasks/bundles actions, and read-only `/api/v2/host` diagnostics & redacted logs.
+- Add `AgySubscriptionProvider` (`agy`) and harness capability/settings configuration across planning, CLI, Web, and Desktop surfaces.
+- Build and embed the React + TypeScript Anvil Workbench v2 Web SPA (`apps/web` -> `bin/src/anvil/_data/web/`) and native GPUI Desktop Workbench (`apps/desktop`) with List/Board/Dependencies views, Review Cockpit, Settings/Harnesses, Claims/Conflicts/Merge-Check, Score/Plan/Promote/Bundles controls, saved multi-host profiles, and Host Config & Logs diagnostics.
+- Add Playwright Web E2E (`apps/web/e2e/journeys.spec.ts`) and GPUI Desktop E2E (`apps/desktop/crates/anvil-desktop/tests/e2e_journeys.rs`) suites, including dual-host target-switching coverage.
+
 ## [0.6.31] - 2026-12-06
 
 ### Added
