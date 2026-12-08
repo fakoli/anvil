@@ -23,6 +23,8 @@ import json
 import re
 import sqlite3
 import unicodedata
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -107,6 +109,20 @@ def _refuse(
     )
 
 
+def _validated_max_bytes(max_bytes: int | None) -> int:
+    ceiling = PROVIDER_LIMITS_V1.max_prd_content_bytes
+    if max_bytes is None:
+        return ceiling
+    if type(max_bytes) is not int or not 1 <= max_bytes <= ceiling:
+        raise _refuse(
+            ReadErrorCode.invalid_request,
+            field="request",
+            actual=max_bytes if type(max_bytes) is int and max_bytes >= 0 else None,
+            limit=ceiling,
+        )
+    return max_bytes
+
+
 def _validated_request(
     prd_id: str,
     *,
@@ -122,18 +138,7 @@ def _validated_request(
     if expected_digest is not None and not _SHA256_RE.fullmatch(expected_digest):
         raise _refuse(ReadErrorCode.invalid_request, field="expected_digest")
 
-    ceiling = PROVIDER_LIMITS_V1.max_prd_content_bytes
-    if max_bytes is None:
-        applied_limit = ceiling
-    elif type(max_bytes) is not int or not 1 <= max_bytes <= ceiling:
-        raise _refuse(
-            ReadErrorCode.invalid_request,
-            field="request",
-            actual=max_bytes if type(max_bytes) is int and max_bytes >= 0 else None,
-            limit=ceiling,
-        )
-    else:
-        applied_limit = max_bytes
+    applied_limit = _validated_max_bytes(max_bytes)
 
     selected = list(sections or [])
     if len(selected) > MAX_SECTION_SELECTORS:
@@ -239,13 +244,23 @@ def _validated_source(row: sqlite3.Row) -> tuple[bytes, str, int]:
     return source_bytes, digest, revision
 
 
-def _source_binding_is_projected(
+def _validated_utf8_source(row: sqlite3.Row) -> tuple[bytes, str, int]:
+    source, source_digest, revision = _validated_source(row)
+    try:
+        source.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _refuse(ReadErrorCode.invalid_utf8, field="content") from exc
+    return source, source_digest, revision
+
+
+def _collect_projected_source_bindings(
     connection: sqlite3.Connection,
-    ref: PrdScopedRefV1,
-    source: bytes,
-    source_digest: str,
-    revision: int,
-) -> bool:
+    needed_keys: set[tuple[str, int]],
+) -> dict[tuple[str, int], list[tuple[bytes, str]]]:
+    if not needed_keys:
+        return {}
+    needed_prd_ids = {prd_id for prd_id, _ in needed_keys}
+    bindings: dict[tuple[str, int], list[tuple[bytes, str]]] = {}
     try:
         rows = connection.execute(
             "SELECT action, payload_json FROM events "
@@ -257,12 +272,16 @@ def _source_binding_is_projected(
                 continue
             if action == "planning.batch_applied":
                 batch = PlanningBatchAppliedPayload.model_validate(payload)
-                if batch.prd_id != ref.prd_id:
+                if batch.prd_id not in needed_prd_ids:
                     continue
-                operation = next((
-                    item for item in batch.operations
-                    if item.action in {"prd.parsed", "prd.revised"}
-                ), None)
+                operation = next(
+                    (
+                        item
+                        for item in batch.operations
+                        if item.action in {"prd.parsed", "prd.revised"}
+                    ),
+                    None,
+                )
                 if operation is None:
                     continue
                 action, payload = operation.action, operation.payload_json
@@ -270,7 +289,10 @@ def _source_binding_is_projected(
             event_revision = (
                 1 if action == "prd.parsed" else payload.get("revision")
             )
-            if event_prd_id != ref.prd_id or event_revision != revision:
+            if not isinstance(event_prd_id, str) or type(event_revision) is not int:
+                continue
+            key = (event_prd_id, event_revision)
+            if key not in needed_keys:
                 continue
             source_text = payload.get("source_text")
             if not isinstance(source_text, str):
@@ -279,19 +301,45 @@ def _source_binding_is_projected(
                 event_source = source_text.encode("utf-8", errors="strict")
             except UnicodeEncodeError:
                 continue
+            source_sha256 = payload.get("source_sha256")
             if (
-                event_source == source
-                and payload.get("source_sha256") == source_digest
-                and payload.get("source_size_bytes") == len(source)
+                isinstance(source_sha256, str)
+                and payload.get("source_size_bytes") == len(event_source)
                 and payload.get("source_encoding") == "utf-8"
-                and payload.get("source_revision") == revision
+                and payload.get("source_revision") == event_revision
                 and payload.get("provenance_state") == "available"
                 and payload.get("content_available") is True
             ):
-                return True
+                bindings.setdefault(key, []).append((event_source, source_sha256))
     except (sqlite3.Error, TypeError, ValueError) as exc:
         raise _refuse(ReadErrorCode.projection_not_converged, field="projection") from exc
-    return False
+    return bindings
+
+
+def _source_matches_bindings(
+    bindings: dict[tuple[str, int], list[tuple[bytes, str]]],
+    prd_id: str,
+    revision: int,
+    source: bytes,
+    source_digest: str,
+) -> bool:
+    return any(
+        event_source == source and event_sha256 == source_digest
+        for event_source, event_sha256 in bindings.get((prd_id, revision), ())
+    )
+
+
+def _source_binding_is_projected(
+    connection: sqlite3.Connection,
+    ref: PrdScopedRefV1,
+    source: bytes,
+    source_digest: str,
+    revision: int,
+) -> bool:
+    bindings = _collect_projected_source_bindings(connection, {(ref.prd_id, revision)})
+    return _source_matches_bindings(
+        bindings, ref.prd_id, revision, source, source_digest
+    )
 
 
 def _heading_text(raw: bytes) -> str | None:
@@ -388,6 +436,153 @@ def _content_digest(source_digest: str, selector: dict[str, Any], content: bytes
     return hashlib.sha256(preimage).hexdigest()
 
 
+@contextmanager
+def _translated_read_errors() -> Iterator[None]:
+    try:
+        yield
+    except PrdContentRefusal:
+        raise
+    except ProjectSnapshotError as exc:
+        if isinstance(exc.error, ReadErrorV1):
+            raise PrdContentRefusal(exc.error) from exc
+        raise _refuse(
+            ReadErrorCode.projection_not_converged, field="projection"
+        ) from exc
+    except FileNotFoundError as exc:
+        raise _refuse(ReadErrorCode.state_unavailable, field="state") from exc
+    except SchemaProbeFailed as exc:
+        raise _refuse(
+            ReadErrorCode.projection_not_converged, field="projection"
+        ) from exc
+    except SchemaMismatch as exc:
+        raise _refuse(ReadErrorCode.schema_incompatible, field="schema") from exc
+    except (sqlite3.Error, OSError) as exc:
+        raise _refuse(ReadErrorCode.state_unavailable, field="state") from exc
+
+
+def _build_prd_content_response(
+    *,
+    ref: PrdScopedRefV1,
+    revision: int,
+    source: bytes,
+    source_digest: str,
+    requested: list[str],
+    expected: str | None,
+    applied_limit: int,
+) -> PrdContentResponseV1:
+    if expected is not None and expected != source_digest:
+        raise _refuse(ReadErrorCode.stale_digest, field="expected_digest")
+    returned, ordered, canonical_selector = _select(source, requested)
+    if len(returned) > applied_limit:
+        raise _refuse(
+            ReadErrorCode.limit_exceeded,
+            field="content",
+            actual=len(returned),
+            limit=applied_limit,
+        )
+    try:
+        content = returned.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _refuse(ReadErrorCode.invalid_utf8, field="content") from exc
+    return PrdContentResponseV1(
+        prd_ref=ref,
+        prd_revision=revision,
+        source_digest=source_digest,
+        content_digest=_content_digest(source_digest, canonical_selector, returned),
+        source_size_bytes=len(source),
+        returned_size_bytes=len(returned),
+        selected_sections=ordered,
+        applied_limit_bytes=applied_limit,
+        content=content,
+    )
+
+
+def read_prd_contents_in_transaction(
+    connection: sqlite3.Connection,
+    events_fh: Any,
+    prd_ids: Sequence[str],
+    *,
+    max_bytes: int | None = None,
+) -> dict[str, PrdContentResponseV1 | PrdContentRefusal]:
+    """Read multiple persisted PRD sources in one validated transaction."""
+    applied_limit = _validated_max_bytes(max_bytes)
+    if not prd_ids:
+        return {}
+
+    results: dict[str, PrdContentResponseV1 | PrdContentRefusal] = {}
+    valid_refs: dict[str, PrdScopedRefV1] = {}
+    for prd_id in prd_ids:
+        if prd_id in results or prd_id in valid_refs:
+            continue
+        try:
+            valid_refs[prd_id] = PrdScopedRefV1(prd_id=prd_id)
+        except (TypeError, ValueError):
+            results[prd_id] = _refuse(ReadErrorCode.invalid_identifier, field="prd_id")
+
+    if not valid_refs:
+        return results
+
+    with _translated_read_errors():
+        event_identity = validate_converged_event_log(connection, events_fh)
+        unique_ids = tuple(valid_refs)
+        columns = (
+            "SELECT id, revision, source_bytes, source_sha256, "
+            "source_size_bytes, source_encoding, source_revision, "
+            "provenance_state, content_available FROM prds"
+        )
+        if len(unique_ids) <= 900:
+            placeholders = ",".join("?" for _ in unique_ids)
+            rows = connection.execute(
+                f"{columns} WHERE id IN ({placeholders})",  # noqa: S608
+                unique_ids,
+            ).fetchall()
+        else:
+            rows = connection.execute(columns).fetchall()
+        rows_by_id = {row["id"]: row for row in rows}
+
+        candidates: dict[str, tuple[PrdScopedRefV1, bytes, str, int]] = {}
+        for prd_id, ref in valid_refs.items():
+            row = rows_by_id.get(prd_id)
+            if row is None:
+                results[prd_id] = _refuse(ReadErrorCode.prd_not_found, field="prd_id")
+                continue
+            try:
+                source, source_digest, revision = _validated_utf8_source(row)
+            except PrdContentRefusal as exc:
+                results[prd_id] = exc
+                continue
+            candidates[prd_id] = (ref, source, source_digest, revision)
+
+        needed_keys = {
+            (ref.prd_id, revision) for ref, _, _, revision in candidates.values()
+        }
+        bindings = _collect_projected_source_bindings(connection, needed_keys)
+
+        for prd_id, (ref, source, source_digest, revision) in candidates.items():
+            if not _source_matches_bindings(
+                bindings, ref.prd_id, revision, source, source_digest
+            ):
+                results[prd_id] = _refuse(
+                    ReadErrorCode.projection_not_converged, field="projection"
+                )
+                continue
+            try:
+                results[prd_id] = _build_prd_content_response(
+                    ref=ref,
+                    revision=revision,
+                    source=source,
+                    source_digest=source_digest,
+                    requested=[],
+                    expected=None,
+                    applied_limit=applied_limit,
+                )
+            except PrdContentRefusal as exc:
+                results[prd_id] = exc
+
+        verify_event_log_identity(events_fh, event_identity)
+    return results
+
+
 def read_prd_content(
     state_dir: Path,
     prd_id: str,
@@ -403,7 +598,7 @@ def read_prd_content(
         expected_digest=expected_digest,
         max_bytes=max_bytes,
     )
-    try:
+    with _translated_read_errors():
         with query_only_transaction(
             state_dir / "state.db",
             state_dir / "events.jsonl",
@@ -417,60 +612,24 @@ def read_prd_content(
             ).fetchone()
             if row is None:
                 raise _refuse(ReadErrorCode.prd_not_found, field="prd_id")
-            source, source_digest, revision = _validated_source(row)
-            try:
-                source.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise _refuse(ReadErrorCode.invalid_utf8, field="content") from exc
+            source, source_digest, revision = _validated_utf8_source(row)
             if not _source_binding_is_projected(
                 connection, ref, source, source_digest, revision
             ):
                 raise _refuse(
                     ReadErrorCode.projection_not_converged, field="projection"
                 )
-            if expected is not None and expected != source_digest:
-                raise _refuse(ReadErrorCode.stale_digest, field="expected_digest")
-            returned, ordered, canonical_selector = _select(source, requested)
-            if len(returned) > applied_limit:
-                raise _refuse(
-                    ReadErrorCode.limit_exceeded,
-                    field="content",
-                    actual=len(returned),
-                    limit=applied_limit,
-                )
-            try:
-                content = returned.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise _refuse(ReadErrorCode.invalid_utf8, field="content") from exc
-            response = PrdContentResponseV1(
-                prd_ref=ref,
-                prd_revision=revision,
+            response = _build_prd_content_response(
+                ref=ref,
+                revision=revision,
+                source=source,
                 source_digest=source_digest,
-                content_digest=_content_digest(
-                    source_digest, canonical_selector, returned
-                ),
-                source_size_bytes=len(source),
-                returned_size_bytes=len(returned),
-                selected_sections=ordered,
-                applied_limit_bytes=applied_limit,
-                content=content,
+                requested=requested,
+                expected=expected,
+                applied_limit=applied_limit,
             )
             verify_event_log_identity(events_fh, event_identity)
             return response
-    except PrdContentRefusal:
-        raise
-    except ProjectSnapshotError as exc:
-        if isinstance(exc.error, ReadErrorV1):
-            raise PrdContentRefusal(exc.error) from exc
-        raise _refuse(ReadErrorCode.projection_not_converged, field="projection") from exc
-    except FileNotFoundError as exc:
-        raise _refuse(ReadErrorCode.state_unavailable, field="state") from exc
-    except SchemaProbeFailed as exc:
-        raise _refuse(ReadErrorCode.projection_not_converged, field="projection") from exc
-    except SchemaMismatch as exc:
-        raise _refuse(ReadErrorCode.schema_incompatible, field="schema") from exc
-    except (sqlite3.Error, OSError) as exc:
-        raise _refuse(ReadErrorCode.state_unavailable, field="state") from exc
 
 
 __all__ = [
@@ -480,5 +639,6 @@ __all__ = [
     "PrdContentResponseV1",
     "parse_prd_content_limit",
     "read_prd_content",
+    "read_prd_contents_in_transaction",
     "validate_prd_content_request",
 ]
