@@ -338,7 +338,12 @@ def _bounded_reader_output(
             environment.pop(key, None)
     # Separate exec worker applies the POSIX scratch-file ceiling without the
     # unsafe preexec_fn-in-a-thread pattern. Windows retains output/time limits.
+    internal_actions_worker = (
+        len(repository.reader_argv) >= 4
+        and repository.reader_argv[1:4] == ["-I", "-m", "anvil.web_actions"]
+    )
     with tempfile.TemporaryDirectory(prefix="anvil-web-reader-") as scratch:
+        worker_cwd = scratch if internal_actions_worker else repository.root
         if not mutation:
             environment.update({"TMPDIR": scratch, "TEMP": scratch, "TMP": scratch})
         try:
@@ -355,7 +360,7 @@ def _bounded_reader_output(
                     if os.name == "posix"
                     else repository.reader_argv
                 ),
-                cwd=repository.root,
+                cwd=worker_cwd,
                 env=environment,
                 stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,

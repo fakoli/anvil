@@ -1036,16 +1036,16 @@ def test_v2_refusal_sanitization_legacy_prd_custom_reader_and_sse_cache(
     assert snap_v2.task_revisions["ui:T010"] == 1
     assert snap_v2.task_editability["ui:T010"].editable is False
 
-    # 4. FrontierTracker caches events_path across polls without repeated _resolve_state_dir calls
+    # 4. FrontierTracker caches events_path across polls without repeated resolver calls
     resolve_calls = 0
-    orig_resolve = api_sse._resolve_state_dir
+    orig_resolve = api_sse.resolve_enrolled_state_dir
 
     def _counting_resolve(path: Path) -> Path:
         nonlocal resolve_calls
         resolve_calls += 1
         return orig_resolve(path)
 
-    monkeypatch.setattr(api_sse, "_resolve_state_dir", _counting_resolve)
+    monkeypatch.setattr(api_sse, "resolve_enrolled_state_dir", _counting_resolve)
     tracker = api_sse.FrontierTracker(multi_repo_v2_env["config_path"], repository_id=repo_a.id)
     tracker.snapshot()
     first_calls = resolve_calls
@@ -1793,3 +1793,43 @@ def test_build_inbox_batches_prd_reads_and_validates_event_log_at_most_once_per_
     assert inbox_non_converged.summary.repositories_ok == 2
     assert len(inbox_non_converged.tasks) == 2
     assert inbox_non_converged.decisions == []
+
+
+def test_build_task_inspection_degrades_gracefully_on_attempt_limit_exceeded(
+    multi_repo_v2_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anvil.attempt_view import AttemptViewError, AttemptViewRefusal
+
+    repo_a = multi_repo_v2_env["repo_a"]
+
+    monkeypatch.setattr(
+        api_reads,
+        "read_attempt_view",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AttemptViewError(
+                AttemptViewRefusal(code=ReadErrorCode.limit_exceeded, field="max_event_log_bytes")
+            )
+        ),
+    )
+    insp = api_reads.build_task_inspection(repo_a, "default", "T002", allow_writes=False, actor="human")
+    assert insp.task["id"] == "T002"
+    assert insp.attempt_view["degraded"] is True
+    assert insp.attempt_view["degraded_code"] == "limit_exceeded"
+    assert insp.evidence_preflight["degraded"] is True
+    assert insp.evidence_preflight["problems"] == ["attempt_view_limit_exceeded"]
+    assert insp.evidence is not None
+
+    monkeypatch.setattr(
+        api_reads,
+        "read_attempt_view",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ProjectSnapshotError(
+                ReadErrorV1(code=ReadErrorCode.projection_not_converged, field="projection")
+            )
+        ),
+    )
+    with pytest.raises(api_reads.ApiV2Error) as exc_info:
+        api_reads.build_task_inspection(repo_a, "default", "T002", allow_writes=False, actor="human")
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.code == "projection_not_converged"

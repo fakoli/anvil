@@ -980,6 +980,17 @@ def _resolve_state_dir(cwd: Path | None) -> Path:
     return state_dir
 
 
+def resolve_enrolled_state_dir(repo_root: Path) -> Path:
+    """Resolve the .anvil directory for an enrolled repo root without spawning git if possible."""
+    resolved_root = repo_root.resolve()
+    if _is_local_layout():
+        return resolved_root / _STATE_DIR_NAME
+    direct = _home_dir() / ".anvil" / "workspaces" / _workspace_key(resolved_root) / _STATE_DIR_NAME
+    if (direct / "state.db").is_file() and (direct / "events.jsonl").is_file():
+        return direct
+    return _resolve_state_dir(repo_root)
+
+
 def _resolve_project_root(cwd: Path | None) -> Path:
     """Return the project CHECKOUT root — where plan-declared ``likely_files``
     live. Like :func:`_resolve_base_dir` (explicit ``cwd`` > ``ANVIL_ROOT`` >
