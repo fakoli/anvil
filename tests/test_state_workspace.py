@@ -14,6 +14,7 @@ from anvil.cli._helpers import (
     _canonical_project_root,
     _resolve_state_dir,
     _workspace_key,
+    resolve_enrolled_state_dir,
     write_workspace_owner,
 )
 
@@ -136,3 +137,36 @@ def test_same_basename_different_paths_dont_collide(home: Path, tmp_path: Path) 
     da = _resolve_state_dir(a)
     db = _resolve_state_dir(b)
     assert da != db  # no collision despite the shared 'app' basename
+
+
+def test_resolve_enrolled_state_dir_avoids_git_when_hashed_workspace_exists(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Enrolled workspaces resolve directly without spawning git; linked worktrees fall back."""
+    import anvil.cli._helpers as helpers_mod
+
+    repo = tmp_path / "tcc_repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@anvil.test")
+    _git(repo, "config", "user.name", "anvil-test")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+    wt = tmp_path / "tcc_wt"
+    _git(repo, "worktree", "add", "-q", str(wt), "-b", "wt-branch")
+
+    direct = home / ".anvil" / "workspaces" / _workspace_key(repo.resolve()) / ".anvil"
+    direct.mkdir(parents=True)
+    (direct / "state.db").write_text("db")
+    (direct / "events.jsonl").write_text("")
+
+    with monkeypatch.context() as m:
+        m.setattr(
+            helpers_mod,
+            "canonical_git_root",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("canonical_git_root must not run when direct workspace exists")
+            ),
+        )
+        assert resolve_enrolled_state_dir(repo) == direct
+
+    assert resolve_enrolled_state_dir(wt) == direct

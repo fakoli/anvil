@@ -1,6 +1,7 @@
 """Bounded readers and repository isolation at the native web boundary."""
 
 import http.client
+import io
 import json
 import shutil
 import sys
@@ -510,3 +511,45 @@ def test_serves_built_spa_assets_with_strict_csp_and_traversal_guards(enrolled):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_bounded_reader_output_uses_scratch_cwd_only_for_internal_web_actions(
+    enrolled, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    _, repositories = enrolled
+    repo = repositories[0]
+    seen_cwds: list[tuple[list[str], str]] = []
+
+    class FakeProc:
+        returncode = 0
+
+        def __init__(self) -> None:
+            self.stdin = None
+            self.stdout = io.BytesIO(b'{"ok": true}')
+
+        def wait(self, timeout=None) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+    def fake_popen(argv, *, cwd, **_kwargs):
+        seen_cwds.append((list(argv), str(cwd)))
+        return FakeProc()
+
+    monkeypatch.setattr(web.subprocess, "Popen", fake_popen)
+
+    internal_repo = repo.model_copy(
+        update={"reader_argv": [sys.executable, "-I", "-m", "anvil.web_actions", "snapshot", "--stdin"]}
+    )
+    assert web._bounded_reader_output(internal_repo, mutation=False) == b'{"ok": true}'
+    assert seen_cwds[-1][1] != repo.root
+    assert "anvil-web-reader-" in seen_cwds[-1][1]
+
+    external_repo = repo.model_copy(
+        update={"reader_argv": [sys.executable, "-I", "-m", "anvil.cli", "project", "snapshot", "--json"]}
+    )
+    assert web._bounded_reader_output(external_repo, mutation=False) == b'{"ok": true}'
+    assert seen_cwds[-1][1] == repo.root

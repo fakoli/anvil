@@ -26,7 +26,7 @@ from anvil.attempt_view import (
     read_evidence_preflight,
 )
 from anvil.bundles.execution import build_bundle_execution_plan
-from anvil.cli._helpers import PrdSourceIngestError, _resolve_state_dir, prd_source_path
+from anvil.cli._helpers import PrdSourceIngestError, prd_source_path, resolve_enrolled_state_dir
 from anvil.cli.merge_check import (
     _branch_for_task,
     _probe_siblings,
@@ -211,7 +211,7 @@ def _resolve_validated_state_dir(repository: Repository) -> Path:
             status_code=502,
         )
     try:
-        state_dir = _resolve_state_dir(repo_root)
+        state_dir = resolve_enrolled_state_dir(repo_root)
     except (OSError, RuntimeError, ValueError) as exc:
         raise ApiV2Error(
             "state_unavailable",
@@ -1168,6 +1168,11 @@ def build_task_inspection(
             )
         claims, _bundle_owned = backend.task_action_context(task.id)
         latest_evidence = backend.get_latest_evidence(task.id)
+        sqlite_reviews = [
+            review
+            for review in backend.list_reviews()
+            if review.target_kind == "task" and review.target_id == task.id
+        ]
         editable, edit_reason = _task_editability(backend, task)
         actions = (
             _formatted_task_actions(backend, task, effective_actor)
@@ -1199,6 +1204,8 @@ def build_task_inspection(
             )
         }
 
+    forbidden = (repository.root, str(state_dir))
+    degraded_reviews: list[dict[str, Any]] | None = None
     try:
         attempt_view = read_attempt_view(state_dir, local_id, prd_id=prd_id)
         preflight = read_evidence_preflight(state_dir, local_id, prd_id=prd_id)
@@ -1208,13 +1215,30 @@ def build_task_inspection(
             if hasattr(exc, "error")
             else "attempt_view_refused"
         )
-        raise ApiV2Error(
-            code,
-            "Unable to assemble task attempt view.",
-            status_code=502,
-        ) from exc
+        if code != "limit_exceeded":
+            raise ApiV2Error(
+                code,
+                "Unable to assemble task attempt view.",
+                status_code=502,
+            ) from exc
+        attempt_view = {
+            "degraded": True,
+            "degraded_code": "limit_exceeded",
+            "degraded_reason": (
+                "Event log exceeds bounded attempt-view replay ceiling; "
+                "displaying live SQLite task state."
+            ),
+        }
+        preflight = {
+            "degraded": True,
+            "degraded_code": "limit_exceeded",
+            "problems": ["attempt_view_limit_exceeded"],
+        }
+        degraded_reviews = [
+            _redact_nested(review.model_dump(mode="json"), forbidden_paths=forbidden)
+            for review in sqlite_reviews
+        ]
 
-    forbidden = (repository.root, str(state_dir))
     evidence_payload = (
         _redact_nested(latest_evidence.model_dump(mode="json"), forbidden_paths=forbidden)
         if latest_evidence is not None
@@ -1222,9 +1246,12 @@ def build_task_inspection(
     )
     safe_attempt = _redact_nested(attempt_view, forbidden_paths=forbidden)
     safe_preflight = _redact_nested(preflight, forbidden_paths=forbidden)
-    current_reviews = safe_attempt.get("current", {}).get("reviews", [])
-    history_reviews = safe_attempt.get("history", {}).get("reviews", [])
-    reviews = [*current_reviews, *history_reviews]
+    if degraded_reviews is not None:
+        reviews = degraded_reviews
+    else:
+        current_reviews = safe_attempt.get("current", {}).get("reviews", [])
+        history_reviews = safe_attempt.get("history", {}).get("reviews", [])
+        reviews = [*current_reviews, *history_reviews]
     git_diff = _read_bounded_git_diff(repository, claims, latest_evidence)
 
     return TaskInspectionResponseV2(
@@ -2117,7 +2144,7 @@ def _read_repo_frontier_logs(
             (repository.root,),
         )
     try:
-        state_dir = _resolve_state_dir(repo_root)
+        state_dir = resolve_enrolled_state_dir(repo_root)
     except (OSError, RuntimeError, ValueError):
         return (
             [

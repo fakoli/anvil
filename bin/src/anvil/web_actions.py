@@ -23,11 +23,11 @@ from anvil.cli._helpers import (
     _load_config_optional,
     _open_backend,
     _reap_stale_claims,
-    _resolve_state_dir,
     _scores_complete,
     canonical_prd_id,
     ingest_prd_source_for_id,
     replace_prd_source_for_id,
+    resolve_enrolled_state_dir,
     resolve_prd_id,
     selected_prd_source_path,
 )
@@ -79,7 +79,7 @@ def _read_backend(
     repository: Repository,
     *, snapshot: bool = False,
 ) -> Iterator[tuple[SqliteBackend, sqlite3.Connection, Any]]:
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     transaction = (
         captured_snapshot_transaction(state_dir) if snapshot else
         query_only_transaction(state_dir / "state.db", state_dir / "events.jsonl")
@@ -329,7 +329,7 @@ def execute_action(repository: Repository, actor: str, request: dict[str, Any]) 
                 duplicate_of = f"{binding['prd_id']}:{duplicate_of}"
             elif duplicate_of.startswith("default:"):
                 duplicate_of = duplicate_of.removeprefix("default:")
-        state_dir = _resolve_state_dir(Path(repository.root))
+        state_dir = resolve_enrolled_state_dir(Path(repository.root))
         backend = _open_backend(state_dir, project_root=Path(repository.root))
         try:
             transition_task(
@@ -719,7 +719,7 @@ def revise_task_action(
         task = backend.get_task(stored_id)
         if task is None or task.prd_id != prd_id:
             raise WebError("task_not_found", "Task does not belong to the selected campaign.")
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:
         try:
@@ -787,7 +787,7 @@ def revise_prd_action(
     expected_revision = int(request["expected_revision"])
     expected_source_digest = request.get("expected_source_digest")
     parse_prd_id = "prd" if prd_id == "default" else prd_id
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     parsed_result = parse_prd(markdown, prd_id=parse_prd_id)
     if parsed_result.errors:
@@ -927,7 +927,7 @@ def preview_task_lock_action(
     task_id = str(request["task_id"])
     action = str(request["action"])
     stored_id = task_id if prd_id == "default" else f"{prd_id}:{task_id}"
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     with _read_backend(repository) as (backend, _, __):
         task = backend.get_task(stored_id)
         if task is None or task.prd_id != prd_id:
@@ -1041,7 +1041,7 @@ def execute_task_lock_action(
         else:
             raise WebError("invalid_action", "Unknown lock action.")
 
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:
         if action == "claim":
@@ -1160,7 +1160,7 @@ def preview_claim_renew(
     requested_claim_id = request.get("claim_id")
     lease_minutes = request.get("lease_minutes")
     stored_id = task_id if prd_id == "default" else f"{prd_id}:{task_id}"
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     cfg = _load_config_optional(state_dir)
 
     with _read_backend(repository) as (backend, _, __):
@@ -1251,7 +1251,7 @@ def execute_claim_renew(
 
     binding = request["binding"]
     lease_minutes = binding.get("lease_minutes")
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:
         with backend.claim_operation_lock():
@@ -1386,7 +1386,7 @@ def preview_prd_create(
     else:
         markdown = str(markdown)
 
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     parsed_result = parse_prd(markdown, prd_id=parse_prd_id)
     if parsed_result.errors:
         first_err = _sanitize_message(
@@ -1446,7 +1446,7 @@ def execute_prd_create(
     parse_prd_id = str(binding["parse_prd_id"])
     markdown = str(binding["markdown"])
     expected_sha256 = str(binding["markdown_sha256"])
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     parsed_result = parse_prd(markdown, prd_id=parse_prd_id)
     if parsed_result.errors:
@@ -1590,7 +1590,7 @@ def preview_prd_action(
     resolution = request.get("resolution")
     notes = request.get("notes")
     parse_prd_id = "prd" if prd_id == "default" else prd_id
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     with _read_backend(repository) as (backend, _, __):
         prd = backend.get_prd(prd_id)
@@ -1691,7 +1691,7 @@ def execute_prd_action(
     prd_id = str(binding["prd_id"])
     action = str(binding["action"])
     parse_prd_id = "prd" if prd_id == "default" else prd_id
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     if action in {"review", "approve"}:
         notes = request.get("notes") if request.get("notes") is not None else binding.get("notes")
@@ -2173,7 +2173,7 @@ def preview_score_action(
     provider_name = request.get("provider")
     model_name = request.get("model")
     reasoning_effort = request.get("reasoning_effort")
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     with _read_backend(repository) as (backend, _, __):
         project = backend.get_project()
@@ -2270,7 +2270,7 @@ def execute_score_action(
     provider_name = binding.get("provider")
     model_name = binding.get("model")
     reasoning_effort = binding.get("reasoning_effort")
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     with _read_backend(repository) as (backend, _, __):
         project = backend.get_project()
@@ -2452,7 +2452,7 @@ def preview_plan_action(
     prune_force = bool(request.get("prune_force", False))
     propose_bundles = bool(request.get("propose_bundles", False))
     acknowledge_bundle_limits = bool(request.get("acknowledge_bundle_limits", False))
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     project_root = Path(repository.root)
 
     with _read_backend(repository) as (backend, _, __):
@@ -2660,7 +2660,7 @@ def execute_plan_action(
     propose_bundles = bool(binding.get("propose_bundles", False))
     acknowledge_bundle_limits = bool(binding.get("acknowledge_bundle_limits", False))
 
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
     project_root = Path(repository.root)
 
     with _read_backend(repository) as (read_backend, _, __):
@@ -3062,7 +3062,7 @@ def preview_review_tasks_action(
     prd_id = request.get("prd_id")
     all_prds = bool(request.get("all_prds", False))
     requested_task_ids = request.get("task_ids")
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     with _read_backend(repository) as (backend, _, __):
         scoped_prd_id = _resolve_scope_prd(
@@ -3139,7 +3139,7 @@ def execute_review_tasks_action(
     all_prds = bool(binding.get("all_prds", False))
     requested_task_ids: list[str] | None = binding.get("task_ids")
     expected_digest = str(binding["state_digest"])
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:
@@ -3397,7 +3397,7 @@ def execute_bundle_create_action(
     prd_id = str(binding["prd_id"])
     task_ids = [str(item) for item in binding["task_ids"]]
     coordinator = str(binding["coordinator"])
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:
@@ -3493,7 +3493,7 @@ def execute_bundle_checkpoint_action(
     expected_creation_event_id = str(binding["creation_event_id"])
     commit_sha = binding.get("commit_sha")
     pr_url = binding.get("pr_url")
-    state_dir = _resolve_state_dir(Path(repository.root))
+    state_dir = resolve_enrolled_state_dir(Path(repository.root))
 
     backend = _open_backend(state_dir, project_root=Path(repository.root))
     try:

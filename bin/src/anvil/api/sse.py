@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from anvil.cli._helpers import _resolve_state_dir
+from anvil.cli._helpers import resolve_enrolled_state_dir
 from anvil.web import Repository, load_config
 
 from .models import FrontierEventV2, FrontierRepoStateV2
@@ -58,7 +58,7 @@ class FrontierTracker:
         if not repo_root.is_dir():
             return None
         try:
-            events_path = _resolve_state_dir(repo_root) / "events.jsonl"
+            events_path = resolve_enrolled_state_dir(repo_root) / "events.jsonl"
         except (OSError, RuntimeError, ValueError):
             return None
         self._path_cache[repo.id] = (repo.root, events_path)
