@@ -135,7 +135,9 @@ Source: [`assets/diagrams/component.mmd`](https://github.com/fakoli/anvil/blob/m
 | Layer | What it owns | Key files |
 |---|---|---|
 | Plugin manifest | Discoverability, version, keywords | [`.claude-plugin/plugin.json`](https://github.com/fakoli/anvil/blob/main/.claude-plugin/plugin.json) |
-| CLI | State operations — CRUD, scoring, packet generation, sync — plus the opt-in `anvil run` / `continue` execution runner and the local `anvil web` interface. Skill-level choreography stays in the plugin layer. | [`bin/src/anvil/cli/__init__.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/__init__.py) |
+| CLI | State operations — CRUD, scoring, packet generation, sync — plus the opt-in `anvil run` / `continue` execution runner and the local `anvil web` / `anvil-web` interface. Skill-level choreography stays in the plugin layer. | [`bin/src/anvil/cli/__init__.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/__init__.py) |
+| API v2 & SSE frontier | OpenAPI 3.1.0 HTTP and SSE surface serving snapshots, `inbox`, `host` diagnostics, global `settings`, `harnesses`, `claim_telemetry`, `conflicts` / `merge-check`, `score` jobs, `bundles`, and single-use preview/confirm writes | [`bin/src/anvil/api/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/api), [`contracts/api-v2.openapi.json`](https://github.com/fakoli/anvil/blob/main/contracts/api-v2.openapi.json) |
+| Web & Desktop workbenches | React/TypeScript browser UI (`apps/web`) and native Rust/GPUI desktop app (`apps/desktop`) sharing canonical design tokens and API v2 schemas | [`apps/web/`](https://github.com/fakoli/anvil/tree/main/apps/web), [`apps/desktop/`](https://github.com/fakoli/anvil/tree/main/apps/desktop), [`contracts/design-tokens.json`](https://github.com/fakoli/anvil/blob/main/contracts/design-tokens.json) |
 | MCP server | Runtime-neutral capability surface — 39 registered stdio tools; the default execution surface serves 27 on the wire, and the 12 planning-tagged tools (including `assess_prd`) require `ANVIL_MCP_PLANNING=1` | [`bin/src/anvil/mcp_server.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/mcp_server.py) |
 | Hooks | Non-blocking enforcement the model would otherwise forget | [`hooks/hooks.json`](https://github.com/fakoli/anvil/blob/main/hooks/hooks.json), [`bin/src/anvil/cli/hooks.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/cli/hooks.py) |
 | Skills | Workflow choreography — one-question-at-a-time, propose approaches, gate transitions | [`skills/*/SKILL.md`](https://github.com/fakoli/anvil/tree/main/skills) |
@@ -573,6 +575,41 @@ Each agent's frontmatter pins `tools:` (least privilege).
 
 ---
 
+## Workbench Overseer & API v2
+
+The standalone `anvil web` / `anvil-web` daemon exposes a versioned OpenAPI
+3.1.0 surface (`contracts/api-v2.openapi.json`) and SSE frontier stream
+(`/api/v2/events`) consumed by both the React web UI (`apps/web`) and the
+native Rust/GPUI desktop workbench (`apps/desktop`). Both clients share
+[`contracts/design-tokens.json`](https://github.com/fakoli/anvil/blob/main/contracts/design-tokens.json).
+
+- **Per-host controller switching:** Secondary hosts run independently with
+  no shared SQLite state. Both workbenches switch between saved host profiles
+  one controller at a time, accepting only `http://127.0.0.1:<port>` loopback
+  or explicit `https://` origins (for example `https://board.example.test:8452`)
+  and refusing `localhost`. Desktop stores profiles in
+  `~/.config/anvil/workbench-hosts.json` (mode `0600`); the web UI stores
+  profiles in browser `localStorage` and holds optional bearer tokens in
+  memory only.
+- **Global settings & subscription harnesses:** `GET /api/v2/settings` and
+  `POST /api/v2/settings/{preview,confirm}` manage `~/.config/anvil/config.yaml`
+  with `expected_config_digest` optimistic concurrency and secret-literal
+  rejection. `GET /api/v2/harnesses` probes `PATH` availability for
+  subscription CLIs (`agent-sdk` via `claude`, `codex`, and `agy`) alongside
+  explicit API providers gated by `llm_allow_api: true`.
+- **Claim telemetry & lease counters:** `RepositorySnapshotResponseV2.claim_telemetry`,
+  `TaskInspectionResponseV2.claim_telemetry`, and `ConflictsResponseV2.active_claims`
+  report `claim_id`, `claimed_by`, `session_id`, `created_at`,
+  `lease_expires_at`, `last_heartbeat_at`, `renewal_count` (including bundle
+  claim renewals), `last_renewed_at`, and `latest_progress_phase`, paired with
+  `POST .../claim/renew/{preview,confirm}` and `GET .../merge-check`.
+- **Host diagnostics (`GET /api/v2/host`):** Exposes read-only machine
+  identity, `anvil_version`, `schema_version`, `enrolled_repositories`,
+  `write_policy`, and bounded, path- and secret-redacted `frontier`,
+  `score_job`, and `controller` activity logs.
+
+---
+
 ## Where to read the code
 
 Map from architectural layer to source file. Every layer of this document
@@ -598,7 +635,11 @@ points at a file you can grep.
 | Direct task moves (`task-action`) | [`bin/src/anvil/task_actions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/task_actions.py) |
 | Coordinator bundles | [`bin/src/anvil/bundles/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/bundles) |
 | Opt-in execution runner (`run`, `continue`) | [`bin/src/anvil/execution.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/execution.py), [`execution_runner.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/execution_runner.py) |
-| Local web interface (`anvil web`) | [`bin/src/anvil/web.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/web.py), [`web_actions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/web_actions.py) |
+| Local web interface (`anvil web`, `anvil-web`) | [`bin/src/anvil/web.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/web.py), [`web_actions.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/web_actions.py) |
+| API v2 & SSE frontier | [`bin/src/anvil/api/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/api) (`reads.py`, `writes.py`, `server.py`, `sse.py`, `score_jobs.py`, `schema_export.py`) |
+| Web workbench (`apps/web`) | [`apps/web/`](https://github.com/fakoli/anvil/tree/main/apps/web) (`src/`, `e2e/fixture_server.py`, `e2e/journeys.spec.ts`) |
+| Desktop GPUI workbench (`apps/desktop`) | [`apps/desktop/crates/anvil-client/`](https://github.com/fakoli/anvil/tree/main/apps/desktop/crates/anvil-client), [`apps/desktop/crates/anvil-desktop/`](https://github.com/fakoli/anvil/tree/main/apps/desktop/crates/anvil-desktop) |
+| Shared API v2 & UI token contracts | [`contracts/api-v2.openapi.json`](https://github.com/fakoli/anvil/blob/main/contracts/api-v2.openapi.json), [`contracts/design-tokens.json`](https://github.com/fakoli/anvil/blob/main/contracts/design-tokens.json) |
 | Multi-repository root sets (`roots`; owner-global journal) | [`bin/src/anvil/roots/registry.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/roots/registry.py) |
 | Optional Jev cloud advice (never authoritative) | [`bin/src/anvil/jev.py`](https://github.com/fakoli/anvil/blob/main/bin/src/anvil/jev.py) |
 | Planning (template + LLM + scoring) | [`bin/src/anvil/planning/`](https://github.com/fakoli/anvil/tree/main/bin/src/anvil/planning) |

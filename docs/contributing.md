@@ -41,6 +41,62 @@ modules with mypy. Run both before opening a pull request:
 uv run --project bin --locked mypy bin/src/anvil/mcp_server.py bin/src/anvil/planning/scoring.py bin/src/anvil/cli/plan.py
 ```
 
+## Web and Desktop GPUI E2E workflows
+
+Changes to API v2, shared design tokens, the React workbench (`apps/web`), or
+the Rust/GPUI desktop workbench (`apps/desktop`) have hermetic contract, unit,
+and end-to-end checks that run with zero external network access.
+
+1. **Contract drift and OpenAPI v2 conformance:**
+
+   ```sh
+   uv run --project bin --locked pytest -q \
+     tests/test_surface_contract.py \
+     tests/test_skill_cli_contract.py \
+     tests/test_api_v2_contract.py
+   ```
+
+2. **Web workbench (`apps/web`):**
+
+   `apps/web/e2e/fixture_server.py` seeds ephemeral schema-28 repositories in
+   an isolated temporary directory and binds `127.0.0.1` only. Sync the Python
+   environment (`uv sync --project bin --locked`) first so Playwright resolves
+   `bin/.venv/bin/python3` (or set `ANVIL_E2E_PYTHON`).
+
+   ```sh
+   cd apps/web
+   npm ci
+   npx playwright install --with-deps chromium
+   npm run generate:check
+   npm run typecheck
+   npm run test -- --run
+   npm run test:e2e
+   ```
+
+   `npm run generate:check` verifies that `contracts/design-tokens.json` and
+   `contracts/api-v2.openapi.json` match the generated CSS tokens and
+   TypeScript API types. `npm run test:e2e` runs the full Playwright suite
+   (single-host and dual-host journeys `J01`–`J12`) hermetically against the
+   local fixture server.
+
+3. **Desktop GPUI workbench (`apps/desktop`):**
+
+   ```sh
+   cd apps/desktop
+   cargo clippy --all-targets -- -D warnings
+   cargo test --workspace
+   ```
+
+   With default Cargo features (`default = []`), `anvil-desktop` runs its
+   `desktop_roundtrip`, `shell_integration`, and `e2e_journeys` suites
+   headless via GPUI `test-support` (`TestAppContext`) against
+   `apps/web/e2e/fixture_server.py` on `127.0.0.1` — no X11/Wayland display
+   server or `xvfb-run` is needed in Linux CI. GUI window builds use macOS
+   native `gpui_platform` or `--features linux-gui` on Linux.
+
+CI runs the Python contract gates, `web-e2e`, `desktop-e2e`, and `docs build`
+(`mkdocs build --strict`) in `.github/workflows/ci.yml`.
+
 ## Working on the docs site
 
 The site is MkDocs Material, built from `docs/` and `mkdocs.yml`. CI builds it
