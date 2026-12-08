@@ -63,6 +63,10 @@ def default_config_path() -> Path:
     return Path.home() / ".anvil" / "web" / "config.json"
 
 
+_SAFE_REMOTE_HOST_ID_RE = re.compile(r"^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$")
+_RESERVED_REMOTE_HOST_IDS = frozenset({"local", "local-controller"})
+
+
 def validate_https_origins(origins: list[str]) -> list[str]:
     for origin in origins:
         parsed = urlsplit(origin)
@@ -86,6 +90,91 @@ def validate_https_origins(origins: list[str]) -> list[str]:
                 "Allowed origins must be exact HTTPS DNS origins without paths or credentials"
             )
     return origins
+
+
+def validate_remote_host_base_url(value: str) -> str:
+    """Validate an upstream remote controller origin (https:// or http://127.0.0.1)."""
+    if (
+        not value
+        or any(character.isspace() for character in value)
+        or "\\" in value
+    ):
+        raise ValueError(
+            "Remote host base_url must not be empty or contain whitespace or backslashes"
+        )
+    parsed = urlsplit(value)
+    hostname = parsed.hostname or ""
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("Remote host base_url contains an invalid port") from error
+    if port == 0:
+        raise ValueError("Remote host base_url port must be between 1 and 65535")
+    expected_netloc = hostname + (f":{port}" if port else "")
+    if (
+        parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or parsed.netloc.lower() != expected_netloc
+    ):
+        raise ValueError(
+            "Remote host base_url must be an exact origin without paths, "
+            "queries, fragments, or credentials"
+        )
+    if parsed.scheme == "http":
+        if hostname != "127.0.0.1" or value != f"http://{expected_netloc}":
+            raise ValueError(
+                "Plaintext http remote hosts are restricted exclusively to 127.0.0.1 loopback"
+            )
+        return f"http://{expected_netloc}"
+    if parsed.scheme == "https":
+        lower_host = hostname.rstrip(".").lower()
+        if lower_host == "localhost" or lower_host.endswith(".localhost"):
+            raise ValueError(
+                "Host 'localhost' is refused; use 127.0.0.1 loopback or an explicit HTTPS origin"
+            )
+        if (
+            not hostname
+            or not all(
+                character.isascii() and (character.isalnum() or character in ".-")
+                for character in hostname
+            )
+        ):
+            raise ValueError(
+                "HTTPS remote host base_url must be an exact ASCII DNS/IPv4 origin "
+                "without paths or credentials"
+            )
+        return f"https://{expected_netloc}"
+    raise ValueError("Remote host base_url must use https:// or http://127.0.0.1")
+
+
+class RemoteHost(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, validate_assignment=True)
+    id: str = Field(pattern=_SAFE_REMOTE_HOST_ID_RE.pattern)
+    label: str = Field(min_length=1, max_length=128)
+    base_url: str = Field(min_length=1, max_length=512)
+
+    @field_validator("id")
+    @classmethod
+    def validate_id(cls, host_id: str) -> str:
+        if host_id in _RESERVED_REMOTE_HOST_IDS:
+            raise ValueError("Remote host identifier is reserved")
+        return host_id
+
+    @field_validator("label")
+    @classmethod
+    def validate_label(cls, label: str) -> str:
+        stripped = label.strip()
+        if not stripped:
+            raise ValueError("Remote host label must not be empty")
+        return stripped
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, base_url: str) -> str:
+        return validate_remote_host_base_url(base_url)
 
 
 class Repository(BaseModel):
@@ -122,6 +211,7 @@ class WebConfig(BaseModel):
     schema_id: Literal["anvil.web.config.v1"] = "anvil.web.config.v1"
     repositories: list[Repository] = Field(default_factory=list, max_length=16)
     allowed_https_origins: list[str] = Field(default_factory=list, max_length=4)
+    remote_hosts: list[RemoteHost] = Field(default_factory=list, max_length=16)
     port: int = Field(default=8780, ge=1, le=65535)
 
     @field_validator("allowed_https_origins")
@@ -135,6 +225,15 @@ class WebConfig(BaseModel):
         if len({repository.id for repository in repositories}) != len(repositories):
             raise ValueError("Repository identifiers must be unique")
         return repositories
+
+    @field_validator("remote_hosts")
+    @classmethod
+    def validate_remote_hosts(cls, remote_hosts: list[RemoteHost]) -> list[RemoteHost]:
+        if len({host.id for host in remote_hosts}) != len(remote_hosts):
+            raise ValueError("Remote host identifiers must be unique")
+        if len({host.base_url for host in remote_hosts}) != len(remote_hosts):
+            raise ValueError("Remote host base URLs must be unique")
+        return remote_hosts
 
 
 def load_config(path: Path) -> WebConfig:
@@ -763,7 +862,8 @@ def _action_worker(
 
 _PATH_LOG_SCRUB_RE = re.compile(
     r"(?:(?<=^)|(?<=[\s=(\"'`:,]))"
-    r"(?:[A-Za-z]:\\[^\s\"'`<>|]+|/(?!/)(?!api(?:/|$))[^\s\"'`<>|]+)"
+    r"(?:[A-Za-z]:\\[^\s\"'`<>|]+|/(?!/)"
+    r"(?!api(?:/|$)|hosts/[a-z0-9][a-z0-9_-]*/api(?:/|$))[^\s\"'`<>|]+)"
 )
 
 
@@ -890,6 +990,7 @@ def make_server(
     actor: str | None = None,
     sse_poll_interval: float = 0.25,
 ) -> WebHTTPServer:
+    from anvil.api.proxy import is_proxy_revision_path, proxy_api_v2_get, proxy_api_v2_post
     from anvil.api.score_jobs import ScoreJobManager
     from anvil.api.server import dispatch_api_v2_get
     from anvil.api.writes import dispatch_api_v2_post
@@ -987,7 +1088,7 @@ def make_server(
                 or self.headers.get("Host") not in hosts
                 or (origin is not None and origin not in origins)
                 or (
-                    self.path.startswith("/api/")
+                    (self.path.startswith("/api/") or self.path.startswith("/hosts/"))
                     and self.headers.get("Sec-Fetch-Site") == "cross-site"
                 )
                 or (
@@ -1053,6 +1154,15 @@ def make_server(
                 return
             try:
                 request_path, _, query = self.path.partition("?")
+                if request_path.startswith("/hosts/"):
+                    proxy_api_v2_get(
+                        handler=self,
+                        server=self.server,
+                        request_path=request_path,
+                        query=query,
+                        config_path=config_path,
+                    )
+                    return
                 if request_path.startswith("/api/v2/"):
                     dispatch_api_v2_get(
                         handler=self,
@@ -1216,21 +1326,31 @@ def make_server(
             if not allow_writes:
                 self.send_error(405)
                 return
+            request_path, _, query = self.path.partition("?")
+            is_proxy = request_path.startswith("/hosts/")
             supplied_csrf = self.headers.get("X-Anvil-CSRF", "")
-            if (
+            if is_proxy:
+                if (
+                    len(self.headers.get_all("X-Anvil-CSRF", [])) != 1
+                    or not supplied_csrf
+                    or not supplied_csrf.isascii()
+                    or any(ord(ch) <= 0x20 or ord(ch) >= 0x7F for ch in supplied_csrf)
+                ):
+                    self.send_error(403)
+                    return
+            elif (
                 len(self.headers.get_all("X-Anvil-CSRF", [])) != 1
                 or not supplied_csrf.isascii()
                 or not secrets.compare_digest(supplied_csrf, csrf_token)
             ):
                 self.send_error(403)
                 return
-            request_path, _, query = self.path.partition("?")
             is_v2 = request_path.startswith("/api/v2/")
             content_type = self.headers.get("Content-Type") or ""
             valid_content_type = (
                 content_type.lower().replace(" ", "")
                 in {"application/json", "application/json;charset=utf-8"}
-                if is_v2
+                if (is_v2 or is_proxy)
                 else content_type == "application/json"
             )
             if (
@@ -1247,15 +1367,41 @@ def make_server(
                 length = 0
             max_body_bytes = (
                 MAX_REVISION_BYTES
-                if is_v2
-                and (
-                    request_path.endswith("/revise")
-                    or request_path.endswith("/prds/create/preview")
+                if (
+                    (
+                        is_v2
+                        and (
+                            request_path.endswith("/revise")
+                            or request_path.endswith("/prds/create/preview")
+                        )
+                    )
+                    or (is_proxy and is_proxy_revision_path(request_path))
                 )
                 else MAX_ACTION_BYTES
             )
             if not 0 < length <= max_body_bytes:
                 self.send_error(413)
+                return
+            if is_proxy:
+                raw_proxy = self.rfile.read(length)
+                if len(raw_proxy) != length:
+                    self.send_error(400)
+                    return
+                if proxy_api_v2_post(
+                    handler=self,
+                    request_path=request_path,
+                    query=query,
+                    raw_body=raw_proxy,
+                    csrf_token=supplied_csrf,
+                    content_type=content_type,
+                    config_path=config_path,
+                ):
+                    self.server.record_activity(
+                        action="api.v2.proxy.mutation",
+                        actor=actor,
+                        target=request_path,
+                        message=f"POST {request_path}",
+                    )
                 return
             if is_v2:
                 raw_v2 = self.rfile.read(length)

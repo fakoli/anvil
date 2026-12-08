@@ -389,6 +389,10 @@ impl AnvilClient {
 
     // --- Read endpoints ---
 
+    pub async fn get_hosts(&self) -> Result<HostDirectoryResponseV2, AnvilClientError> {
+        self.get_json("/api/v2/hosts").await
+    }
+
     pub async fn get_catalog(&self) -> Result<CatalogResponseV2, AnvilClientError> {
         let catalog: CatalogResponseV2 = self.get_json("/api/v2/catalog").await?;
         self.set_csrf_token(catalog.csrf_token.clone());

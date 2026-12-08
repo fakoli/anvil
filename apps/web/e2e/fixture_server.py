@@ -514,6 +514,12 @@ def main() -> int:
         default=None,
         help="Optional single loopback origin (http://127.0.0.1:<port>) for dual-host E2E",
     )
+    parser.add_argument(
+        "--remote-host",
+        action="append",
+        default=[],
+        help="Optional id=label=base_url entry to configure gateway remote_hosts",
+    )
     args = parser.parse_args()
     if args.allow_origin is not None and not _LOOPBACK_ORIGIN_RE.fullmatch(args.allow_origin):
         parser.error("--allow-origin must match http://127.0.0.1:<port>")
@@ -533,6 +539,19 @@ def main() -> int:
 
     try:
         server, repos = seed_workspace(tmp_root, python_exe, args.port, variant=args.variant)
+        if args.remote_host:
+            from anvil.web import RemoteHost, default_config_path, load_config, save_config
+
+            cfg_path = default_config_path()
+            cfg = load_config(cfg_path)
+            remotes = []
+            for spec in args.remote_host:
+                parts = spec.split("=", 2)
+                if len(parts) != 3:
+                    parser.error("--remote-host must use id=label=base_url")
+                remotes.append(RemoteHost(id=parts[0], label=parts[1], base_url=parts[2]))
+            cfg = cfg.model_copy(update={"remote_hosts": remotes})
+            save_config(cfg_path, cfg)
         if args.allow_origin is not None:
             server.RequestHandlerClass = _wrap_handler_for_e2e_cors(
                 server.RequestHandlerClass, args.allow_origin

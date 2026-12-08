@@ -58,6 +58,7 @@ fn openapi_contract_contains_all_typed_schemas() {
         "HarnessCapabilityV2",
         "HarnessesResponseV2",
         "HostDiagnosticsResponseV2",
+        "HostDirectoryResponseV2",
         "HostLogEntryV2",
         "HostWritePolicyV2",
         "InboxDecisionItemV2",
@@ -87,6 +88,7 @@ fn openapi_contract_contains_all_typed_schemas() {
         "PrdReviseRequestV2",
         "PreviewResolutionV2",
         "PreviewResponseV2",
+        "RemoteHostSummaryV2",
         "RepositorySnapshotResponseV2",
         "RepositorySummaryV2",
         "ReviewTaskBlockedItemV2",
@@ -750,4 +752,21 @@ fn deserializes_canonical_contract_fixtures_and_rejects_unknown_fields() {
     let mut bad_host = host_json;
     bad_host["extra"] = json!(true);
     assert!(serde_json::from_value::<HostDiagnosticsResponseV2>(bad_host).is_err());
+
+    let hosts_dir_json = json!({
+        "api_version": "2.0",
+        "schema_id": "anvil.api.v2.hosts",
+        "local": { "id": "local-box", "label": "Primary Node" },
+        "remote_hosts": [
+            { "id": "companion-node", "label": "Companion Node", "proxy_path": "/hosts/companion-node" }
+        ]
+    });
+    let hosts_dir: HostDirectoryResponseV2 =
+        serde_json::from_value(hosts_dir_json.clone()).expect("host directory fixture");
+    assert_eq!(hosts_dir.local.label, "Primary Node");
+    assert_eq!(hosts_dir.remote_hosts.len(), 1);
+    assert_eq!(hosts_dir.remote_hosts[0].proxy_path, "/hosts/companion-node");
+    let mut bad_hosts_dir = hosts_dir_json;
+    bad_hosts_dir["unexpected"] = json!(1);
+    assert!(serde_json::from_value::<HostDirectoryResponseV2>(bad_hosts_dir).is_err());
 }

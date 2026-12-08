@@ -6,6 +6,15 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.34] - 2026-12-07
+
+### Added
+
+- Add `remote_hosts` web configuration and `anvil web host-add` / `host-list` / `host-remove` commands to register secondary Anvil controllers under the primary controller origin.
+- Add `GET /api/v2/hosts` (`HostDirectoryResponseV2` / `RemoteHostSummaryV2`) to advertise local identity and gateway `/hosts/<host_id>` proxy paths without leaking internal upstream URLs or altering `CatalogResponseV2`.
+- Add hardened same-origin reverse proxy for `/hosts/<host_id>/api/v2/...` (`GET`, `POST`, and SSE `/events`) in `anvil.api.proxy` with strict host/origin/CSRF validation, redirect refusal, bounded reads, and cookie/authorization non-forwarding.
+- Auto-discover gateway-configured fleet hosts from `/api/v2/hosts` in the Web SPA so remote Anvil Connect sessions can switch hosts from the rail selector and control any configured fleet controller from one origin.
+
 ## [0.6.33] - 2026-12-07
 
 ### Fixed

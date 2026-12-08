@@ -25,6 +25,7 @@ import type {
   GlobalSettingsResponseV2,
   HarnessesResponseV2,
   HostDiagnosticsResponseV2,
+  HostDirectoryResponseV2,
   InboxResponseV2,
   MergeCheckResponseV2,
   MetadataPreviewRequest,
@@ -231,6 +232,10 @@ export class AnvilApiClient {
       return `${this.baseUrl}/api/v2/events?repository_id=${repositoryId}`;
     }
     return `${this.baseUrl}/api/v2/events`;
+  }
+
+  async getHosts(options?: RequestOptions): Promise<HostDirectoryResponseV2> {
+    return this.requestJson<HostDirectoryResponseV2>("GET", "/api/v2/hosts", undefined, options);
   }
 
   async getCatalog(options?: RequestOptions): Promise<CatalogResponseV2> {

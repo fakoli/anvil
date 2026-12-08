@@ -19,20 +19,16 @@ function resolvePythonExecutable(): string {
   return "python3";
 }
 
-async function startHostBFixture(allowedOrigin: string): Promise<{
+async function startFixtureServer(args: string[]): Promise<{
   baseUrl: string;
   stop: () => Promise<void>;
 }> {
   const pythonExe = resolvePythonExecutable();
   const scriptPath = path.join(E2E_DIR, "fixture_server.py");
-  const child = spawn(
-    pythonExe,
-    [scriptPath, "--port", "0", "--variant", "host-b", "--allow-origin", allowedOrigin],
-    {
-      cwd: WEB_DIR,
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  const child = spawn(pythonExe, [scriptPath, ...args], {
+    cwd: WEB_DIR,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 
   let stderrBuf = "";
   child.stderr.on("data", (chunk) => {
@@ -42,12 +38,12 @@ async function startHostBFixture(allowedOrigin: string): Promise<{
   const ready = await new Promise<{ base_url: string }>((resolve, reject) => {
     let stdoutBuf = "";
     const timer = setTimeout(() => {
-      reject(new Error(`Host B fixture timed out. stderr:\n${stderrBuf}`));
+      reject(new Error(`Fixture server timed out. stderr:\n${stderrBuf}`));
     }, 30_000);
 
     child.on("exit", (code) => {
       clearTimeout(timer);
-      reject(new Error(`Host B fixture exited early (${code}). stderr:\n${stderrBuf}`));
+      reject(new Error(`Fixture server exited early (${code}). stderr:\n${stderrBuf}`));
     });
 
     child.stdout.on("data", (chunk) => {
@@ -88,6 +84,20 @@ async function startHostBFixture(allowedOrigin: string): Promise<{
       });
     },
   };
+}
+
+async function startHostBFixture(allowedOrigin: string): Promise<{
+  baseUrl: string;
+  stop: () => Promise<void>;
+}> {
+  return startFixtureServer([
+    "--port",
+    "0",
+    "--variant",
+    "host-b",
+    "--allow-origin",
+    allowedOrigin,
+  ]);
 }
 
 test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", () => {
@@ -540,6 +550,72 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
       expect(unexpectedApiErrors).toEqual([]);
     } finally {
       await context.close();
+      await hostB.stop();
+    }
+  });
+
+  test("J12 gateway-proxied fleet host auto-discovery, switching, and remote mutation", async ({
+    browser,
+  }) => {
+    test.setTimeout(90_000);
+    const hostB = await startFixtureServer(["--port", "0", "--variant", "host-b"]);
+    const gateway = await startFixtureServer([
+      "--port",
+      "0",
+      "--remote-host",
+      `host-b=Host B Gateway=${hostB.baseUrl}`,
+    ]);
+    const context = await browser.newContext();
+    const page = await context.newPage();
+
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => {
+      pageErrors.push(err.message);
+    });
+
+    try {
+      await page.goto(gateway.baseUrl, { waitUntil: "domcontentloaded" });
+      await expect(page.getByLabel("Select repository")).toContainText("Alpha App");
+
+      const hostSelect = page.getByLabel("Select host controller");
+      await expect(hostSelect).toContainText("Host B Gateway");
+      await hostSelect.selectOption("gateway-host-b");
+
+      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.getByLabel("Select repository")).toContainText("Gamma Worker");
+      await expect(page.getByLabel("Select repository")).not.toContainText("Alpha App");
+      await expect(page.getByText("Implement Host B telemetry pipeline")).toBeVisible();
+
+      // Execute a CAS write mutation through the same-origin gateway proxy (/hosts/host-b/api/v2/...)
+      await page.getByText("Implement Host B telemetry pipeline").click();
+      await expect(page.locator(".right-preview-header").getByText("default:T001")).toBeVisible();
+      await expect(page.locator("#task-title-input")).toBeEnabled();
+      await page.locator("#task-title-input").fill("Implement Host B telemetry pipeline (v2)");
+      await page.locator("#task-note-input").fill("E2E gateway proxy revision");
+      await page.getByRole("button", { name: "Save New Version (v2)" }).click();
+      await expect(page.locator(".right-preview-header").getByText("v2")).toBeVisible();
+
+      // Reload persists the gateway host selection and shows the saved remote task version
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByText("Implement Host B telemetry pipeline (v2)")).toBeVisible();
+      await expect(page.getByLabel("Select repository")).toContainText("Gamma Worker");
+
+      // Switch back to Local Controller via Host dropdown -> restores Alpha App cleanly
+      await page.getByLabel("Select host controller").selectOption("local-controller");
+      await expect(page.getByLabel("Select repository")).toContainText("Alpha App");
+      await expect(page.getByLabel("Select repository")).not.toContainText("Gamma Worker");
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await context.close();
+      await gateway.stop();
       await hostB.stop();
     }
   });

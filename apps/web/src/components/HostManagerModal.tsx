@@ -178,9 +178,9 @@ export function HostManagerModal({
           <div>
             <h2 className="modal-title">Workbench Host Controllers</h2>
             <p className="pane-muted">
-              Switch between saved Anvil controllers one host at a time. Only{" "}
-              <code>http://127.0.0.1</code> loopback and explicit <code>https://</code> origins
-              are accepted.
+              Switch between saved Anvil controllers one host at a time. Fleet hosts configured
+              on the controller appear automatically in the Host selector. Custom entries accept{" "}
+              <code>http://127.0.0.1</code> loopback and explicit <code>https://</code> origins.
             </p>
           </div>
           <button
@@ -200,6 +200,7 @@ export function HostManagerModal({
             <div className="host-list">
               {hosts.map((host) => {
                 const isActive = host.id === activeHostId;
+                const isGateway = host.source === "gateway";
                 const hasToken = Boolean(tokens[host.id]);
                 return (
                   <div
@@ -211,6 +212,7 @@ export function HostManagerModal({
                       <div className="host-card-title-row">
                         <strong>{host.label}</strong>
                         {isActive && <span className="mode-badge is-writable">Active</span>}
+                        {isGateway && <span className="rev-pill">Gateway</span>}
                         {hasToken && <span className="rev-pill">Memory token</span>}
                       </div>
                       <span className="rail-repo-sub">{host.baseUrl}</span>
@@ -227,35 +229,39 @@ export function HostManagerModal({
                       >
                         {isActive ? "Connected" : "Connect"}
                       </button>
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        onClick={() => handleStartEdit(host)}
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-ghost"
-                        disabled={hosts.length <= 1}
-                        title={
-                          hosts.length <= 1
-                            ? "At least one host profile must remain."
-                            : `Remove ${host.label}`
-                        }
-                        onClick={() => {
-                          const removed = onRemoveHost(host.id);
-                          if (!removed.ok) {
-                            setFormError(removed.error);
-                            return;
-                          }
-                          if (editingId === host.id) {
-                            resetForm();
-                          }
-                        }}
-                      >
-                        Remove
-                      </button>
+                      {!isGateway && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={() => handleStartEdit(host)}
+                          >
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            disabled={hosts.length <= 1}
+                            title={
+                              hosts.length <= 1
+                                ? "At least one host profile must remain."
+                                : `Remove ${host.label}`
+                            }
+                            onClick={() => {
+                              const removed = onRemoveHost(host.id);
+                              if (!removed.ok) {
+                                setFormError(removed.error);
+                                return;
+                              }
+                              if (editingId === host.id) {
+                                resetForm();
+                              }
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );

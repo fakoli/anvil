@@ -54,6 +54,7 @@ import { TaskEditor } from "./components/TaskEditor";
 import {
   getActiveHost,
   loadHostStore,
+  mergeGatewayHosts,
   removeHostProfile,
   saveHostStore,
   selectActiveHost,
@@ -338,6 +339,39 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     },
     [client, refreshInbox, refreshHostSettings],
   );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const originClient = new AnvilApiClient({
+      baseUrl: "",
+      fetchImpl: providedClient?.getFetchImpl(),
+    });
+    void originClient
+      .getHosts({ signal: controller.signal })
+      .then((directory) => {
+        if (
+          controller.signal.aborted ||
+          !directory ||
+          directory.schema_id !== "anvil.api.v2.hosts" ||
+          !directory.local ||
+          typeof directory.local.label !== "string" ||
+          (directory.remote_hosts !== undefined && !Array.isArray(directory.remote_hosts))
+        ) {
+          return;
+        }
+        setHostStore((prev) => {
+          const merged = mergeGatewayHosts(prev, directory);
+          if (merged === prev) {
+            return prev;
+          }
+          return saveHostStore(merged);
+        });
+      })
+      .catch(() => {
+        // Optional gateway discovery; standalone/older controllers omit /api/v2/hosts.
+      });
+    return () => controller.abort();
+  }, [providedClient]);
 
   useEffect(() => {
     const controller = new AbortController();

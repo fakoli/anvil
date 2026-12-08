@@ -307,6 +307,13 @@ export interface HostDiagnosticsResponseV2 {
   write_policy: HostWritePolicyV2;
 }
 
+export interface HostDirectoryResponseV2 {
+  api_version?: "2.0";
+  local: MachineIdentityV2;
+  remote_hosts?: RemoteHostSummaryV2[];
+  schema_id?: "anvil.api.v2.hosts";
+}
+
 export interface HostLogEntryV2 {
   action: string;
   actor?: string | null;
@@ -563,6 +570,12 @@ export interface PreviewResponseV2 {
   requires_reason?: boolean;
   resolutions?: PreviewResolutionV2[];
   title: string;
+}
+
+export interface RemoteHostSummaryV2 {
+  id: string;
+  label: string;
+  proxy_path: string;
 }
 
 export interface RepositorySnapshotResponseV2 {

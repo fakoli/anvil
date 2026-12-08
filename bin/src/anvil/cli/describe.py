@@ -286,13 +286,13 @@ def build_manifest() -> dict[str, Any]:
 
         {
           "api_version": "26",
-          "engine_version": "0.6.33",
-          "display_version": "0.6.33",
+          "engine_version": "0.6.34",
+          "display_version": "0.6.34",
           "schema_version": 28,
           "envelope": "v1.24",
           "build_kind": "release_artifact",
           "commit": "abcdef123456",
-          "tag": "v0.6.33",
+          "tag": "v0.6.34",
           "tag_distance": 0,
           "dirty": false,
           "cli": {
@@ -302,8 +302,8 @@ def build_manifest() -> dict[str, Any]:
               {"path": [], "kind": "group", "flags": ["--version"]},
               ...
             ],
-            "contract_count": 112,
-            "count": 99
+            "contract_count": 115,
+            "count": 102
           },
           "mcp": {"tools": ["claim_task", ...], "count": 39},
           "operation_catalog": {

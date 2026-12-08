@@ -10,7 +10,7 @@
 Agents come and go. The record stays.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.6.33-blue.svg)](.claude-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.6.34-blue.svg)](.claude-plugin/plugin.json)
 [![PyPI](https://img.shields.io/badge/pypi-anvil--state-purple.svg)](https://pypi.org/project/anvil-state/)
 [![Docs](https://img.shields.io/badge/docs-anvilstate.com-informational.svg)](https://anvilstate.com/)
 [![CI](https://github.com/fakoli/anvil/actions/workflows/ci.yml/badge.svg)](https://github.com/fakoli/anvil/actions/workflows/ci.yml)
@@ -30,7 +30,7 @@ The product and PyPI distribution are **Anvil State** (`anvil-state`). Existing 
 It is for developers who run more than one coding agent, or one agent across
 many sessions.
 
-> **Beta — v0.6.33.** The core loop is stable and dogfooded; some command
+> **Beta — v0.6.34.** The core loop is stable and dogfooded; some command
 > surfaces may change before 1.0.
 
 ## See it run
@@ -270,7 +270,7 @@ merges.
 
 ## Status
 
-Beta (v0.6.33). The full PRD → plan → claim → execute → verify → finish loop
+Beta (v0.6.34). The full PRD → plan → claim → execute → verify → finish loop
 works today, alongside GitHub Issues sync and optional LLM planning.
 Near-term focus is proof integrity: re-running recorded commands
 independently and making the strict evidence gate the default. Linear and

@@ -1,6 +1,6 @@
 {
   "name": "anvil",
-  "version": "0.6.33",
+  "version": "0.6.34",
   "description": "Local-first project-state engine for coordinating humans and AI agents.",
   "author": { "name": "Anvil" },
   "license": "MIT",

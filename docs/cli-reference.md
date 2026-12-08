@@ -2,7 +2,7 @@
 
 > **Audience:** users running `anvil` day-to-day — flags, exit codes, and command behavior.
 
-> CLI: 99 executable leaf commands.
+> CLI: 102 executable leaf commands.
 
 > Single-page reference for the `anvil` CLI, including the milestone bundle and
 > coordinated-root lifecycles. The most-used lifecycle
@@ -180,7 +180,7 @@ remaining layers.
 
 These appear on the root `anvil` invocation, before any subcommand.
 
-- `--version`, `-V` — print the version (e.g. `anvil 0.6.33 (schema 28)`) and exit.
+- `--version`, `-V` — print the version (e.g. `anvil 0.6.34 (schema 28)`) and exit.
 - `--help` — show root help and exit. Listing the registered commands and
   sub-apps; equivalent to `anvil` with no arguments
   (`no_args_is_help=True`).
@@ -2705,6 +2705,9 @@ changing project state.
   enroll an existing initialized project (never initializes or migrates state).
 - `anvil web list [--json]` — list enrolled repositories without opening state.
 - `anvil web remove ID [--json]` — remove presentation enrollment only.
+- `anvil web host-add HOST_ID BASE_URL [--label TEXT] [--json]` — register or update an explicit remote Anvil controller proxied under `/hosts/<id>/api/v2/...` (`https://` or `http://127.0.0.1` loopback only).
+- `anvil web host-list [--json]` — list configured remote host proxies.
+- `anvil web host-remove HOST_ID [--json]` — remove a configured remote host proxy entry.
 - `--config PATH` — select an alternate enrollment catalog.
 - `--port NUMBER` — override the configured loopback port.
 - `--allow-writes --actor ACTOR` — enable confirmed human workflow and overseer
@@ -2717,10 +2720,14 @@ Both `apps/web` and the native GPUI desktop client (`anvil-desktop --base-url ht
 or `ANVIL_WEB_URL` / `ANVIL_WEB_TOKEN`) target the versioned API v2 contract
 (`contracts/api-v2.openapi.json`):
 
-- **Host profiles:** Switch between saved controller endpoints one host at a
+- **Host profiles & gateway remote proxies:** Switch between saved controller endpoints one host at a
   time. Only `http://127.0.0.1:<port>` loopback URLs and explicit `https://`
   origins (such as `https://board.example.test:8452`) are accepted; `localhost`
-  is refused. Desktop host profiles persist in `~/.config/anvil/workbench-hosts.json`
+  is refused. A gateway controller configured with `remote_hosts` exposes
+  `GET /api/v2/hosts` and forwards same-origin `/hosts/<host_id>/api/v2/...`
+  HTTP and SSE requests upstream without leaking browser cookies, letting the Web
+  UI discover and control fleet hosts automatically behind a single Connect origin.
+  Desktop host profiles persist in `~/.config/anvil/workbench-hosts.json`
   (mode `0600`); Web UI profiles persist in browser `localStorage` with optional
   per-session bearer tokens kept in memory only.
 - **Global settings & subscription harness checks:** `GET /api/v2/settings` and
