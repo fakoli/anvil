@@ -48,6 +48,14 @@ def _stat_token(path: Path) -> tuple[int, int, int, int] | None:
     return (int(st.st_dev), int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
 
 
+def _wal_stat_token(path: Path) -> tuple[int, int, int, int] | None:
+    """Ignore missing or 0-byte WAL files created transiently by read-only SQLite opens."""
+    token = _stat_token(path)
+    if token is None or token[2] == 0:
+        return None
+    return token
+
+
 class WebReadIndex:
     """Stat-fingerprinted SQLite + memory LRU cache and single-flight gate for API v2 reads."""
 
@@ -109,7 +117,7 @@ class WebReadIndex:
         events_stat = _stat_token(state_dir / "events.jsonl")
         if db_stat is None or events_stat is None:
             return None
-        wal_stat = _stat_token(state_dir / "state.db-wal")
+        wal_stat = _wal_stat_token(state_dir / "state.db-wal")
         prd_md_stat = _stat_token(state_dir / "prd.md")
         prds_dir = state_dir / "prds"
         prds_stat = _stat_token(prds_dir)

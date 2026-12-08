@@ -781,6 +781,14 @@ class _InboxRepoSliceV2(BaseModel):
     decisions: list[InboxDecisionItemV2]
 
 
+class _InboxSliceError(Exception):
+    """Carry a transient/unavailable repo inbox error past WebReadIndex caching."""
+
+    def __init__(self, error: InboxRepoErrorV2) -> None:
+        super().__init__(error.message)
+        self.error = error
+
+
 def _collect_repo_inbox_slice(
     repo: Repository,
     *,
@@ -792,7 +800,7 @@ def _collect_repo_inbox_slice(
     decisions: list[InboxDecisionItemV2] = []
     prd_docs_to_cache: list[tuple[str, bytes]] = []
     try:
-        with _open_read_backend(repo) as (backend, connection, events_fh, state_dir):
+        with _open_read_backend(repo, snapshot=True) as (backend, connection, events_fh, state_dir):
             all_tasks = backend.list_tasks()
             tasks_by_prd: dict[str, list[Task]] = {}
             for task in all_tasks:
@@ -917,14 +925,30 @@ def build_inbox(
         repo, fp = item
         if read_index is not None and fp is not None:
             slice_key = f"{entry_key}:{int(_native_writer(repo))}"
-            repo_slice, err = _collect_repo_inbox_slice(
-                repo, actor=actor, read_index=read_index, fingerprint=fp
-            )
-            if repo_slice is not None and err is None:
-                read_index.put_bytes(
-                    repo.id, slice_key, fp, repo_slice.model_dump_json().encode("utf-8")
+
+            def _compute_slice_bytes() -> bytes:
+                live_fp = read_index.compute_repo_fingerprint(repo) or fp
+                repo_slice, err = _collect_repo_inbox_slice(
+                    repo, actor=actor, read_index=read_index, fingerprint=live_fp
                 )
-            return repo_slice, err
+                if err is not None:
+                    raise _InboxSliceError(err)
+                if repo_slice is None:
+                    raise _InboxSliceError(
+                        InboxRepoErrorV2(
+                            repository_id=repo.id,
+                            repository_label=repo.label,
+                            code="repository_unavailable",
+                            message="Repository inspection failed.",
+                        )
+                    )
+                return repo_slice.model_dump_json().encode("utf-8")
+
+            try:
+                raw_slice = read_index.get_or_compute(repo, slice_key, _compute_slice_bytes)
+                return _InboxRepoSliceV2.model_validate_json(raw_slice), None
+            except _InboxSliceError as exc:
+                return None, exc.error
         return _collect_repo_inbox_slice(repo, actor=actor)
 
     if len(cold) > 1:
