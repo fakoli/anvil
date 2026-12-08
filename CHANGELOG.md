@@ -6,6 +6,21 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.36] - 2026-12-08
+
+### Added
+
+- Maintain an owner-private web workspace registry (`~/.anvil/web/workspaces.json`, schema `anvil.web.workspaces.v1`) alongside `config.json`, merged via `load_runtime_config()` with `config.json` taking precedence on ID collisions.
+- Automatically enroll non-temporary initialized workspaces into `workspaces.json` during `anvil prd parse` and MCP `parse_prd` (`ANVIL_WEB_AUTO_ENROLL=0` disables auto-enrollment).
+- Add Web UI workspace browser and path-entry controls (`GET /api/v2/filesystem/browse`, `POST /api/v2/repositories/open`, and `POST /api/v2/repositories/{repository_id}/close`, also forwarded over `/hosts/<host_id>/api/v2/...`) with an interactive **Open Anvil Workspace** modal, quick roots, directory filtering, and inline **Close** for web-opened workspaces.
+- Add `WebReadIndex` (`~/.anvil/web/read-cache.sqlite`), a persistent SQLite WAL + in-memory LRU read cache and single-flight coalescer keyed by repository state fingerprints (`state.db`, `state.db-wal`, `events.jsonl`, `prd.md`, and `prds/*.md`) with explicit mutation invalidation.
+- Add `read_attempt_and_preflight()` in `anvil.attempt_view` to inspect attempt history and completion preflight in a single SQLite `query_only_transaction`.
+- Add live auto-refresh enhancements: `FrontierRepoStateV2.state_revision_tag` covering `events.jsonl`, `state.db`/`state.db-wal`, and `workspaces.json`; SSE `hello` + `frontier` subscription; automatic catalog refresh on workspace enrollment/removal; targeted per-repo refreshes; tab visibility catch-up; offline polling fallback; and a titlebar **Live** status pill + **Refresh** button.
+
+### Fixed
+
+- Eliminate multi-second UI click stalls and transient HTTP `503` busy responses by serving warm repository snapshots, PRD documents, task inspections, conflicts, bundles, and per-repo inbox slices from `WebReadIndex`, pre-warming PRD documents during parallelized `build_inbox()`, dropping redundant `captured_snapshot_transaction` copies in `build_repository_snapshot()`, raising `sse_slots` to `12` and `read_request_slots` to `8`, and automatically retrying transient `503` `GET` requests in `AnvilApiClient`.
+
 ## [0.6.35] - 2026-12-08
 
 ### Fixed

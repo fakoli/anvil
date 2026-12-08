@@ -249,6 +249,115 @@ def read_evidence_preflight(
     )
 
 
+def read_attempt_and_preflight(
+    state_dir: str | os.PathLike[str],
+    task_id: str,
+    *,
+    prd_id: str | None = None,
+    limits: AttemptViewLimits | Mapping[str, Any] | None = None,
+    observation_at: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Inspect both attempt view and preflight under a single read transaction."""
+    applied = _limits(limits)
+    try:
+        stored, scope, prd_id = _validate_frontier_identity(
+            task_id, prd_id=prd_id, bundle=False
+        )
+        root = Path(state_dir)
+        with query_only_transaction(root / "state.db", root / "events.jsonl") as (conn, fh):
+            cursor, identity = _preflight_and_cursor(conn, fh, applied)
+            attempt = _finalize_frontier_result(
+                _compose(conn, stored, scope, applied, observation_at),
+                schema_id=SCHEMA_ID,
+                domain=DIGEST_DOMAIN,
+                cursor=cursor,
+                limits=applied,
+            )
+            preflight = _finalize_frontier_result(
+                _compose(conn, stored, scope, applied, observation_at, preflight_root=root),
+                schema_id="anvil.state.evidence-preflight.v1",
+                domain=b"anvil.state.evidence-preflight.v1\0",
+                cursor=cursor,
+                limits=applied,
+            )
+            _verify_event_identity(fh, identity)
+            return attempt, preflight
+    except ProjectSnapshotError:
+        raise
+    except FileNotFoundError:
+        _refuse(ReadErrorCode.state_unavailable, field="state")
+    except SchemaProbeFailed:
+        _refuse(ReadErrorCode.projection_not_converged, field="projection")
+    except SchemaMismatch:
+        _refuse(ReadErrorCode.schema_incompatible, field="schema")
+    except (sqlite3.Error, OSError):
+        _refuse(ReadErrorCode.state_unavailable, field="state")
+    except (CanonicalJsonRefusal, ValidationError, TypeError, ValueError, KeyError, RecursionError):
+        _refuse(ReadErrorCode.invalid_hierarchy, field="projection")
+
+
+def _validate_frontier_identity(
+    task_id: Any, *, prd_id: Any = None, bundle: Any = False
+) -> tuple[str, str, str | None]:
+    if type(bundle) is not bool:
+        _refuse(ReadErrorCode.invalid_request, field="bundle")
+    if type(task_id) is not str or (prd_id is not None and type(prd_id) is not str):
+        _refuse(ReadErrorCode.invalid_identifier, field="identity")
+    if not bundle and ":" in task_id:
+        prefix, local = task_id.split(":", 1)
+        if prd_id is not None and prd_id != prefix:
+            _refuse(ReadErrorCode.missing_target, field="identity")
+        prd_id = prefix
+    else:
+        local = task_id
+    scope = prd_id or "default"
+    if bundle:
+        if not task_id.strip() or len(task_id) > 255 or any(ord(c) < 32 for c in task_id):
+            _refuse(ReadErrorCode.invalid_identifier, field="identity")
+        stored = task_id
+    else:
+        _task_ref(scope, local)
+        stored = local if scope == "default" else f"{scope}:{local}"
+    return stored, scope, prd_id
+
+
+def _preflight_and_cursor(
+    conn: sqlite3.Connection, fh: Any, applied: AttemptViewLimits
+) -> tuple[Any, tuple[int, int, int, int]]:
+    bounded = _BoundedLog(fh, applied)
+    # The shared checker reads DB event material too; preflight it first.
+    _rows(
+        conn,
+        "events",
+        "id, timestamp, actor, action, target_kind, target_id, payload_json",
+        "1",
+        (),
+        applied,
+        preflight_only=True,
+    )
+    return _event_cursor(conn, bounded)
+
+
+def _finalize_frontier_result(
+    result: dict[str, Any],
+    *,
+    schema_id: str,
+    domain: bytes,
+    cursor: Any,
+    limits: AttemptViewLimits,
+) -> dict[str, Any]:
+    result.update(
+        schema_id=schema_id,
+        operation_version=1,
+        event_cursor=cursor.model_dump(mode="json"),
+        applied_limits=asdict(limits),
+    )
+    encoded = _encode(result, limits)
+    result["view_digest"] = "sha256:" + hashlib.sha256(domain + encoded).hexdigest()
+    _encode(result, limits)
+    return result
+
+
 def _read_frontier(
     state_dir,
     task_id,
@@ -266,55 +375,25 @@ def _read_frontier(
     """
     applied = _limits(limits)
     try:
-        if type(bundle) is not bool:
-            _refuse(ReadErrorCode.invalid_request, field="bundle")
-        if type(task_id) is not str or (prd_id is not None and type(prd_id) is not str):
-            _refuse(ReadErrorCode.invalid_identifier, field="identity")
-        if not bundle and ":" in task_id:
-            prefix, local = task_id.split(":", 1)
-            if prd_id is not None and prd_id != prefix:
-                _refuse(ReadErrorCode.missing_target, field="identity")
-            prd_id = prefix
-        else:
-            local = task_id
-        scope = prd_id or "default"
-        if bundle:
-            if not task_id.strip() or len(task_id) > 255 or any(ord(c) < 32 for c in task_id):
-                _refuse(ReadErrorCode.invalid_identifier, field="identity")
-            stored = task_id
-        else:
-            _task_ref(scope, local)
-            stored = local if scope == "default" else f"{scope}:{local}"
+        stored, scope, prd_id = _validate_frontier_identity(
+            task_id, prd_id=prd_id, bundle=bundle
+        )
         root = Path(state_dir)
         with query_only_transaction(root / "state.db", root / "events.jsonl") as (conn, fh):
-            bounded = _BoundedLog(fh, applied)
-            # The shared checker reads DB event material too; preflight it first.
-            _rows(
-                conn,
-                "events",
-                "id, timestamp, actor, action, target_kind, target_id, payload_json",
-                "1",
-                (),
-                applied,
-                preflight_only=True,
-            )
-            cursor, identity = _event_cursor(conn, bounded)
+            cursor, identity = _preflight_and_cursor(conn, fh, applied)
             if bundle:
                 result = _compose_bundle(conn, stored, prd_id, applied, observation_at)
             elif preflight:
                 result = _compose(conn, stored, scope, applied, observation_at, preflight_root=root)
             else:
                 result = _compose(conn, stored, scope, applied, observation_at)
-            result.update(
+            result = _finalize_frontier_result(
+                result,
                 schema_id="anvil.state.evidence-preflight.v1" if preflight else SCHEMA_ID,
-                operation_version=1,
-                event_cursor=cursor.model_dump(mode="json"),
-                applied_limits=asdict(applied),
+                domain=b"anvil.state.evidence-preflight.v1\0" if preflight else DIGEST_DOMAIN,
+                cursor=cursor,
+                limits=applied,
             )
-            encoded = _encode(result, applied)
-            domain = b"anvil.state.evidence-preflight.v1\0" if preflight else DIGEST_DOMAIN
-            result["view_digest"] = "sha256:" + hashlib.sha256(domain + encoded).hexdigest()
-            _encode(result, applied)
             _verify_event_identity(fh, identity)
             return result
     except ProjectSnapshotError:

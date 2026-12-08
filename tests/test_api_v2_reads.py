@@ -866,10 +866,10 @@ def test_v2_sse_origin_host_frontier_and_capacity(multi_repo_v2_env: dict[str, A
 
         time.sleep(0.15)
 
-        # SSE slot limit (4) returns 503 on 5th connection while REST endpoints remain 200
+        # SSE slot limit (12) returns 503 on 13th connection while REST endpoints remain 200
         open_sockets: list[socket.socket] = []
         try:
-            for _ in range(4):
+            for _ in range(12):
                 s = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
                 s.sendall(
                     (
@@ -884,10 +884,10 @@ def test_v2_sse_origin_host_frontier_and_capacity(multi_repo_v2_env: dict[str, A
                     b.extend(chunk)
                 open_sockets.append(s)
 
-            # 5th SSE stream gets 503 too_many_connections
-            status5, err5 = _http_get(server, "/api/v2/events")
-            assert status5 == 503
-            assert err5["error"]["code"] == "too_many_connections"
+            # 13th SSE stream gets 503 too_many_connections
+            status13, err13 = _http_get(server, "/api/v2/events")
+            assert status13 == 503
+            assert err13["error"]["code"] == "too_many_connections"
 
             # Normal REST requests are not starved and SSE does not consume HTTP request_slots
             acquired_slots = 0
@@ -968,7 +968,7 @@ def test_v2_refusal_sanitization_legacy_prd_custom_reader_and_sse_cache(
                 ReadErrorV1(code=ReadErrorCode.projection_not_converged, field="projection")
             )
 
-        monkeypatch.setattr(api_reads, "read_attempt_view", _boom_attempt)
+        monkeypatch.setattr(api_reads, "read_attempt_and_preflight", _boom_attempt)
         status_refusal, err_refusal = _http_get(
             server, f"/api/v2/repositories/{repo_a.id}/tasks/default/T002/inspection"
         )
@@ -1805,7 +1805,7 @@ def test_build_task_inspection_degrades_gracefully_on_attempt_limit_exceeded(
 
     monkeypatch.setattr(
         api_reads,
-        "read_attempt_view",
+        "read_attempt_and_preflight",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AttemptViewError(
                 AttemptViewRefusal(code=ReadErrorCode.limit_exceeded, field="max_event_log_bytes")
@@ -1822,7 +1822,7 @@ def test_build_task_inspection_degrades_gracefully_on_attempt_limit_exceeded(
 
     monkeypatch.setattr(
         api_reads,
-        "read_attempt_view",
+        "read_attempt_and_preflight",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             ProjectSnapshotError(
                 ReadErrorV1(code=ReadErrorCode.projection_not_converged, field="projection")
@@ -1833,3 +1833,175 @@ def test_build_task_inspection_degrades_gracefully_on_attempt_limit_exceeded(
         api_reads.build_task_inspection(repo_a, "default", "T002", allow_writes=False, actor="human")
     assert exc_info.value.status_code == 502
     assert exc_info.value.code == "projection_not_converged"
+
+
+def test_filesystem_browse_endpoint_and_read_only_guard(
+    multi_repo_v2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    config_path = multi_repo_v2_env["config_path"]
+    repo_a = multi_repo_v2_env["repo_a"]
+    browse_root = tmp_path / "browse-root"
+    sub_anvil = browse_root / "proj-unopened"
+    sub_plain = browse_root / "plain-folder"
+    _init_git_repo(sub_anvil)
+    sub_plain.mkdir(parents=True)
+    sub_state = _resolve_state_dir(sub_anvil)
+    sub_state.mkdir(parents=True, exist_ok=True)
+    sub_backend = _new_backend(sub_state, sub_anvil, FrozenClock(datetime(2026, 12, 8, 12, 0, tzinfo=UTC)))
+    _seed_project(sub_backend, "proj-unopened", "Unopened Project")
+    sub_backend.close()
+
+    with _running_v2_server(config_path, allow_writes=False) as ro_server:
+        st_ro, body_ro = _http_get(ro_server, f"/api/v2/filesystem/browse?path={browse_root}")
+        assert st_ro == 403
+        assert body_ro["error"]["code"] == "writes_disabled"
+
+    with _running_v2_server(config_path, allow_writes=True, actor="fakoli") as rw_server:
+        st_ok, body_ok = _http_get(rw_server, f"/api/v2/filesystem/browse?path={browse_root}")
+        assert st_ok == 200
+        assert Path(body_ok["current_path"]) == browse_root.resolve()
+        by_name = {entry["name"]: entry for entry in body_ok["entries"]}
+        assert by_name["proj-unopened"]["has_anvil_state"] is True
+        assert by_name["proj-unopened"]["already_open"] is False
+        assert by_name["plain-folder"]["has_anvil_state"] is False
+
+        # Opened repo parent directory marks repo_a as already_open
+        repo_parent = Path(repo_a.root).parent
+        st_parent, body_parent = _http_get(
+            rw_server, f"/api/v2/filesystem/browse?path={repo_parent}"
+        )
+        assert st_parent == 200
+        opened_entry = next(
+            e for e in body_parent["entries"] if e["name"] == Path(repo_a.root).name
+        )
+        assert opened_entry["has_anvil_state"] is True
+        assert opened_entry["already_open"] is True
+
+        st_missing, body_missing = _http_get(
+            rw_server, f"/api/v2/filesystem/browse?path={tmp_path / 'does-not-exist'}"
+        )
+        assert st_missing == 404
+        assert body_missing["error"]["code"] == "path_not_found"
+
+
+def test_web_read_index_caching_invalidation_persistence_and_single_flight(
+    multi_repo_v2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from anvil.api.cache import WebReadIndex
+
+    repo_a = multi_repo_v2_env["repo_a"]
+    cache_path = tmp_path / "read-cache.sqlite"
+    idx1 = WebReadIndex(cache_path)
+    try:
+        config = web.load_runtime_config(multi_repo_v2_env["config_path"])
+
+        # 1. Cold build_inbox pre-warms inbox_slice AND prd:{prd_id} into persistent index
+        inbox1 = api_reads.build_inbox(config, actor="human", read_index=idx1)
+        assert inbox1.summary.repositories_ok == 2
+
+        fp = idx1.compute_repo_fingerprint(repo_a)
+        assert fp is not None
+        assert idx1.get_bytes(repo_a.id, "prd:default", fp) is not None
+        assert idx1.get_bytes(repo_a.id, "prd:ui", fp) is not None
+
+        # Warm build_inbox must NOT touch _open_read_backend for cached repos
+        monkeypatch.setattr(
+            api_reads,
+            "_open_read_backend",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                AssertionError("Warm inbox should use read_index without opening state.db")
+            ),
+        )
+        # Keep only healthy repos so the broken repo_c isn't retried
+        healthy_cfg = config.model_copy(
+            update={"repositories": [r for r in config.repositories if r.id != multi_repo_v2_env["repo_c"].id]}
+        )
+        inbox2 = api_reads.build_inbox(healthy_cfg, actor="human", read_index=idx1)
+        assert inbox2.summary.repositories_ok == 2
+
+        # 2. Single-flight coalescing invokes compute ONCE for concurrent cold misses
+        calls = 0
+        barrier = threading.Barrier(3)
+
+        def slow_compute() -> bytes:
+            nonlocal calls
+            calls += 1
+            time.sleep(0.05)
+            return b'{"coalesced":true}'
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        def worker() -> bytes:
+            barrier.wait(timeout=5)
+            return idx1.get_or_compute(repo_a, "test:singleflight", slow_compute)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            results = list(pool.map(lambda _: worker(), range(3)))
+        assert results == [b'{"coalesced":true}'] * 3
+        assert calls == 1
+    finally:
+        idx1.close()
+
+    # 3. Persistent SQLite index serves hits across server restarts when fingerprint matches
+    idx2 = WebReadIndex(cache_path)
+    try:
+        recomputed = False
+
+        def fail_compute() -> bytes:
+            nonlocal recomputed
+            recomputed = True
+            return b'{"recomputed":true}'
+
+        loaded = idx2.get_or_compute(repo_a, "test:singleflight", fail_compute)
+        assert loaded == b'{"coalesced":true}'
+        assert recomputed is False
+
+        # Non-native external reader repos bypass cache cleanly
+        ext_repo = repo_a.model_copy(update={"reader_argv": [sys.executable, "-c", "print(1)"]})
+        assert idx2.compute_repo_fingerprint(ext_repo) is None
+
+        # Explicit invalidation clears cached entries for that repo
+        idx2.invalidate_repo(repo_a.id)
+        recomputed_after = idx2.get_or_compute(
+            repo_a, "test:singleflight", lambda: b'{"recomputed":true}'
+        )
+        assert recomputed_after == b'{"recomputed":true}'
+    finally:
+        idx2.close()
+
+
+def test_frontier_tracker_detects_state_revision_tag_and_workspace_changes(
+    multi_repo_v2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    config_path = multi_repo_v2_env["config_path"]
+    repo_a = multi_repo_v2_env["repo_a"]
+    tracker = api_sse.FrontierTracker(config_path)
+    initial = tracker.snapshot()
+    state_a = next(r for r in initial.repositories if r.repository_id == repo_a.id)
+    assert state_a.available is True
+    assert state_a.state_revision_tag is not None
+    assert tracker.poll() is None
+
+    # Adding a workspace entry triggers poll() immediately
+    extra_root = tmp_path / "extra-ws"
+    _init_git_repo(extra_root)
+    extra_state = _resolve_state_dir(extra_root)
+    extra_state.mkdir(parents=True, exist_ok=True)
+    extra_backend = _new_backend(extra_state, extra_root, FrozenClock(datetime(2026, 12, 8, 12, 0, tzinfo=UTC)))
+    _seed_project(extra_backend, "extra-ws", "Extra WS")
+    extra_backend.close()
+    extra_repo, _ = web.upsert_web_workspace(
+        config_path,
+        root=extra_root,
+        project_id="extra-ws",
+        label="Extra WS",
+        schema_version=get_schema_version(),
+        source="web_ui",
+    )
+    changed = tracker.poll()
+    assert changed is not None
+    assert any(r.repository_id == extra_repo.id for r in changed.repositories)
+    assert web.remove_web_workspace(config_path, extra_repo.id) == "closed"
+    changed_after_close = tracker.poll()
+    assert changed_after_close is not None
+    assert all(r.repository_id != extra_repo.id for r in changed_after_close.repositories)

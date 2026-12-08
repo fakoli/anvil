@@ -49,6 +49,8 @@ MAX_REVISION_BYTES = 524_288
 PREVIEW_LIFETIME_SECONDS = 300
 _READER_SLOTS = threading.BoundedSemaphore(4)
 _WRITER_SLOTS = threading.BoundedSemaphore(2)
+_WORKSPACES_LOCK = threading.Lock()
+_MAX_WORKSPACES = 64
 
 
 class WebError(ValueError):
@@ -206,10 +208,43 @@ class Repository(BaseModel):
         return root
 
 
+class WebWorkspaceEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, validate_assignment=True)
+    id: str = Field(pattern=r"^[0-9a-f]{24}$")
+    label: str = Field(min_length=1, max_length=256)
+    root: str = Field(min_length=1, max_length=4096)
+    project_id: str = Field(min_length=1, max_length=128)
+    expected_schema_version: int = Field(ge=1)
+    source: Literal["web_ui", "auto_prd"] = "web_ui"
+    added_at: str | None = Field(default=None, max_length=64)
+
+    @field_validator("root")
+    @classmethod
+    def validate_root(cls, root: str) -> str:
+        if not Path(root).is_absolute() or "\0" in root:
+            raise ValueError("Workspace root must be an absolute path")
+        return root
+
+
+class WebWorkspacesState(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    schema_id: Literal["anvil.web.workspaces.v1"] = "anvil.web.workspaces.v1"
+    repositories: list[WebWorkspaceEntry] = Field(default_factory=list, max_length=_MAX_WORKSPACES)
+
+    @field_validator("repositories")
+    @classmethod
+    def validate_repositories(
+        cls, repositories: list[WebWorkspaceEntry]
+    ) -> list[WebWorkspaceEntry]:
+        if len({repository.id for repository in repositories}) != len(repositories):
+            raise ValueError("Workspace identifiers must be unique")
+        return repositories
+
+
 class WebConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     schema_id: Literal["anvil.web.config.v1"] = "anvil.web.config.v1"
-    repositories: list[Repository] = Field(default_factory=list, max_length=16)
+    repositories: list[Repository] = Field(default_factory=list, max_length=_MAX_WORKSPACES)
     allowed_https_origins: list[str] = Field(default_factory=list, max_length=4)
     remote_hosts: list[RemoteHost] = Field(default_factory=list, max_length=16)
     port: int = Field(default=8780, ge=1, le=65535)
@@ -276,6 +311,215 @@ def save_config(path: Path, config: WebConfig) -> None:
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def workspaces_path(config_path: Path) -> Path:
+    """Return the companion web-managed workspaces registry next to config.json."""
+    return config_path.parent / "workspaces.json"
+
+
+def _atomic_write_json(path: Path, payload: bytes, *, symlink_error: str) -> None:
+    if len(payload) > MAX_CONFIG_BYTES:
+        raise WebError("config_limit", "Web workspaces state exceeds its 64 KiB limit")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_symlink():
+        raise WebError("invalid_config", symlink_error)
+    descriptor, temporary = tempfile.mkstemp(prefix=".workspaces-", dir=path.parent)
+    try:
+        if os.name == "posix":
+            os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def load_workspaces(config_path: Path) -> WebWorkspacesState:
+    """Load owner-private web-opened / auto-enrolled workspaces from workspaces.json."""
+    path = workspaces_path(config_path)
+    if path.is_symlink():
+        raise WebError("invalid_config", "Web workspaces state must not be a symlink")
+    if not path.exists():
+        return WebWorkspacesState()
+    try:
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or (os.name == "posix" and st.st_mode & 0o022):
+            raise WebError(
+                "invalid_config",
+                "Web workspaces state must be a regular file without group or public write access",
+            )
+        with path.open("rb") as handle:
+            data = handle.read(MAX_CONFIG_BYTES + 1)
+        if len(data) > MAX_CONFIG_BYTES:
+            raise WebError("config_limit", "Web workspaces state exceeds its 64 KiB limit")
+        return WebWorkspacesState.model_validate_json(data)
+    except (OSError, ValidationError, ValueError) as error:
+        if isinstance(error, WebError):
+            raise
+        raise WebError(
+            "invalid_config", "Web workspaces state is invalid or unavailable"
+        ) from error
+
+
+def save_workspaces(config_path: Path, state: WebWorkspacesState) -> None:
+    """Atomically write validated workspaces.json with owner-only permissions."""
+    validated = WebWorkspacesState.model_validate(state.model_dump())
+    payload = validated.model_dump_json(indent=2).encode("utf-8")
+    _atomic_write_json(
+        workspaces_path(config_path),
+        payload,
+        symlink_error="Refusing to replace a symlinked web workspaces state",
+    )
+
+
+def _runtime_repository_from_workspace(entry: WebWorkspaceEntry) -> Repository:
+    return Repository(
+        id=entry.id,
+        label=entry.label,
+        root=entry.root,
+        project_id=entry.project_id,
+        reader_argv=[sys.executable, "-I", "-m", "anvil.cli", "project", "snapshot", "--json"],
+        reader_label="Anvil Web workspace runtime",
+        expected_schema_version=entry.expected_schema_version,
+    )
+
+
+def workspace_sources(config_path: Path) -> dict[str, Literal["config", "web_ui", "auto_prd"]]:
+    """Return provenance source ('config', 'web_ui', or 'auto_prd') per enrolled repo ID."""
+    cfg = load_config(config_path)
+    sources: dict[str, Literal["config", "web_ui", "auto_prd"]] = {
+        repo.id: "config" for repo in cfg.repositories
+    }
+    try:
+        ws = load_workspaces(config_path)
+    except WebError:
+        ws = WebWorkspacesState()
+    for entry in ws.repositories:
+        sources.setdefault(entry.id, entry.source)
+    return sources
+
+
+def load_runtime_config(config_path: Path) -> WebConfig:
+    """Merge config.json with web-maintained workspaces.json (config.json entries win)."""
+    cfg = load_config(config_path)
+    ws = load_workspaces(config_path)
+    seen = {repo.id for repo in cfg.repositories}
+    merged = list(cfg.repositories)
+    for entry in ws.repositories:
+        if entry.id in seen or len(merged) >= _MAX_WORKSPACES:
+            continue
+        merged.append(_runtime_repository_from_workspace(entry))
+        seen.add(entry.id)
+    return cfg.model_copy(update={"repositories": merged})
+
+
+def upsert_web_workspace(
+    config_path: Path,
+    *,
+    root: Path,
+    project_id: str,
+    label: str | None = None,
+    schema_version: int,
+    source: Literal["web_ui", "auto_prd"] = "web_ui",
+) -> tuple[Repository, Literal["opened", "already_open"]]:
+    """Persist a workspace entry in workspaces.json unless already present in config/workspaces."""
+    resolved_root = root.expanduser().resolve()
+    repo_id = hashlib.sha256(str(resolved_root).encode()).hexdigest()[:24]
+    clean_label = (label or resolved_root.name or project_id or repo_id).strip()[:256]
+    with _WORKSPACES_LOCK:
+        cfg = load_config(config_path)
+        for existing in cfg.repositories:
+            if existing.id == repo_id:
+                return existing, "already_open"
+        ws = load_workspaces(config_path)
+        for existing_ws in ws.repositories:
+            if existing_ws.id == repo_id:
+                return _runtime_repository_from_workspace(existing_ws), "already_open"
+        if len(ws.repositories) >= _MAX_WORKSPACES:
+            raise WebError("config_limit", "Maximum opened workspaces limit reached.")
+        entry = WebWorkspaceEntry(
+            id=repo_id,
+            label=clean_label or repo_id,
+            root=str(resolved_root),
+            project_id=project_id,
+            expected_schema_version=schema_version,
+            source=source,
+            added_at=datetime.now(UTC).isoformat(),
+        )
+        ws.repositories = [*ws.repositories, entry]
+        save_workspaces(config_path, ws)
+        return _runtime_repository_from_workspace(entry), "opened"
+
+
+def remove_web_workspace(
+    config_path: Path, repository_id: str
+) -> Literal["closed", "config_managed", "not_found"]:
+    """Remove a workspace entry from workspaces.json while preserving config.json entries."""
+    with _WORKSPACES_LOCK:
+        cfg = load_config(config_path)
+        if any(item.id == repository_id for item in cfg.repositories):
+            return "config_managed"
+        ws = load_workspaces(config_path)
+        remaining = [item for item in ws.repositories if item.id != repository_id]
+        if len(remaining) == len(ws.repositories):
+            return "not_found"
+        ws.repositories = remaining
+        save_workspaces(config_path, ws)
+        return "closed"
+
+
+def _is_temp_workspace_path(resolved_root: Path) -> bool:
+    temp_candidates = [Path(tempfile.gettempdir())]
+    for fixed in ("/tmp", "/private/tmp", "/var/folders"):
+        p = Path(fixed)
+        if p.exists():
+            temp_candidates.append(p)
+    for base in temp_candidates:
+        try:
+            resolved_base = base.resolve()
+        except OSError:
+            continue
+        if resolved_root == resolved_base or resolved_base in resolved_root.parents:
+            return True
+    return False
+
+
+def auto_enroll_web_workspace(
+    repo_root: Path,
+    *,
+    project_id: str,
+    label: str | None = None,
+    schema_version: int,
+    config_path: Path | None = None,
+) -> bool:
+    """Auto-enroll a real project root into web workspaces.json when a PRD is parsed."""
+    flag = os.environ.get("ANVIL_WEB_AUTO_ENROLL", "").strip().lower()
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    resolved_root = repo_root.expanduser().resolve()
+    if config_path is None:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return False
+        if _is_temp_workspace_path(resolved_root):
+            return False
+        target_config = default_config_path()
+    else:
+        target_config = config_path
+    try:
+        _, action = upsert_web_workspace(
+            target_config,
+            root=resolved_root,
+            project_id=project_id,
+            label=label,
+            schema_version=schema_version,
+            source="auto_prd",
+        )
+        return action == "opened"
+    except (OSError, ValueError, WebError):
+        return False
 
 
 def machine_identity() -> dict[str, str]:
@@ -887,12 +1131,19 @@ class WebHTTPServer(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, config_path: Path | None = None, **kwargs: Any) -> None:
+        from anvil.api.cache import WebReadIndex
+
         self.request_slots = threading.BoundedSemaphore(8)
-        self.sse_slots = threading.BoundedSemaphore(4)
+        self.sse_slots = threading.BoundedSemaphore(12)
         self.shutdown_event = threading.Event()
         self.sse_poll_interval: float = 0.25
         self.score_jobs: Any = None
+        self.read_index: Any = (
+            WebReadIndex(config_path.parent / "read-cache.sqlite")
+            if config_path is not None
+            else None
+        )
         self._request_slot_state = threading.local()
         self._activity_lock = threading.Lock()
         self._activity_logs: deque[dict[str, Any]] = deque(maxlen=128)
@@ -944,7 +1195,12 @@ class WebHTTPServer(ThreadingHTTPServer):
 
     def server_close(self) -> None:
         self.shutdown_event.set()
-        super().server_close()
+        try:
+            read_index = getattr(self, "read_index", None)
+            if read_index is not None:
+                read_index.close()
+        finally:
+            super().server_close()
 
     def process_request(self, request: Any, client_address: Any) -> None:
         if not self.request_slots.acquire(blocking=False):
@@ -1019,7 +1275,7 @@ def make_server(
     preview_lock = threading.Lock()
     reads: dict[str, Future[dict[str, Any]]] = {}
     read_lock = threading.Lock()
-    read_request_slots = threading.BoundedSemaphore(4)
+    read_request_slots = threading.BoundedSemaphore(8)
 
     def retain_inspection(repository: Repository, binding: dict[str, Any]) -> str:
         inspection_id = secrets.token_urlsafe(32)
@@ -1145,7 +1401,7 @@ def make_server(
             repository = next(
                 (
                     item
-                    for item in load_config(config_path).repositories
+                    for item in load_runtime_config(config_path).repositories
                     if item.id == repository_id
                 ),
                 None,
@@ -1179,6 +1435,7 @@ def make_server(
                         actor=actor,
                         shared_read=shared_read,
                         csrf_token=csrf_token,
+                        read_index=getattr(self.server, "read_index", None),
                     )
                     return
                 if self.path == "/":
@@ -1197,7 +1454,7 @@ def make_server(
                         return
                     body, content_type = asset.read_bytes(), mime
                 elif self.path == "/api/catalog":
-                    data = catalog(load_config(config_path))
+                    data = catalog(load_runtime_config(config_path))
                     data.update(
                         csrf_token=csrf_token,
                         workflow={
@@ -1439,6 +1696,7 @@ def make_server(
                     inspection_binding=inspection_binding,
                     score_jobs=self.server.score_jobs,
                     score_worker=score_worker,
+                    read_index=getattr(self.server, "read_index", None),
                 )
                 repo_match = re.match(r"^/api/v2/repositories/([0-9a-f]{24})/", request_path)
                 self.server.record_activity(
@@ -1602,7 +1860,11 @@ def make_server(
             except WebError as error:
                 self._refuse(error, mutation=True)
 
-    server = WebHTTPServer(("127.0.0.1", config.port if port is None else port), Handler)
+    server = WebHTTPServer(
+        ("127.0.0.1", config.port if port is None else port),
+        Handler,
+        config_path=config_path,
+    )
     server.sse_poll_interval = sse_poll_interval
     server.score_jobs = ScoreJobManager(shutdown_event=server.shutdown_event)
     server.record_activity(

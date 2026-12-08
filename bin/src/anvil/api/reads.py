@@ -13,18 +13,16 @@ import stat as stat_mod
 import subprocess
 import threading
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from anvil import __version__ as ANVIL_VERSION
-from anvil.attempt_view import (
-    read_attempt_view,
-    read_evidence_preflight,
-)
+from anvil.attempt_view import read_attempt_and_preflight
 from anvil.bundles.execution import build_bundle_execution_plan
 from anvil.cli._helpers import PrdSourceIngestError, prd_source_path, resolve_enrolled_state_dir
 from anvil.cli.merge_check import (
@@ -57,6 +55,7 @@ from anvil.project_snapshot import (
     captured_snapshot_transaction,
 )
 from anvil.redaction import redact_secrets
+from anvil.state.backend import SchemaMismatch, SchemaProbeFailed
 from anvil.state.models import (
     PRD,
     TERMINAL_TASK_STATUSES,
@@ -76,11 +75,13 @@ from anvil.web import (
     WebError,
     _native_writer,
     _validate_snapshot,
+    load_runtime_config,
     machine_identity,
     read_snapshot,
 )
 from anvil.web_actions import ACTION_LABELS
 
+from .cache import WebReadIndex
 from .models import (
     ActiveClaimSummaryV2,
     ApiV2Error,
@@ -90,6 +91,9 @@ from .models import (
     ClaimTelemetryV2,
     ConflictGroupItemV2,
     ConflictsResponseV2,
+    FilesystemBrowseResponseV2,
+    FilesystemEntryV2,
+    FilesystemRootV2,
     GitDiffFileStatV2,
     GitDiffSummaryV2,
     GlobalSettingsResponseV2,
@@ -261,6 +265,18 @@ def _open_read_backend(
                 backend._conn = None  # noqa: SLF001
     except ApiV2Error:
         raise
+    except SchemaProbeFailed as exc:
+        raise ApiV2Error(
+            "busy",
+            "Repository state is temporarily busy; retry shortly.",
+            status_code=503,
+        ) from exc
+    except SchemaMismatch as exc:
+        raise ApiV2Error(
+            "schema_mismatch",
+            "Repository schema version does not match server schema.",
+            status_code=409,
+        ) from exc
     except ProjectSnapshotError as exc:
         raise ApiV2Error(
             getattr(exc.error.code, "value", str(exc.error.code))
@@ -339,6 +355,7 @@ def _repository_summary(
     repository: Repository,
     *,
     allow_writes: bool,
+    source: Literal["config", "web_ui", "auto_prd"] = "config",
 ) -> RepositorySummaryV2:
     native = _native_writer(repository)
     return RepositorySummaryV2(
@@ -348,6 +365,8 @@ def _repository_summary(
         expected_schema_version=repository.expected_schema_version,
         writable=bool(allow_writes and native),
         native_writer=native,
+        source=source,
+        removable=source != "config",
     )
 
 
@@ -717,12 +736,18 @@ def build_catalog(
     allow_writes: bool = False,
     actor: str | None = None,
     csrf_token: str | None = None,
+    sources: dict[str, Literal["config", "web_ui", "auto_prd"]] | None = None,
 ) -> CatalogResponseV2:
     machine = MachineIdentityV2.model_validate(machine_identity())
     return CatalogResponseV2(
         machine=machine,
         repositories=[
-            _repository_summary(repo, allow_writes=allow_writes) for repo in config.repositories
+            _repository_summary(
+                repo,
+                allow_writes=allow_writes,
+                source=(sources or {}).get(repo.id, "config"),
+            )
+            for repo in config.repositories
         ],
         workflow=CatalogWorkflowV2(
             enabled=allow_writes,
@@ -749,95 +774,172 @@ def build_host_directory(config: WebConfig) -> HostDirectoryResponseV2:
     )
 
 
+class _InboxRepoSliceV2(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    tasks: list[InboxTaskItemV2]
+    decisions: list[InboxDecisionItemV2]
+
+
+def _collect_repo_inbox_slice(
+    repo: Repository,
+    *,
+    actor: str,
+    read_index: WebReadIndex | None = None,
+    fingerprint: str | None = None,
+) -> tuple[_InboxRepoSliceV2 | None, InboxRepoErrorV2 | None]:
+    tasks: list[InboxTaskItemV2] = []
+    decisions: list[InboxDecisionItemV2] = []
+    prd_docs_to_cache: list[tuple[str, bytes]] = []
+    try:
+        with _open_read_backend(repo) as (backend, connection, events_fh, state_dir):
+            all_tasks = backend.list_tasks()
+            tasks_by_prd: dict[str, list[Task]] = {}
+            for task in all_tasks:
+                tasks_by_prd.setdefault(task.prd_id, []).append(task)
+                if task.status != TaskStatus.needs_review:
+                    continue
+                latest = backend.get_latest_evidence(task.id)
+                repo_actions = (
+                    _formatted_task_actions(backend, task, actor)
+                    if (actor and _native_writer(repo))
+                    else []
+                )
+                tasks.append(
+                    InboxTaskItemV2(
+                        repository_id=repo.id,
+                        repository_label=repo.label,
+                        project_id=repo.project_id,
+                        prd_id=task.prd_id,
+                        task_id=_local_entity_id(task.id, task.prd_id),
+                        stored_task_id=task.id,
+                        title=task.title,
+                        priority=task.priority.value,
+                        updated_at=task.updated_at.isoformat(),
+                        revision=task.revision,
+                        has_evidence=latest is not None,
+                        actions=repo_actions,
+                    )
+                )
+            prds = backend.list_prds()
+            try:
+                content_map = read_prd_contents_in_transaction(
+                    connection,
+                    events_fh,
+                    [prd.id for prd in prds],
+                )
+            except PrdContentRefusal as exc:
+                content_map = {prd.id: exc for prd in prds}
+        for prd in prds:
+            content_res = content_map.get(prd.id)
+            doc = _collect_prd_projection(
+                prd,
+                tasks_by_prd.get(prd.id, []),
+                state_dir,
+                repository_id=repo.id,
+                raise_on_content_error=False,
+                content_result=content_res,
+            )
+            if (
+                read_index is not None
+                and fingerprint is not None
+                and not (
+                    isinstance(content_res, PrdContentRefusal)
+                    and content_res.error.code.value != "content_unavailable"
+                )
+            ):
+                prd_docs_to_cache.append((f"prd:{prd.id}", doc.model_dump_json().encode("utf-8")))
+            for decision in doc.decisions:
+                decisions.append(
+                    InboxDecisionItemV2(
+                        repository_id=repo.id,
+                        repository_label=repo.label,
+                        project_id=repo.project_id,
+                        prd_id=prd.id,
+                        decision_id=decision.id,
+                        kind=decision.kind,
+                        location=decision.location,
+                        text=decision.text,
+                        suggested_resolution_field=decision.suggested_resolution_field,
+                        prd_ref=decision.prd_ref,
+                    )
+                )
+        repo_slice = _InboxRepoSliceV2(tasks=tasks, decisions=decisions)
+        if read_index is not None and fingerprint is not None:
+            for prd_key, prd_bytes in prd_docs_to_cache:
+                read_index.put_bytes(repo.id, prd_key, fingerprint, prd_bytes)
+        return repo_slice, None
+    except (ApiV2Error, WebError, ValidationError, OSError, sqlite3.Error, ValueError) as exc:
+        code = getattr(exc, "code", "repository_unavailable")
+        return None, InboxRepoErrorV2(
+            repository_id=repo.id,
+            repository_label=repo.label,
+            code=str(code)[:128],
+            message=_sanitize_error_message(
+                str(exc),
+                fallback="Repository inspection failed.",
+                forbidden_paths=(repo.root,),
+            ),
+        )
+
+
 def build_inbox(
     config: WebConfig,
     *,
     actor: str = "",
+    read_index: WebReadIndex | None = None,
 ) -> InboxResponseV2:
     tasks: list[InboxTaskItemV2] = []
     decisions: list[InboxDecisionItemV2] = []
     repo_errors: list[InboxRepoErrorV2] = []
     repos_ok = 0
 
+    entry_key = f"inbox_slice:{actor}"
+    cold: list[tuple[Repository, str | None]] = []
     for repo in config.repositories:
-        try:
-            with _open_read_backend(repo) as (backend, connection, events_fh, state_dir):
-                all_tasks = backend.list_tasks()
-                tasks_by_prd: dict[str, list[Task]] = {}
-                for task in all_tasks:
-                    tasks_by_prd.setdefault(task.prd_id, []).append(task)
-                    if task.status != TaskStatus.needs_review:
-                        continue
-                    latest = backend.get_latest_evidence(task.id)
-                    repo_actions = (
-                        _formatted_task_actions(backend, task, actor)
-                        if (actor and _native_writer(repo))
-                        else []
-                    )
-                    tasks.append(
-                        InboxTaskItemV2(
-                            repository_id=repo.id,
-                            repository_label=repo.label,
-                            project_id=repo.project_id,
-                            prd_id=task.prd_id,
-                            task_id=_local_entity_id(task.id, task.prd_id),
-                            stored_task_id=task.id,
-                            title=task.title,
-                            priority=task.priority.value,
-                            updated_at=task.updated_at.isoformat(),
-                            revision=task.revision,
-                            has_evidence=latest is not None,
-                            actions=repo_actions,
-                        )
-                    )
-                prds = backend.list_prds()
+        fp = read_index.compute_repo_fingerprint(repo) if read_index is not None else None
+        if read_index is not None and fp is not None:
+            cached = read_index.get_bytes(repo.id, f"{entry_key}:{int(_native_writer(repo))}", fp)
+            if cached is not None:
                 try:
-                    content_map = read_prd_contents_in_transaction(
-                        connection,
-                        events_fh,
-                        [prd.id for prd in prds],
-                    )
-                except PrdContentRefusal as exc:
-                    content_map = {prd.id: exc for prd in prds}
-            for prd in prds:
-                doc = _collect_prd_projection(
-                    prd,
-                    tasks_by_prd.get(prd.id, []),
-                    state_dir,
-                    repository_id=repo.id,
-                    raise_on_content_error=False,
-                    content_result=content_map.get(prd.id),
-                )
-                for decision in doc.decisions:
-                    decisions.append(
-                        InboxDecisionItemV2(
-                            repository_id=repo.id,
-                            repository_label=repo.label,
-                            project_id=repo.project_id,
-                            prd_id=prd.id,
-                            decision_id=decision.id,
-                            kind=decision.kind,
-                            location=decision.location,
-                            text=decision.text,
-                            suggested_resolution_field=decision.suggested_resolution_field,
-                            prd_ref=decision.prd_ref,
-                        )
-                    )
-            repos_ok += 1
-        except (ApiV2Error, WebError, ValidationError, OSError, sqlite3.Error, ValueError) as exc:
-            code = getattr(exc, "code", "repository_unavailable")
-            repo_errors.append(
-                InboxRepoErrorV2(
-                    repository_id=repo.id,
-                    repository_label=repo.label,
-                    code=str(code)[:128],
-                    message=_sanitize_error_message(
-                        str(exc),
-                        fallback="Repository inspection failed.",
-                        forbidden_paths=(repo.root,),
-                    ),
-                )
+                    parsed = _InboxRepoSliceV2.model_validate_json(cached)
+                    tasks.extend(parsed.tasks)
+                    decisions.extend(parsed.decisions)
+                    repos_ok += 1
+                    continue
+                except (ValidationError, ValueError):
+                    pass
+        cold.append((repo, fp))
+
+    def _run_cold(
+        item: tuple[Repository, str | None],
+    ) -> tuple[_InboxRepoSliceV2 | None, InboxRepoErrorV2 | None]:
+        repo, fp = item
+        if read_index is not None and fp is not None:
+            slice_key = f"{entry_key}:{int(_native_writer(repo))}"
+            repo_slice, err = _collect_repo_inbox_slice(
+                repo, actor=actor, read_index=read_index, fingerprint=fp
             )
+            if repo_slice is not None and err is None:
+                read_index.put_bytes(
+                    repo.id, slice_key, fp, repo_slice.model_dump_json().encode("utf-8")
+                )
+            return repo_slice, err
+        return _collect_repo_inbox_slice(repo, actor=actor)
+
+    if len(cold) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(cold))) as pool:
+            cold_results = list(pool.map(_run_cold, cold))
+    else:
+        cold_results = [_run_cold(item) for item in cold]
+
+    for repo_slice, err in cold_results:
+        if err is not None:
+            repo_errors.append(err)
+        elif repo_slice is not None:
+            tasks.extend(repo_slice.tasks)
+            decisions.extend(repo_slice.decisions)
+            repos_ok += 1
 
     priority_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     tasks.sort(
@@ -1020,6 +1122,7 @@ def build_repository_snapshot(
     allow_writes: bool = False,
     actor: str | None = None,
     shared_reader: Callable[[Repository, str, dict[str, Any] | None], dict[str, Any]] | None = None,
+    source: Literal["config", "web_ui", "auto_prd"] = "config",
 ) -> RepositorySnapshotResponseV2:
     native = _native_writer(repository)
     try:
@@ -1068,7 +1171,7 @@ def build_repository_snapshot(
     task_editability: dict[str, TaskEditabilityV2] = {}
     claim_telemetry: dict[str, ClaimTelemetryV2] = {}
     try:
-        with _open_read_backend(repository, snapshot=True) as (backend, connection, __, state_dir):
+        with _open_read_backend(repository, snapshot=False) as (backend, connection, __, state_dir):
             tasks = backend.list_tasks()
             tasks_by_id = {task.id: task for task in tasks}
             for task in tasks:
@@ -1121,7 +1224,7 @@ def build_repository_snapshot(
     return RepositorySnapshotResponseV2(
         observed_at=datetime.now(UTC).isoformat(),
         machine=machine,
-        repository=_repository_summary(repository, allow_writes=allow_writes),
+        repository=_repository_summary(repository, allow_writes=allow_writes, source=source),
         snapshot=snapshot,
         task_revisions=task_revisions,
         task_editability=task_editability,
@@ -1207,8 +1310,7 @@ def build_task_inspection(
     forbidden = (repository.root, str(state_dir))
     degraded_reviews: list[dict[str, Any]] | None = None
     try:
-        attempt_view = read_attempt_view(state_dir, local_id, prd_id=prd_id)
-        preflight = read_evidence_preflight(state_dir, local_id, prd_id=prd_id)
+        attempt_view, preflight = read_attempt_and_preflight(state_dir, local_id, prd_id=prd_id)
     except ProjectSnapshotError as exc:
         code = (
             getattr(exc.error.code, "value", str(exc.error.code))
@@ -2449,4 +2551,204 @@ def build_host_diagnostics(
         write_policy=write_policy,
         logs=collected,
         logs_truncated=truncated,
+    )
+
+
+_BROWSE_SKIP_NAMES = frozenset({".git", "node_modules", "__pycache__", ".venv", ".pytest_cache"})
+_BROWSE_MAX_ENTRIES = 200
+
+
+def _fast_probe_workspace_state(dir_path: Path) -> tuple[bool, str | None, str | None]:
+    """Check local .anvil or direct hashed home workspace WITHOUT spawning git."""
+    from anvil.cli._helpers import _workspace_key
+
+    candidates: list[Path] = []
+    local_dir = dir_path / ".anvil"
+    candidates.append(local_dir)
+    direct = Path.home() / ".anvil" / "workspaces" / _workspace_key(dir_path) / ".anvil"
+    if direct != local_dir:
+        candidates.append(direct)
+
+    state_dir: Path | None = None
+    for candidate in candidates:
+        try:
+            if (candidate / "state.db").is_file() and (candidate / "events.jsonl").is_file():
+                state_dir = candidate
+                break
+        except OSError:
+            continue
+    if state_dir is None:
+        return False, None, None
+
+    db_path = state_dir / "state.db"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.2)
+        row = conn.execute("SELECT id, name FROM projects LIMIT 1").fetchone()
+        if row is not None:
+            proj_id = str(row[0]) if row[0] else None
+            proj_name = str(row[1]) if row[1] else proj_id
+            return True, proj_id, proj_name
+    except sqlite3.Error:
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+    return True, None, None
+
+
+def _browse_default_path(config: WebConfig) -> Path:
+    for repo in config.repositories:
+        try:
+            parent = Path(repo.root).expanduser().resolve().parent
+            if parent.is_dir():
+                return parent
+        except OSError:
+            continue
+    return Path.home()
+
+
+def _browse_roots(config: WebConfig) -> list[FilesystemRootV2]:
+    roots: list[FilesystemRootV2] = []
+    seen: set[str] = set()
+
+    def _add(label: str, path_obj: Path) -> None:
+        try:
+            if not path_obj.is_dir():
+                return
+            key = str(path_obj)
+        except OSError:
+            return
+        if key not in seen:
+            seen.add(key)
+            roots.append(FilesystemRootV2(label=label, path=key))
+
+    home = Path.home()
+    _add("Home", home)
+    for repo in config.repositories:
+        try:
+            parent = Path(repo.root).expanduser().resolve().parent
+        except OSError:
+            continue
+        _add(parent.name or str(parent), parent)
+    if os.name == "nt":
+        for drive in ("C:\\", "D:\\"):
+            _add(drive, Path(drive))
+    else:
+        _add("/", Path("/"))
+    return roots
+
+
+def build_filesystem_browse(
+    config_path: Path,
+    raw_path: str | None = None,
+    *,
+    allow_writes: bool,
+) -> FilesystemBrowseResponseV2:
+    """List subdirectories and detected Anvil state under raw_path for Web Open Workspace."""
+    if not allow_writes:
+        raise ApiV2Error(
+            "writes_disabled",
+            "Directory browsing requires a writable controller session (--allow-writes).",
+            status_code=403,
+        )
+    runtime_cfg = load_runtime_config(config_path)
+    open_ids = {repo.id for repo in runtime_cfg.repositories}
+
+    if raw_path is None or not raw_path.strip():
+        target = _browse_default_path(runtime_cfg)
+    else:
+        if "\0" in raw_path:
+            raise ApiV2Error("invalid_path", "Directory path contains null bytes.", status_code=400)
+        expanded = Path(raw_path.strip()).expanduser()
+        if not expanded.is_absolute():
+            raise ApiV2Error(
+                "invalid_path",
+                "Directory path must be absolute.",
+                status_code=400,
+            )
+        target = expanded
+    try:
+        target = target.resolve()
+    except OSError as exc:
+        raise ApiV2Error(
+            "path_not_found", f"Unable to resolve path: {exc}", status_code=404
+        ) from exc
+    if not target.exists():
+        raise ApiV2Error("path_not_found", f"Directory does not exist: {target}", status_code=404)
+    if not target.is_dir():
+        raise ApiV2Error("not_a_directory", f"Path is not a directory: {target}", status_code=400)
+
+    current_has_anvil, current_pid, current_pname = _fast_probe_workspace_state(target)
+    current_id = hashlib.sha256(str(target).encode()).hexdigest()[:24]
+
+    raw_entries: list[FilesystemEntryV2] = []
+    truncated = False
+    try:
+        with os.scandir(target) as it:
+            subdirs: list[os.DirEntry[str]] = []
+            for entry in it:
+                name = entry.name
+                if name in _BROWSE_SKIP_NAMES:
+                    continue
+                if name.startswith(".") and name != ".anvil":
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=True):
+                        subdirs.append(entry)
+                except OSError:
+                    continue
+    except PermissionError as exc:
+        raise ApiV2Error(
+            "permission_denied",
+            f"Permission denied listing directory: {target}",
+            status_code=403,
+        ) from exc
+    except OSError as exc:
+        raise ApiV2Error(
+            "browse_failed", f"Unable to list directory: {exc}", status_code=500
+        ) from exc
+
+    subdirs.sort(key=lambda e: e.name.lower())
+    for entry in subdirs:
+        if len(raw_entries) >= _BROWSE_MAX_ENTRIES:
+            truncated = True
+            break
+        entry_path = Path(entry.path)
+        try:
+            resolved_entry = entry_path.resolve()
+        except OSError:
+            resolved_entry = entry_path
+        has_anvil, proj_id, proj_name = _fast_probe_workspace_state(resolved_entry)
+        is_git = False
+        try:
+            git_marker = resolved_entry / ".git"
+            is_git = git_marker.exists()
+        except OSError:
+            is_git = False
+        entry_repo_id = hashlib.sha256(str(resolved_entry).encode()).hexdigest()[:24]
+        raw_entries.append(
+            FilesystemEntryV2(
+                name=entry.name,
+                path=str(resolved_entry),
+                has_anvil_state=has_anvil,
+                is_git_repo=is_git,
+                project_id=proj_id,
+                project_name=proj_name,
+                already_open=entry_repo_id in open_ids,
+            )
+        )
+
+    raw_entries.sort(key=lambda item: (not item.has_anvil_state, item.name.lower()))
+    parent = str(target.parent) if target.parent != target else None
+    return FilesystemBrowseResponseV2(
+        current_path=str(target),
+        parent_path=parent,
+        roots=_browse_roots(runtime_cfg),
+        entries=raw_entries,
+        entries_truncated=truncated,
+        current_has_anvil_state=current_has_anvil,
+        current_project_id=current_pid,
+        current_project_name=current_pname,
+        current_already_open=current_id in open_ids,
     )

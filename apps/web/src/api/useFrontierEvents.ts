@@ -17,10 +17,12 @@ export interface FrontierEventSourceLike {
   close(): void;
 }
 
+export type FrontierEventType = "hello" | "frontier" | "message";
+
 export interface UseFrontierEventsOptions {
   eventsUrl: string;
   enabled?: boolean;
-  onFrontier?: (event: FrontierEventV2) => void;
+  onFrontier?: (event: FrontierEventV2, meta?: { eventType: FrontierEventType }) => void;
   onScoreJob?: (job: ScoreJobStatusV2) => void;
   createEventSource?: (url: string) => FrontierEventSourceLike;
   baseBackoffMs?: number;
@@ -79,7 +81,7 @@ export function useFrontierEvents({
     let detachActive: (() => void) | null = null;
     let reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
 
-    const handlePayload = (rawData: string) => {
+    const handlePayload = (rawData: string, eventType: FrontierEventType) => {
       if (disposed || !rawData) {
         return;
       }
@@ -90,7 +92,7 @@ export function useFrontierEvents({
         }
         setLastEvent(parsed);
         setLastEventAt(Date.now());
-        onFrontierRef.current?.(parsed);
+        onFrontierRef.current?.(parsed, { eventType });
       } catch {
         // Ignore malformed or heartbeat comments safely.
       }
@@ -106,13 +108,23 @@ export function useFrontierEvents({
         : (new globalThis.EventSource(eventsUrl) as unknown as FrontierEventSourceLike);
       activeSource = source;
 
+      const onNamedHello: EventListener = (evt) => {
+        if (disposed || activeSource !== source) {
+          return;
+        }
+        const messageEvent = evt as MessageEvent<string>;
+        if (typeof messageEvent.data === "string") {
+          handlePayload(messageEvent.data, "hello");
+        }
+      };
+
       const onNamedFrontier: EventListener = (evt) => {
         if (disposed || activeSource !== source) {
           return;
         }
         const messageEvent = evt as MessageEvent<string>;
         if (typeof messageEvent.data === "string") {
-          handlePayload(messageEvent.data);
+          handlePayload(messageEvent.data, "frontier");
         }
       };
 
@@ -140,6 +152,7 @@ export function useFrontierEvents({
           return;
         }
         cleaned = true;
+        target.removeEventListener("hello", onNamedHello);
         target.removeEventListener("frontier", onNamedFrontier);
         target.removeEventListener("score_job", onNamedScoreJob);
         target.onopen = null;
@@ -148,6 +161,7 @@ export function useFrontierEvents({
         target.close();
       };
 
+      source.addEventListener("hello", onNamedHello);
       source.addEventListener("frontier", onNamedFrontier);
       source.addEventListener("score_job", onNamedScoreJob);
 
@@ -165,7 +179,7 @@ export function useFrontierEvents({
           return;
         }
         if (typeof evt.data === "string") {
-          handlePayload(evt.data);
+          handlePayload(evt.data, "message");
         }
       };
 

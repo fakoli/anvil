@@ -22,6 +22,7 @@ import type {
   ExecutionPreviewRequest,
   ExecutionPreviewResponseV2,
   ExecutionStatusResponseV2,
+  FilesystemBrowseResponseV2,
   GlobalSettingsResponseV2,
   HarnessesResponseV2,
   HostDiagnosticsResponseV2,
@@ -39,6 +40,9 @@ import type {
   PrdDocumentResponseV2,
   PrdReviseRequestV2,
   PreviewResponseV2,
+  RepositoryCloseResponseV2,
+  RepositoryOpenRequestV2,
+  RepositoryOpenResponseV2,
   RepositorySnapshotResponseV2,
   ReviewTasksConfirmRequestV2,
   ReviewTasksOutcomeV2,
@@ -176,12 +180,42 @@ export interface AnvilApiClientOptions {
   bearerToken?: string | null;
   fetchImpl?: typeof fetch;
   csrfToken?: string | null;
+  getRetryDelaysMs?: readonly number[];
+}
+
+const DEFAULT_GET_503_RETRY_DELAYS_MS: readonly number[] = [150, 350];
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+      return;
+    }
+    let timer: ReturnType<typeof globalThis.setTimeout>;
+    const onAbort = () => {
+      globalThis.clearTimeout(timer);
+      const abortErr = new Error("Aborted");
+      abortErr.name = "AbortError";
+      reject(abortErr);
+    };
+    timer = globalThis.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export class AnvilApiClient {
   private readonly baseUrl: string;
   private readonly bearerToken: string | null;
   private readonly fetchImpl: typeof fetch;
+  private readonly getRetryDelaysMs: readonly number[];
   private csrfToken: string | null;
 
   constructor(options: AnvilApiClientOptions = {}) {
@@ -207,6 +241,7 @@ export class AnvilApiClient {
     }
 
     this.fetchImpl = options.fetchImpl ?? ((...args) => globalThis.fetch(...args));
+    this.getRetryDelaysMs = options.getRetryDelaysMs ?? DEFAULT_GET_503_RETRY_DELAYS_MS;
     this.csrfToken = options.csrfToken ?? null;
   }
 
@@ -819,6 +854,43 @@ export class AnvilApiClient {
     return this.requestJson<HostDiagnosticsResponseV2>("GET", "/api/v2/host", undefined, options);
   }
 
+  async browseFilesystem(
+    path?: string | null,
+    options?: RequestOptions,
+  ): Promise<FilesystemBrowseResponseV2> {
+    const trimmed = path?.trim();
+    const endpoint =
+      trimmed && trimmed.length > 0
+        ? `/api/v2/filesystem/browse?path=${encodeURIComponent(trimmed)}`
+        : "/api/v2/filesystem/browse";
+    return this.requestJson<FilesystemBrowseResponseV2>("GET", endpoint, undefined, options);
+  }
+
+  async openRepository(
+    body: RepositoryOpenRequestV2,
+    options?: RequestOptions,
+  ): Promise<RepositoryOpenResponseV2> {
+    return this.requestJson<RepositoryOpenResponseV2>(
+      "POST",
+      "/api/v2/repositories/open",
+      body,
+      options,
+    );
+  }
+
+  async closeRepository(
+    repositoryId: string,
+    options?: RequestOptions,
+  ): Promise<RepositoryCloseResponseV2> {
+    const repo = assertValidRepoId(repositoryId);
+    return this.requestJson<RepositoryCloseResponseV2>(
+      "POST",
+      `/api/v2/repositories/${repo}/close`,
+      {},
+      options,
+    );
+  }
+
   async getSettings(options?: RequestOptions): Promise<GlobalSettingsResponseV2> {
     return this.requestJson<GlobalSettingsResponseV2>("GET", "/api/v2/settings", undefined, options);
   }
@@ -878,14 +950,32 @@ export class AnvilApiClient {
       encodedBody = JSON.stringify(body ?? {});
     }
 
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      body: encodedBody,
-      signal: options?.signal,
-      credentials: "same-origin",
-      redirect: "error",
-    });
+    const maxAttempts = method === "GET" ? 1 + this.getRetryDelaysMs.length : 1;
+    let response: Response | null = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method,
+        headers,
+        body: encodedBody,
+        signal: options?.signal,
+        credentials: "same-origin",
+        redirect: "error",
+      });
+      if (
+        method === "GET" &&
+        response.status === 503 &&
+        attempt < maxAttempts - 1 &&
+        !options?.signal?.aborted
+      ) {
+        const delayMs = this.getRetryDelaysMs[attempt] ?? 400;
+        await sleepWithSignal(delayMs, options?.signal);
+        continue;
+      }
+      break;
+    }
+    if (!response) {
+      throw new ApiV2ClientError(503, "http_503", defaultErrorMessageForStatus(503));
+    }
 
     if (
       response.redirected ||

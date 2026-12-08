@@ -19,7 +19,9 @@ import type {
   PrdCreatePreviewRequestV2,
   PrdDocumentResponseV2,
   PrdReviseRequestV2,
+  RepositoryOpenResponseV2,
   RepositorySnapshotResponseV2,
+  RepositorySummaryV2,
   ScoreJobStatusV2,
   ScorePreviewRequestV2,
   TaskInspectionResponseV2,
@@ -45,6 +47,7 @@ import type { HostSaveInput } from "./components/HostManagerModal";
 import { LeftPane } from "./components/LeftPane";
 import { NavigationRail } from "./components/NavigationRail";
 import type { WorkbenchLens } from "./components/NavigationRail";
+import { OpenRepositoryModal } from "./components/OpenRepositoryModal";
 import { PrdEditor } from "./components/PrdEditor";
 import { ReviewInbox } from "./components/ReviewInbox";
 import { ScoreModal } from "./components/ScoreModal";
@@ -181,6 +184,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [scoreModalOpen, setScoreModalOpen] = useState<boolean>(false);
   const [createPrdModalOpen, setCreatePrdModalOpen] = useState<boolean>(false);
+  const [openRepoModalOpen, setOpenRepoModalOpen] = useState<boolean>(false);
   const [scoreJobsByRepoId, setScoreJobsByRepoId] = useState<Record<string, ScoreJobStatusV2[]>>(
     {},
   );
@@ -233,7 +237,15 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   const savingRevisionRef = useRef(false);
   const loadedSnapshotRepoIdRef = useRef<string | null>(null);
   const loadedRightKeyRef = useRef<string | null>(null);
-  const lastFrontierSigRef = useRef<string | null>(null);
+  const lastRepoSigsRef = useRef<Record<string, string> | null>(null);
+  const catalogRepoIdsRef = useRef<string>("");
+  const selectedRepoIdRef = useRef<string | null>(null);
+  selectedRepoIdRef.current = selectedRepoId;
+  catalogRepoIdsRef.current = (catalog?.repositories ?? [])
+    .map((repo) => repo.id)
+    .sort()
+    .join(",");
+  const hiddenAtRef = useRef<number | null>(null);
   const pendingJumpRef = useRef<PendingJump | null>(null);
   const casLatestTaskRef = useRef<TaskInspectionResponseV2 | null>(null);
   const casLatestPrdRef = useRef<PrdDocumentResponseV2 | null>(null);
@@ -729,31 +741,144 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     eventsUrl,
     enabled: catalog !== null,
     createEventSource,
-    onFrontier: (event) => {
+    onFrontier: (event, meta) => {
       setFrontierLog((prev) => [event, ...prev].slice(0, 30));
-      const sig = JSON.stringify(
-        event.repositories.map((repo) => [
-          repo.repository_id,
+      const nextSigs: Record<string, string> = {};
+      for (const repo of event.repositories) {
+        nextSigs[repo.repository_id] = JSON.stringify([
           repo.available,
           repo.event_count ?? null,
           repo.frontier_sha256 ?? null,
           repo.size_bytes ?? null,
-        ]),
-      );
-      const changed = lastFrontierSigRef.current !== sig;
-      lastFrontierSigRef.current = sig;
+          repo.state_revision_tag ?? null,
+        ]);
+      }
+      const incomingIds = event.repositories
+        .map((repo) => repo.repository_id)
+        .sort()
+        .join(",");
+      const catalogChanged =
+        catalogRepoIdsRef.current !== "" && incomingIds !== catalogRepoIdsRef.current;
+
+      const prevSigs = lastRepoSigsRef.current;
+      lastRepoSigsRef.current = nextSigs;
+
+      if (catalogChanged) {
+        const seq = ++bootstrapSeqRef.current;
+        void client
+          .getCatalog()
+          .then((nextCatalog) => {
+            if (seq !== bootstrapSeqRef.current) {
+              return;
+            }
+            setCatalog(nextCatalog);
+            setSelectedRepoId((current) => {
+              if (current && nextCatalog.repositories.some((repo) => repo.id === current)) {
+                return current;
+              }
+              const firstWritable = nextCatalog.repositories.find((repo) => repo.writable);
+              return firstWritable?.id ?? nextCatalog.repositories[0]?.id ?? null;
+            });
+            setRefreshTick((count) => count + 1);
+          })
+          .catch(() => {
+            // Keep running; next tick or manual refresh recovers.
+          });
+        return;
+      }
+
+      if (prevSigs === null) {
+        if (meta?.eventType === "hello") {
+          return;
+        }
+        const activeRepoId = selectedRepoIdRef.current;
+        if (activeRepoId !== null && loadedSnapshotRepoIdRef.current === activeRepoId) {
+          setRefreshTick((count) => count + 1);
+        } else {
+          void refreshInbox();
+        }
+        return;
+      }
+
+      const changedIds: string[] = [];
+      for (const [repoId, sig] of Object.entries(nextSigs)) {
+        if (prevSigs[repoId] !== sig) {
+          changedIds.push(repoId);
+        }
+      }
+      for (const repoId of Object.keys(prevSigs)) {
+        if (!(repoId in nextSigs)) {
+          changedIds.push(repoId);
+        }
+      }
+      if (changedIds.length === 0) {
+        return;
+      }
+
+      const activeRepoId = selectedRepoIdRef.current;
       if (
-        changed &&
-        selectedRepoId !== null &&
-        loadedSnapshotRepoIdRef.current === selectedRepoId
+        activeRepoId !== null &&
+        changedIds.includes(activeRepoId) &&
+        loadedSnapshotRepoIdRef.current === activeRepoId
       ) {
         setRefreshTick((count) => count + 1);
+      } else {
+        void refreshInbox();
       }
     },
     onScoreJob: (job) => {
       upsertScoreJob(job.repository_id, job);
     },
   });
+
+  const handleManualRefresh = useCallback(() => {
+    const seq = ++bootstrapSeqRef.current;
+    void client
+      .getCatalog()
+      .then((nextCatalog) => {
+        if (seq !== bootstrapSeqRef.current) {
+          return;
+        }
+        setCatalog(nextCatalog);
+        setErrors((prev) => (prev.catalog === undefined ? prev : { ...prev, catalog: undefined }));
+      })
+      .catch(() => {
+        // Keep active view visible; refreshTick below also retries snapshot/inbox.
+      });
+    setRefreshTick((count) => count + 1);
+    if (selectedRepoIdRef.current === null) {
+      void refreshInbox();
+    }
+  }, [client, refreshInbox]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      if (hiddenAt !== null && Date.now() - hiddenAt > 3000) {
+        handleManualRefresh();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [handleManualRefresh]);
+
+  useEffect(() => {
+    if (
+      catalog === null ||
+      (frontier.status !== "reconnecting" && frontier.status !== "offline")
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      handleManualRefresh();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [catalog, frontier.status, handleManualRefresh]);
 
   const repositories = catalog?.repositories ?? [];
   const selectedRepo = repositories.find((repo) => repo.id === selectedRepoId) ?? null;
@@ -780,7 +905,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     modalEpochRef.current += 1;
     loadedSnapshotRepoIdRef.current = null;
     loadedRightKeyRef.current = null;
-    lastFrontierSigRef.current = null;
+    lastRepoSigsRef.current = null;
     pendingJumpRef.current = null;
     modalBusyRef.current = false;
     savingRevisionRef.current = false;
@@ -822,6 +947,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     setHostDiagnosticsOpen(false);
     setScoreModalOpen(false);
     setCreatePrdModalOpen(false);
+    setOpenRepoModalOpen(false);
     setLoading(true);
     setSnapshotLoading(false);
     setBundlesLoading(false);
@@ -913,7 +1039,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   );
 
   const resetRepoContext = useCallback(
-    (nextRepoId: string, jump: PendingJump | null) => {
+    (nextRepoId: string | null, jump: PendingJump | null) => {
       pendingJumpRef.current = jump;
       rightSeqRef.current += 1;
       bundlesSeqRef.current += 1;
@@ -929,7 +1055,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       modalBusyRef.current = false;
       savingRevisionRef.current = false;
       setSnapshot(null);
-      setSnapshotLoading(true);
+      setSnapshotLoading(nextRepoId !== null);
       setSelectedPrdId(null);
       setRightMode(null);
       setTaskInspection(null);
@@ -980,6 +1106,73 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
       setActiveLens((lens) => (lens === "inbox" ? "workbench" : lens));
     },
     [selectedRepoId, resetRepoContext],
+  );
+
+  const handleRepositoryOpened = useCallback(
+    async (response: RepositoryOpenResponseV2) => {
+      setOpenRepoModalOpen(false);
+      const seq = ++bootstrapSeqRef.current;
+      try {
+        const nextCatalog = await client.getCatalog();
+        if (seq !== bootstrapSeqRef.current) {
+          return;
+        }
+        setCatalog(nextCatalog);
+        setErrors((prev) =>
+          prev.catalog === undefined ? prev : { ...prev, catalog: undefined },
+        );
+      } catch {
+        setRefreshTick((t) => t + 1);
+      }
+      if (response.repository.id !== selectedRepoId) {
+        resetRepoContext(response.repository.id, null);
+      } else {
+        setRefreshTick((t) => t + 1);
+      }
+      setActiveLens("workbench");
+      setNoticeBanner(
+        response.action === "opened"
+          ? `Opened workspace "${response.repository.label}".`
+          : `Switched to open workspace "${response.repository.label}".`,
+      );
+      void refreshInbox();
+    },
+    [client, selectedRepoId, resetRepoContext, refreshInbox],
+  );
+
+  const handleCloseRepository = useCallback(
+    async (repo: RepositorySummaryV2) => {
+      if (modalBusyRef.current) {
+        return;
+      }
+      try {
+        await client.closeRepository(repo.id);
+        const seq = ++bootstrapSeqRef.current;
+        const nextCatalog = await client.getCatalog();
+        if (seq !== bootstrapSeqRef.current) {
+          return;
+        }
+        setCatalog(nextCatalog);
+        setErrors((prev) =>
+          prev.catalog === undefined ? prev : { ...prev, catalog: undefined },
+        );
+        if (selectedRepoId === repo.id) {
+          const nextFallback =
+            nextCatalog.repositories.find((item) => item.writable)?.id ??
+            nextCatalog.repositories[0]?.id ??
+            null;
+          resetRepoContext(nextFallback, null);
+        }
+        setNoticeBanner(`Closed workspace "${repo.label}" (files kept on disk).`);
+        void refreshInbox();
+      } catch (err) {
+        setErrors((prev) => ({
+          ...prev,
+          catalog: formatError(err, `Failed to close workspace "${repo.label}".`),
+        }));
+      }
+    },
+    [client, selectedRepoId, resetRepoContext, refreshInbox],
   );
 
   const handleSelectPrd = useCallback((prdId: string) => {
@@ -2166,6 +2359,16 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         category: "Overseer",
         onSelect: () => setScoreModalOpen(true),
       },
+      ...(catalog?.workflow.enabled
+        ? [
+            {
+              id: "action-open-workspace",
+              label: "Open Repository / Workspace...",
+              category: "Repository",
+              onSelect: () => setOpenRepoModalOpen(true),
+            },
+          ]
+        : []),
       {
         id: "action-hosts",
         label: "Manage Host Profiles / Switch Host",
@@ -2237,6 +2440,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
   }, [
     resolvedTheme,
     toggleTheme,
+    catalog?.workflow.enabled,
     hostStore.hosts,
     activeHost.id,
     handleSelectHost,
@@ -2497,9 +2701,14 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         inboxPendingCount={pendingCount}
         frontierStatus={frontier.status}
         theme={resolvedTheme}
+        canWrite={Boolean(catalog?.workflow.enabled)}
         onSelectHost={handleSelectHost}
         onOpenHostManager={() => setHostManagerOpen(true)}
         onOpenHostDiagnostics={() => setHostDiagnosticsOpen(true)}
+        onOpenWorkspaceModal={() => setOpenRepoModalOpen(true)}
+        onCloseRepository={(repo) => {
+          void handleCloseRepository(repo);
+        }}
         onSelectInbox={() => {
           previewSeqRef.current += 1;
           setBoardExpanded(false);
@@ -2526,6 +2735,32 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
             </span>
           </div>
           <div className="titlebar-actions">
+            {catalog && (
+              <span
+                className="live-pill"
+                title={`Change watcher status: ${frontier.status}`}
+                aria-label={`Change watcher: ${frontier.status}`}
+              >
+                <span className="frontier-dot" data-status={frontier.status} aria-hidden="true" />
+                <span>
+                  {frontier.status === "connected"
+                    ? "Live"
+                    : frontier.status === "reconnecting"
+                      ? "Reconnecting"
+                      : frontier.status === "offline"
+                        ? "Offline"
+                        : "Connecting"}
+                </span>
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={handleManualRefresh}
+              aria-label="Refresh workbench"
+            >
+              Refresh
+            </button>
             {hostSettings?.llm_provider && (
               <span className="mode-badge" title="Active host harness provider">
                 {hostSettings.llm_provider}
@@ -2667,6 +2902,17 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         onClose={() => setCreatePrdModalOpen(false)}
         onPreviewCreatePrd={(req) => {
           void handleRequestCreatePrd(req);
+        }}
+      />
+
+      <OpenRepositoryModal
+        key={`open-repo-${hostSwitchEpoch}`}
+        open={openRepoModalOpen}
+        client={client}
+        activeHostLabel={activeHost.label}
+        onClose={() => setOpenRepoModalOpen(false)}
+        onOpened={(resp) => {
+          void handleRepositoryOpened(resp);
         }}
       />
     </div>

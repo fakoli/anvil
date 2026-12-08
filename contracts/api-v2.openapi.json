@@ -1328,6 +1328,183 @@
         "title": "ExecutionStatusResponseV2",
         "type": "object"
       },
+      "FilesystemBrowseResponseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "2.0",
+            "default": "2.0",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "current_already_open": {
+            "default": false,
+            "title": "Current Already Open",
+            "type": "boolean"
+          },
+          "current_has_anvil_state": {
+            "default": false,
+            "title": "Current Has Anvil State",
+            "type": "boolean"
+          },
+          "current_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Current Path",
+            "type": "string"
+          },
+          "current_project_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current Project Id"
+          },
+          "current_project_name": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current Project Name"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/FilesystemEntryV2"
+            },
+            "title": "Entries",
+            "type": "array"
+          },
+          "entries_truncated": {
+            "default": false,
+            "title": "Entries Truncated",
+            "type": "boolean"
+          },
+          "parent_path": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Path"
+          },
+          "roots": {
+            "items": {
+              "$ref": "#/components/schemas/FilesystemRootV2"
+            },
+            "title": "Roots",
+            "type": "array"
+          }
+        },
+        "required": [
+          "current_path"
+        ],
+        "title": "FilesystemBrowseResponseV2",
+        "type": "object"
+      },
+      "FilesystemEntryV2": {
+        "additionalProperties": false,
+        "properties": {
+          "already_open": {
+            "default": false,
+            "title": "Already Open",
+            "type": "boolean"
+          },
+          "has_anvil_state": {
+            "default": false,
+            "title": "Has Anvil State",
+            "type": "boolean"
+          },
+          "is_git_repo": {
+            "default": false,
+            "title": "Is Git Repo",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Name"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ],
+        "title": "FilesystemEntryV2",
+        "type": "object"
+      },
+      "FilesystemRootV2": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "path"
+        ],
+        "title": "FilesystemRootV2",
+        "type": "object"
+      },
       "FrontierEventV2": {
         "additionalProperties": false,
         "properties": {
@@ -1405,6 +1582,18 @@
             ],
             "default": null,
             "title": "Size Bytes"
+          },
+          "state_revision_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "State Revision Tag"
           }
         },
         "required": [
@@ -3530,6 +3719,90 @@
         "title": "RemoteHostSummaryV2",
         "type": "object"
       },
+      "RepositoryCloseResponseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "closed",
+            "default": "closed",
+            "title": "Action",
+            "type": "string"
+          },
+          "api_version": {
+            "const": "2.0",
+            "default": "2.0",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "repository_id": {
+            "pattern": "^[0-9a-f]{24}$",
+            "title": "Repository Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository_id"
+        ],
+        "title": "RepositoryCloseResponseV2",
+        "type": "object"
+      },
+      "RepositoryOpenRequestV2": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "root": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Root",
+            "type": "string"
+          }
+        },
+        "required": [
+          "root"
+        ],
+        "title": "RepositoryOpenRequestV2",
+        "type": "object"
+      },
+      "RepositoryOpenResponseV2": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "opened",
+              "already_open"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "api_version": {
+            "const": "2.0",
+            "default": "2.0",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "repository": {
+            "$ref": "#/components/schemas/RepositorySummaryV2"
+          }
+        },
+        "required": [
+          "action",
+          "repository"
+        ],
+        "title": "RepositoryOpenResponseV2",
+        "type": "object"
+      },
       "RepositorySnapshotResponseV2": {
         "additionalProperties": false,
         "properties": {
@@ -3620,6 +3893,21 @@
             "maxLength": 256,
             "minLength": 1,
             "title": "Project Id",
+            "type": "string"
+          },
+          "removable": {
+            "default": false,
+            "title": "Removable",
+            "type": "boolean"
+          },
+          "source": {
+            "default": "config",
+            "enum": [
+              "config",
+              "web_ui",
+              "auto_prd"
+            ],
+            "title": "Source",
             "type": "string"
           },
           "writable": {
@@ -5076,6 +5364,125 @@
         "summary": "Subscribe to bounded SSE event-frontier invalidations across enrolled repositories."
       }
     },
+    "/api/v2/filesystem/browse": {
+      "get": {
+        "operationId": "browseFilesystem",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "maxLength": 2048,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FilesystemBrowseResponseV2"
+                }
+              }
+            },
+            "description": "Directory entries and detected Anvil state metadata."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "summary": "List subdirectories and detected Anvil workspace state for Web Open Repository browsing."
+      }
+    },
     "/api/v2/harnesses": {
       "get": {
         "operationId": "listHarnesses",
@@ -5346,6 +5753,129 @@
           }
         },
         "summary": "Aggregate human review tasks and unresolved PRD decisions across repositories."
+      }
+    },
+    "/api/v2/repositories/open": {
+      "post": {
+        "operationId": "openRepository",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepositoryOpenRequestV2"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryOpenResponseV2"
+                }
+              }
+            },
+            "description": "Workspace opened or already open."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Open and persist an initialized Anvil repository/workspace into web-managed workspaces.json."
       }
     },
     "/api/v2/repositories/{repository_id}/bundles": {
@@ -6306,6 +6836,131 @@
           }
         ],
         "summary": "Create a single-use preview token to claim an execution bundle."
+      }
+    },
+    "/api/v2/repositories/{repository_id}/close": {
+      "post": {
+        "operationId": "closeRepository",
+        "parameters": [
+          {
+            "description": "24-character lowercase hexadecimal catalog repository identifier.",
+            "in": "path",
+            "name": "repository_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{24}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepositoryCloseResponseV2"
+                }
+              }
+            },
+            "description": "Workspace removed from web-opened workspaces."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Invalid request, query, or identifier (JSON ApiV2ErrorEnvelope from API handlers; pre-dispatch malformed HTTP headers or truncated bodies return text/html)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              },
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Origin, CSRF, or read-only repository guard refused request (JSON ApiV2ErrorEnvelope from dispatchers; pre-dispatch Origin or CSRF refusals return text/html)."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository, PRD, task, decision, or bundle not found."
+          },
+          "405": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Writes disabled on read-only server (pre-dispatch HTTP error page)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "CAS conflict, preview expired, or outcome unknown."
+          },
+          "413": {
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Request body exceeds configured limit (pre-dispatch HTTP error page)."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Repository snapshot or projection failed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiV2ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Concurrency limit or stream capacity exceeded (JSON ApiV2ErrorEnvelope from SSE/dispatchers; HTTP request-slot exhaustion returns an empty 503 response)."
+          }
+        },
+        "security": [
+          {
+            "AnvilCsrfHeader": []
+          }
+        ],
+        "summary": "Remove a web-opened or auto-enrolled repository from workspaces.json without touching disk state."
       }
     },
     "/api/v2/repositories/{repository_id}/conflicts": {

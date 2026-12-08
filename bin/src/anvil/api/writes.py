@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import uuid
@@ -20,10 +21,15 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from anvil.actors import ActorIdentityError, canonicalize_new_actor
-from anvil.cli._helpers import PrdSourceIngestError, validate_prd_id
+from anvil.cli._helpers import (
+    PrdSourceIngestError,
+    resolve_enrolled_state_dir,
+    validate_prd_id,
+)
 from anvil.config import _ExactDumper, parse_bounded_yaml
 from anvil.execution import sync_directory
 from anvil.redaction import redact_secrets
+from anvil.state.schema import get_schema_version
 from anvil.web import (
     MAX_OUTPUT_BYTES,
     MAX_REVISION_BYTES,
@@ -35,7 +41,10 @@ from anvil.web import (
     Repository,
     WebError,
     _native_writer,
-    load_config,
+    load_runtime_config,
+    remove_web_workspace,
+    upsert_web_workspace,
+    workspace_sources,
 )
 
 from .models import (
@@ -47,6 +56,9 @@ from .models import (
     LlmReasoningEffortV2,
     LlmTierNameV2,
     PlanOutcomeV2,
+    RepositoryCloseResponseV2,
+    RepositoryOpenRequestV2,
+    RepositoryOpenResponseV2,
     ReviewTasksOutcomeV2,
     SettingsPreviewResponseV2,
     SettingsUpdateOutcomeV2,
@@ -55,6 +67,7 @@ from .reads import (
     _MAX_GLOBAL_CONFIG_BYTES,
     _read_global_config_state,
     _redact_nested,
+    _repository_summary,
     _sanitize_error_message,
     build_global_settings,
     build_prd_document,
@@ -104,6 +117,7 @@ _EXECUTION_META_RE = re.compile(
     r"^/api/v2/repositories/([0-9a-f]{24})/execution/metadata/(preview|confirm)$"
 )
 _SETTINGS_ACTION_RE = re.compile(r"^/api/v2/settings/(preview|confirm)$")
+_REPO_CLOSE_RE = re.compile(r"^/api/v2/repositories/([0-9a-f]{24})/close$")
 
 _SAFE_BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,127}$")
@@ -941,9 +955,11 @@ def dispatch_api_v2_post(
     inspection_binding: Callable[[Repository, str], dict[str, Any]],
     score_jobs: Any = None,
     score_worker: Callable[[Repository, str, dict[str, Any]], dict[str, Any]] | None = None,
+    read_index: Any = None,
 ) -> None:
     """Handle one authenticated, CSRF-verified POST request targeting /api/v2/..."""
     forbidden_paths: tuple[str, ...] = ()
+    mutated_repo_id: str | None = None
     try:
         if query:
             raise ApiV2Error(
@@ -953,11 +969,11 @@ def dispatch_api_v2_post(
             )
 
         def lookup_writable_repo(repository_id: str) -> Repository:
-            nonlocal forbidden_paths
+            nonlocal forbidden_paths, mutated_repo_id
             repo = next(
                 (
                     item
-                    for item in load_config(config_path).repositories
+                    for item in load_runtime_config(config_path).repositories
                     if item.id == repository_id
                 ),
                 None,
@@ -969,6 +985,7 @@ def dispatch_api_v2_post(
                     status_code=404,
                 )
             forbidden_paths = (repo.root,)
+            mutated_repo_id = repo.id
             if not _native_writer(repo):
                 raise WebError(
                     "read_only_repository",
@@ -979,7 +996,131 @@ def dispatch_api_v2_post(
         status_code = 200
         response_bytes: bytes
 
-        if _SETTINGS_ACTION_RE.fullmatch(request_path) is not None:
+        if request_path == "/api/v2/repositories/open":
+            open_req = RepositoryOpenRequestV2.model_validate_json(raw_body)
+            raw_root = open_req.root.strip()
+            if not raw_root or "\0" in raw_root:
+                raise ApiV2Error("invalid_path", "Workspace path is invalid.", status_code=400)
+            expanded_root = Path(raw_root).expanduser()
+            if not expanded_root.is_absolute():
+                raise ApiV2Error(
+                    "invalid_path",
+                    "Workspace path must be absolute.",
+                    status_code=400,
+                )
+            try:
+                resolved_root = expanded_root.resolve()
+            except OSError as exc:
+                raise ApiV2Error(
+                    "path_not_found",
+                    f"Unable to resolve directory: {exc}",
+                    status_code=404,
+                ) from exc
+            if not resolved_root.exists():
+                raise ApiV2Error(
+                    "path_not_found",
+                    f"Directory does not exist: {resolved_root}",
+                    status_code=404,
+                )
+            if not resolved_root.is_dir():
+                raise ApiV2Error(
+                    "not_a_directory",
+                    f"Path is not a directory: {resolved_root}",
+                    status_code=400,
+                )
+
+            try:
+                state_dir = resolve_enrolled_state_dir(resolved_root)
+            except Exception as exc:
+                raise ApiV2Error(
+                    "not_an_anvil_workspace",
+                    "Directory does not belong to an initialized Anvil workspace.",
+                    status_code=400,
+                ) from exc
+            db_path = state_dir / "state.db"
+            events_path = state_dir / "events.jsonl"
+            if not db_path.is_file() or not events_path.is_file():
+                raise ApiV2Error(
+                    "not_an_anvil_workspace",
+                    "Directory is not an initialized Anvil workspace "
+                    "(missing .anvil/state.db or events.jsonl).",
+                    status_code=400,
+                )
+            conn: sqlite3.Connection | None = None
+            try:
+                conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
+                row = conn.execute("SELECT id, name FROM projects LIMIT 1").fetchone()
+                ver_row = conn.execute("PRAGMA user_version").fetchone()
+            except sqlite3.Error as exc:
+                raise ApiV2Error(
+                    "not_an_anvil_workspace",
+                    f"Unable to read Anvil state database: {exc}",
+                    status_code=400,
+                ) from exc
+            finally:
+                if conn is not None:
+                    conn.close()
+            if row is None or not row[0]:
+                raise ApiV2Error(
+                    "not_an_anvil_workspace",
+                    "Anvil state database has no initialized project row.",
+                    status_code=400,
+                )
+            proj_id = str(row[0])
+            proj_name = str(row[1]) if row[1] else proj_id
+            observed_schema = int(ver_row[0]) if ver_row and ver_row[0] else 0
+            expected_schema = int(get_schema_version())
+            if observed_schema != expected_schema:
+                raise ApiV2Error(
+                    "schema_mismatch",
+                    f"Workspace schema version {observed_schema} does not match "
+                    f"server schema {expected_schema}; run anvil migrate state first.",
+                    status_code=409,
+                )
+            repo, open_action = upsert_web_workspace(
+                config_path,
+                root=resolved_root,
+                project_id=proj_id,
+                label=open_req.label or proj_name,
+                schema_version=observed_schema,
+                source="web_ui",
+            )
+            repo_source = workspace_sources(config_path).get(repo.id, "web_ui")
+            mutated_repo_id = repo.id
+            summary = _repository_summary(repo, allow_writes=True, source=repo_source)
+            response_bytes = (
+                RepositoryOpenResponseV2(action=open_action, repository=summary)
+                .model_dump_json()
+                .encode("utf-8")
+            )
+        elif (match := _REPO_CLOSE_RE.fullmatch(request_path)) is not None:
+            if raw_body.strip() and raw_body.strip() != b"{}":
+                raise ApiV2Error(
+                    "invalid_request",
+                    "Repository close endpoint does not accept payload fields.",
+                    status_code=400,
+                )
+            target_repo_id = match[1]
+            mutated_repo_id = target_repo_id
+            outcome = remove_web_workspace(config_path, target_repo_id)
+            if outcome == "config_managed":
+                raise ApiV2Error(
+                    "config_managed_repository",
+                    "Repositories defined in web config.json must be removed via anvil web remove.",
+                    status_code=409,
+                )
+            if outcome == "not_found":
+                raise ApiV2Error(
+                    "repository_not_found",
+                    "Workspace was not found in web-opened workspaces.",
+                    status_code=404,
+                )
+            response_bytes = (
+                RepositoryCloseResponseV2(repository_id=target_repo_id)
+                .model_dump_json()
+                .encode("utf-8")
+            )
+        elif _SETTINGS_ACTION_RE.fullmatch(request_path) is not None:
             phase = request_path.rsplit("/", 1)[-1]
             if phase == "preview":
                 settings_req = SettingsUpdatePreviewRequestV2.model_validate_json(raw_body)
@@ -1792,6 +1933,8 @@ def dispatch_api_v2_post(
                 "API v2 response exceeds its bounded budget.",
                 status_code=502,
             )
+        if read_index is not None and mutated_repo_id is not None:
+            read_index.invalidate_repo(mutated_repo_id)
         _send_json(handler, response_bytes, status=status_code)
     except ValidationError:
         _send_v2_error(

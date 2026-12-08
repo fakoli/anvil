@@ -24,6 +24,7 @@ from anvil.cli._helpers import (
     _require_state_dir,
     _resolve_project_root,
     _resolve_state_dir,
+    auto_enroll_parsed_project,
     canonical_prd_id,
     ingest_prd_source,
     ingest_prd_source_for_id,
@@ -426,12 +427,17 @@ def prd_parse(
         )
         raise typer.Exit(code=1)
 
+    project_id = "project"
+    project_name: str | None = None
     backend = _open_backend(state_dir)
     persistence_action = "parsed"
     effective_status = result.prd.status.value
     try:
         clock = SystemClock()
         project_id = _get_project_id(backend)
+        project = backend.get_project()
+        if project is not None and project.name:
+            project_name = project.name
         stored_prd_id = result.prd.id
         is_default_prd = parse_prd_id in _DEFAULT_PRD_IDS
         try:
@@ -471,6 +477,15 @@ def prd_parse(
                 effective_status = persisted_prd.status.value
     finally:
         backend.close()
+
+    from anvil.state.schema import get_schema_version
+
+    auto_enroll_parsed_project(
+        cwd,
+        project_id=project_id,
+        label=project_name or project_id,
+        schema_version=get_schema_version(),
+    )
 
     verb = {
         "parsed": "Parsed",
