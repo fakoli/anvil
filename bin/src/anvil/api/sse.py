@@ -37,11 +37,19 @@ def _optional_stat_sig(path: Path) -> tuple[int, int, int] | None:
     return (int(st.st_ino), int(st.st_size), int(st.st_mtime_ns))
 
 
+def _wal_stat_sig(path: Path) -> tuple[int, int, int] | None:
+    """Ignore missing or 0-byte WAL files created transiently by read-only SQLite opens."""
+    sig = _optional_stat_sig(path)
+    if sig is None or sig[1] == 0:
+        return None
+    return sig
+
+
 def _state_revision_tag(state_dir: Path) -> str | None:
     parts = (
         _optional_stat_sig(state_dir / "events.jsonl"),
         _optional_stat_sig(state_dir / "state.db"),
-        _optional_stat_sig(state_dir / "state.db-wal"),
+        _wal_stat_sig(state_dir / "state.db-wal"),
     )
     if parts[0] is None and parts[1] is None:
         return None

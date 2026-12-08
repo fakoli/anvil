@@ -40,7 +40,7 @@ The install registers five hooks, wires the MCP server, and makes the five plugi
 
 ```bash
 anvil --version
-# → anvil 0.6.37 (schema 28)
+# → anvil 0.6.38 (schema 28)
 ```
 
 A plugin or source-checkout install shows a `+…` build suffix after the
@@ -438,7 +438,7 @@ if ($status.ok) {
 ```
 
 `anvil --version` identifies the CLI engine and supported schema, for example
-`anvil 0.6.37 (schema 28)`. `schema_version` is that engine schema.
+`anvil 0.6.38 (schema 28)`. `schema_version` is that engine schema.
 `db_schema_version` (shown as `pre_open_database_schema`) is the database stamp
 observed before the backend opens. If the command succeeds with a lower
 pre-open value, that same call completed a supported migration; rerun the

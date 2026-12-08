@@ -31,6 +31,14 @@ fn default_acceptance() -> String {
     "not_granted".to_string()
 }
 
+fn default_repo_source() -> String {
+    "config".to_string()
+}
+
+fn default_close_action() -> String {
+    "closed".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiV2ErrorDetail {
@@ -64,6 +72,85 @@ pub struct RepositorySummaryV2 {
     pub expected_schema_version: u64,
     pub writable: bool,
     pub native_writer: bool,
+    #[serde(default = "default_repo_source")]
+    pub source: String,
+    #[serde(default)]
+    pub removable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesystemRootV2 {
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesystemEntryV2 {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub is_git_repo: bool,
+    #[serde(default)]
+    pub has_anvil_state: bool,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub already_open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FilesystemBrowseResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub current_path: String,
+    #[serde(default)]
+    pub parent_path: Option<String>,
+    #[serde(default)]
+    pub current_has_anvil_state: bool,
+    #[serde(default)]
+    pub current_project_id: Option<String>,
+    #[serde(default)]
+    pub current_project_name: Option<String>,
+    #[serde(default)]
+    pub current_already_open: bool,
+    #[serde(default)]
+    pub roots: Vec<FilesystemRootV2>,
+    #[serde(default)]
+    pub entries: Vec<FilesystemEntryV2>,
+    #[serde(default)]
+    pub entries_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryOpenRequestV2 {
+    pub root: String,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryOpenResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    pub action: String,
+    pub repository: RepositorySummaryV2,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryCloseResponseV2 {
+    #[serde(default = "default_api_version")]
+    pub api_version: String,
+    #[serde(default = "default_close_action")]
+    pub action: String,
+    pub repository_id: String,
 }
 
 fn default_hosts_schema_id() -> String {
@@ -335,6 +422,8 @@ pub struct FrontierRepoStateV2 {
     pub event_count: Option<u64>,
     pub frontier_sha256: Option<String>,
     pub size_bytes: Option<u64>,
+    #[serde(default)]
+    pub state_revision_tag: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

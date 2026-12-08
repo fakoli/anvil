@@ -6,6 +6,14 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.38] - 2026-12-08
+
+### Fixed
+
+- Ignore missing or 0-byte `state.db-wal` files in `WebReadIndex.compute_repo_fingerprint()` and `FrontierTracker._state_revision_tag()` so transient read-only SQLite WAL sidecars never self-invalidate cached repository payloads or emit spurious `frontier` events.
+- Capture short read-only snapshots (`snapshot=True`) in `_collect_repo_inbox_slice()` and coalesce cold per-repo inbox scans through `WebReadIndex.get_or_compute()` (never caching errors), eliminating multi-second `events.jsonl` exclusive lock holds and concurrent `snapshot` contention timeouts.
+- Map `SchemaProbeFailed` and `StateLocked` inside `anvil.web_actions` to retryable `busy` (HTTP 503 for read operations, `outcome_unknown` for dispatches) instead of HTTP 502 `action_failed`, and ignore benign `BrokenPipeError`/`ConnectionResetError` writes when clients abort closed HTTP sockets.
+
 ## [0.6.37] - 2026-12-08
 
 ### Fixed

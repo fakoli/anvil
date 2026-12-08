@@ -160,7 +160,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
 
     // J01: Initial load, live SSE frontier, & Repository dropdown switching (Alpha <-> Beta)
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await expect(page.locator('[data-status="connected"]')).toBeVisible();
+    await expect(page.locator('.frontier-pill [data-status="connected"]')).toBeVisible();
 
     const repoSelect = page.getByLabel("Select repository");
     await expect(repoSelect).toBeVisible();
@@ -326,14 +326,14 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await expect(page.locator(".workbench-shell")).toHaveAttribute("data-theme", nextTheme);
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.locator(".workbench-shell")).toHaveAttribute("data-theme", nextTheme);
-    await expect(page.locator('[data-status="connected"]')).toBeVisible();
+    await expect(page.locator('.frontier-pill [data-status="connected"]')).toBeVisible();
     await expect(page.getByText("Document public math API (updated)")).toBeVisible();
 
     // J10: Live Multi-Client SSE Sync — second page sees mutation made on first page without reload
     const page2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     try {
       await page2.goto("/", { waitUntil: "domcontentloaded" });
-      await expect(page2.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page2.locator('.frontier-pill [data-status="connected"]')).toBeVisible();
       await expect(page2.getByText("Document public math API (updated)")).toBeVisible();
 
       await page.getByRole("button", { name: /T004/i }).first().click();
@@ -476,7 +476,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
 
     try {
       await page.goto("/", { waitUntil: "domcontentloaded" });
-      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.locator('.frontier-pill [data-status="connected"]')).toBeVisible();
       await expect(page.getByLabel("Select repository")).toContainText("Alpha App");
       await expect(page.locator(".titlebar-actions")).toContainText("agent-sdk");
       await expect(page.locator(".titlebar-actions")).toContainText("write: e2e-operator");
@@ -501,7 +501,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
       await expect(hostModal).toBeHidden();
 
       // Verify Host B loads cleanly with its own repo, settings, SSE frontier, and zero Host A state
-      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.locator('.frontier-pill [data-status="connected"]')).toBeVisible();
       await expect(page.getByLabel("Select repository")).toContainText("Gamma Worker");
       await expect(page.getByLabel("Select repository")).not.toContainText("Alpha App");
       await expect(page.getByText("Implement Host B telemetry pipeline")).toBeVisible();
@@ -532,7 +532,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
 
       // Switch back to Host A via rail selector -> verifies full restoration with zero Host B state
       await page.getByLabel("Select host controller").selectOption("local-controller");
-      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.locator('.frontier-pill [data-status="connected"]')).toBeVisible();
       await expect(page.getByLabel("Select repository")).toContainText("Alpha App");
       await expect(page.getByLabel("Select repository")).not.toContainText("Gamma Worker");
       await expect(page.locator(".titlebar-actions")).toContainText("agent-sdk");
@@ -587,7 +587,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
       await expect(hostSelect).toContainText("Host B Gateway");
       await hostSelect.selectOption("gateway-host-b");
 
-      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.locator('.frontier-pill [data-status="connected"]')).toBeVisible();
       await expect(page.getByLabel("Select repository")).toContainText("Gamma Worker");
       await expect(page.getByLabel("Select repository")).not.toContainText("Alpha App");
       await expect(page.getByText("Implement Host B telemetry pipeline")).toBeVisible();

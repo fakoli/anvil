@@ -73,7 +73,10 @@ def _send_json(
         "default-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
     )
     handler.end_headers()
-    handler.wfile.write(body)
+    try:
+        handler.wfile.write(body)
+    except (BrokenPipeError, ConnectionResetError):
+        return
 
 
 def _send_v2_error(

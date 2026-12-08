@@ -63,7 +63,7 @@ bedrock = [
 
 [[package]]
 name = "anvil-state"
-version = "0.6.37"
+version = "0.6.38"
 source = { editable = "." }
 dependencies = [
     { name = "anthropic" },

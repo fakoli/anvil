@@ -39,7 +39,7 @@ from anvil.project_snapshot import (
     snapshot_from_transaction,
 )
 from anvil.redaction import redact_secrets
-from anvil.state.backend import EventRejected
+from anvil.state.backend import EventRejected, SchemaProbeFailed, StateLocked
 from anvil.state.models import ClaimStatus, EventDraft, PRDStatus, Task, TaskStatus
 from anvil.state.sqlite import SqliteBackend, query_only_transaction
 from anvil.task_actions import available_task_actions, revise_task, transition_task
@@ -3669,6 +3669,15 @@ def main() -> None:
                 }
             )
         )
+    except (SchemaProbeFailed, StateLocked):
+        code = "outcome_unknown" if operation in _DISPATCH_OPERATIONS else "busy"
+        message = (
+            "The result could not be confirmed. Refresh and inspect "
+            "the task before trying another change."
+            if operation in _DISPATCH_OPERATIONS
+            else "Repository state is temporarily busy; retry shortly."
+        )
+        print(json.dumps({"ok": False, "error": {"code": code, "message": message}}))
     except Exception:
         # Don't leak local paths/configuration/tracebacks into the browser.
         print(

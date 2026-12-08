@@ -2005,3 +2005,93 @@ def test_frontier_tracker_detects_state_revision_tag_and_workspace_changes(
     changed_after_close = tracker.poll()
     assert changed_after_close is not None
     assert all(r.repository_id != extra_repo.id for r in changed_after_close.repositories)
+
+
+def test_zero_byte_wal_does_not_change_fingerprint_or_revision_tag(
+    multi_repo_v2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    from anvil.api.cache import WebReadIndex
+
+    repo_a = multi_repo_v2_env["repo_a"]
+    state_a = multi_repo_v2_env["state_a"]
+    wal_path = state_a / "state.db-wal"
+    if wal_path.exists():
+        wal_path.unlink()
+
+    idx = WebReadIndex(tmp_path / "read-cache.sqlite")
+    try:
+        fp_missing = idx.compute_repo_fingerprint(repo_a)
+        tag_missing = api_sse._state_revision_tag(state_a)
+        assert fp_missing is not None
+        assert tag_missing is not None
+
+        wal_path.write_bytes(b"")
+        assert wal_path.stat().st_size == 0
+        assert idx.compute_repo_fingerprint(repo_a) == fp_missing
+        assert api_sse._state_revision_tag(state_a) == tag_missing
+
+        wal_path.write_bytes(b"x" * 4096)
+        assert idx.compute_repo_fingerprint(repo_a) != fp_missing
+        assert api_sse._state_revision_tag(state_a) != tag_missing
+    finally:
+        idx.close()
+
+
+def test_build_inbox_coalesces_cold_scans_and_does_not_cache_errors(
+    multi_repo_v2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from anvil.api.cache import WebReadIndex
+    from anvil.api.models import InboxRepoErrorV2
+
+    config_path = multi_repo_v2_env["config_path"]
+    repo_a = multi_repo_v2_env["repo_a"]
+    repo_b = multi_repo_v2_env["repo_b"]
+    config = web.load_runtime_config(config_path)
+
+    counts: dict[str, int] = {}
+    counts_lock = threading.Lock()
+    barrier = threading.Barrier(2)
+    orig_collect = api_reads._collect_repo_inbox_slice
+    fail_repo_b = True
+
+    def counted_collect(repo, *, actor, read_index=None, fingerprint=None):
+        with counts_lock:
+            counts[repo.id] = counts.get(repo.id, 0) + 1
+        if repo.id == repo_a.id:
+            try:
+                barrier.wait(timeout=2)
+            except threading.BrokenBarrierError:
+                pass
+        if repo.id == repo_b.id and fail_repo_b:
+            return None, InboxRepoErrorV2(
+                repository_id=repo.id,
+                repository_label=repo.label,
+                code="busy",
+                message="Repository state is temporarily busy; retry shortly.",
+            )
+        return orig_collect(repo, actor=actor, read_index=read_index, fingerprint=fingerprint)
+
+    monkeypatch.setattr(api_reads, "_collect_repo_inbox_slice", counted_collect)
+
+    idx = WebReadIndex(tmp_path / "inbox-cache.sqlite")
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(api_reads.build_inbox, config, actor="fakoli", read_index=idx)
+            f2 = pool.submit(api_reads.build_inbox, config, actor="fakoli", read_index=idx)
+            r1 = f1.result(timeout=10)
+            r2 = f2.result(timeout=10)
+        assert counts[repo_a.id] == 1
+        err_ids_1 = {e.repository_id: e.code for e in r1.repository_errors}
+        err_ids_2 = {e.repository_id: e.code for e in r2.repository_errors}
+        assert err_ids_1.get(repo_b.id) == "busy"
+        assert err_ids_2.get(repo_b.id) == "busy"
+
+        fail_repo_b = False
+        r3 = api_reads.build_inbox(config, actor="fakoli", read_index=idx)
+        assert repo_b.id not in {e.repository_id for e in r3.repository_errors}
+        assert counts[repo_a.id] == 1
+        assert counts[repo_b.id] >= 2
+    finally:
+        idx.close()

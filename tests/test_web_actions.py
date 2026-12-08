@@ -481,3 +481,32 @@ def test_score_execute_with_llm_provider_override_preserves_scores_and_actor(
     assert updated_task is not None
     assert updated_task.scores.complexity is not None
     assert "Trade-off: modest API surface." in (updated_task.scores.explanation or "")
+
+
+def test_web_actions_main_maps_lock_contention_to_busy(
+    native_action_project,
+    monkeypatch,
+    capsys,
+):
+    import io
+    import json
+    import sys
+
+    from anvil import web_actions
+    from anvil.state.backend import SchemaProbeFailed, StateLocked
+
+    _, _, repository = native_action_project
+    stdin_payload = json.dumps({"repository": repository.model_dump(), "actor": "fakoli"})
+
+    for exc_cls in (SchemaProbeFailed, StateLocked):
+        monkeypatch.setattr(
+            web_actions,
+            "inspect_repository",
+            lambda _repo, _actor, _exc=exc_cls: (_ for _ in ()).throw(_exc("contended")),
+        )
+        monkeypatch.setattr(sys, "argv", ["web_actions", "snapshot", "--stdin"])
+        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin_payload))
+        web_actions.main()
+        captured = json.loads(capsys.readouterr().out)
+        assert captured["ok"] is False
+        assert captured["error"]["code"] == "busy"
