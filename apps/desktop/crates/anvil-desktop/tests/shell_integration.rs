@@ -874,3 +874,71 @@ async fn gpui_shell_updates_reactively_and_dispatches_actions(cx: &mut TestAppCo
 
     bridge.shutdown();
 }
+
+#[test]
+fn macos_bundle_metadata_and_packager_contract() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let plist_path = manifest_dir.join("Info.plist");
+    let plist = std::fs::read_to_string(&plist_path).expect("read Info.plist");
+
+    let pkg_version = env!("CARGO_PKG_VERSION");
+    for required in [
+        "<key>CFBundleDisplayName</key>",
+        "<string>Anvil Workbench</string>",
+        "<key>CFBundleExecutable</key>",
+        "<string>anvil-desktop</string>",
+        "<key>CFBundleIdentifier</key>",
+        "<string>com.anvil.workbench</string>",
+        "<key>CFBundleName</key>",
+        "<key>CFBundlePackageType</key>",
+        "<string>APPL</string>",
+        "<key>CFBundleShortVersionString</key>",
+        &format!("<string>{pkg_version}</string>"),
+        "<key>LSMinimumSystemVersion</key>",
+        "<key>LSUIElement</key>",
+        "<false/>",
+        "<key>NSHighResolutionCapable</key>",
+        "<true/>",
+        "<key>NSPrincipalClass</key>",
+        "<string>NSApplication</string>",
+    ] {
+        assert!(
+            plist.contains(required),
+            "Info.plist missing required entry: {required}"
+        );
+    }
+
+    let script_path = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("apps/desktop root")
+        .join("scripts")
+        .join("package_macos_app.sh");
+    let script = std::fs::read_to_string(&script_path).expect("read package_macos_app.sh");
+    for needle in [
+        "Anvil Workbench.app",
+        "codesign --force --deep --sign -",
+        "codesign --verify --deep --strict",
+        "plutil -lint",
+        "cargo build --release -p anvil-desktop",
+    ] {
+        assert!(
+            script.contains(needle),
+            "package_macos_app.sh missing expected step: {needle}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&script_path)
+            .expect("stat package_macos_app.sh")
+            .permissions()
+            .mode();
+        assert_ne!(
+            mode & 0o111,
+            0,
+            "package_macos_app.sh must have executable permission bits"
+        );
+    }
+}
