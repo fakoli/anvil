@@ -7,7 +7,7 @@ use crate::state::{
 };
 use crate::theme::ThemePalette;
 use crate::WorkbenchShell;
-use anvil_client::ClaimTelemetryV2;
+use anvil_client::{ClaimTelemetryV2, HostLogLevelV2, HostLogSourceV2, HostWriteModeV2};
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, MouseButton, ParentElement, Rgba, Styled, div,
     prelude::*, px,
@@ -42,6 +42,7 @@ pub fn render_left_pane(
         ActiveLens::Bundles => render_bundles_lens(state, palette, cx),
         ActiveLens::Claims => render_claims_lens(state, palette, cx),
         ActiveLens::Frontier => render_frontier_lens(state, palette),
+        ActiveLens::Host => render_host_lens(state, palette, cx),
     };
 
     root = root.child(
@@ -383,6 +384,10 @@ fn render_lens_header(
         ActiveLens::Frontier => (
             "Event Frontier",
             "Live SSE frontier watch across enrolled repositories",
+        ),
+        ActiveLens::Host => (
+            "Host Config & Logs",
+            "Controller identity, write policy, and redacted local activity logs",
         ),
         ActiveLens::Workspace => ("Workspace", ""),
     };
@@ -1621,6 +1626,288 @@ fn render_frontier_lens(state: &AppState, palette: &ThemePalette) -> AnyElement 
         );
     }
     list.into_any_element()
+}
+
+fn render_host_lens(
+    state: &AppState,
+    palette: &ThemePalette,
+    cx: &mut Context<WorkbenchShell>,
+) -> AnyElement {
+    let mut stack = div().flex().flex_col().gap(px(state.design.spacing.md));
+
+    let header_bar = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child({
+            let mut filters = div().flex().flex_wrap().items_center().gap(px(4.0));
+            let specs = [
+                (None, "All Sources"),
+                (Some(HostLogSourceV2::Controller), "Controller"),
+                (Some(HostLogSourceV2::Frontier), "Frontier"),
+                (Some(HostLogSourceV2::ScoreJob), "Score Job"),
+            ];
+            for (idx, (src, label)) in specs.into_iter().enumerate() {
+                let active = state.host_log_filter == src;
+                filters = filters.child(
+                    div()
+                        .id(("host-log-filter", idx))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(palette.radius_px))
+                        .border_1()
+                        .border_color(if active {
+                            palette.accent
+                        } else {
+                            palette.border_subtle
+                        })
+                        .bg(if active {
+                            palette.accent_soft
+                        } else {
+                            palette.bg_card
+                        })
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.ink_primary)
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |shell, _, _, cx| {
+                                shell.set_host_log_filter(src, cx);
+                            }),
+                        )
+                        .child(label),
+                );
+            }
+            filters
+        })
+        .child(
+            div()
+                .id("host-diag-refresh-btn")
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_card)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_primary)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|shell, _, _, cx| shell.refresh_host_diagnostics(cx)),
+                )
+                .child(if state.host_diagnostics_loading {
+                    "Refreshing..."
+                } else {
+                    "Refresh"
+                }),
+        );
+    stack = stack.child(header_bar);
+
+    if let Some(err) = &state.host_diagnostics_error {
+        stack = stack.child(
+            div()
+                .p(px(state.design.spacing.sm))
+                .rounded(px(palette.radius_px))
+                .border_1()
+                .border_color(palette.status_danger)
+                .bg(palette.status_danger_bg)
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.status_danger)
+                .child(err.clone()),
+        );
+    }
+
+    let Some(diag) = &state.host_diagnostics else {
+        return stack
+            .child(render_empty_box(
+                if state.host_diagnostics_loading {
+                    "Loading host diagnostics from GET /api/v2/host..."
+                } else {
+                    "No host diagnostics loaded yet."
+                },
+                palette,
+            ))
+            .into_any_element();
+    };
+
+    let policy_mode = match diag.write_policy.mode {
+        HostWriteModeV2::ReadWrite => "read_write",
+        HostWriteModeV2::ReadOnly => "read_only",
+    };
+    let config_card = div()
+        .id("host-diag-config-card")
+        .p(px(state.design.spacing.sm))
+        .rounded(px(palette.radius_px))
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_card)
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(state.design.typography.base))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink_primary)
+                        .child(format!(
+                            "{} · {} ({})",
+                            diag.host_label, diag.machine.label, diag.machine.kind
+                        )),
+                )
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(999.0))
+                        .bg(if diag.write_policy.allow_writes {
+                            palette.status_pass_bg
+                        } else {
+                            palette.status_warn_bg
+                        })
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(if diag.write_policy.allow_writes {
+                            palette.status_pass
+                        } else {
+                            palette.status_warn
+                        })
+                        .child(policy_mode),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_secondary)
+                .child(format!(
+                    "machine_id={} · anvil v{} · schema v{} · {} enrolled repo(s)",
+                    diag.machine.id,
+                    diag.anvil_version,
+                    diag.schema_version,
+                    diag.enrolled_repositories
+                )),
+        )
+        .child(
+            div()
+                .text_size(px(state.design.typography.xs))
+                .text_color(palette.ink_muted)
+                .child(format!(
+                    "actor={} · rw_repos={} · ro_repos={} · allowed_origins={} · observed {}",
+                    diag.write_policy.actor.as_deref().unwrap_or("none"),
+                    diag.write_policy.writable_repositories,
+                    diag.write_policy.read_only_repositories,
+                    diag.write_policy.allowed_origins_count,
+                    diag.observed_at
+                )),
+        );
+    stack = stack.child(config_card);
+
+    let filtered_logs = state.filtered_host_logs();
+    let mut logs_box = div().flex().flex_col().gap(px(4.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(state.design.typography.xs))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.ink_muted)
+                    .child(format!("REDACTED ACTIVITY LOGS ({})", filtered_logs.len())),
+            )
+            .when(diag.logs_truncated, |d| {
+                d.child(
+                    div()
+                        .text_size(px(state.design.typography.xs))
+                        .text_color(palette.status_warn)
+                        .child("Truncated to bounded tail"),
+                )
+            }),
+    );
+
+    if filtered_logs.is_empty() {
+        logs_box = logs_box.child(render_empty_box(
+            "No activity logs recorded for the current filter.",
+            palette,
+        ));
+    } else {
+        for (idx, entry) in filtered_logs.iter().enumerate() {
+            let source_label = match entry.source {
+                HostLogSourceV2::Controller => "controller",
+                HostLogSourceV2::Frontier => "frontier",
+                HostLogSourceV2::ScoreJob => "score_job",
+            };
+            let (lvl_label, lvl_color) = match entry.level {
+                HostLogLevelV2::Info => ("info", palette.ink_muted),
+                HostLogLevelV2::Warn => ("warn", palette.status_warn),
+                HostLogLevelV2::Error => ("error", palette.status_danger),
+            };
+            let meta = [
+                entry.repository_label.as_deref(),
+                entry.target.as_deref(),
+                entry.actor.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+
+            logs_box = logs_box.child(
+                div()
+                    .id(("host-log-entry", idx))
+                    .p(px(state.design.spacing.sm))
+                    .rounded(px(palette.radius_px))
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_card)
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(state.design.typography.xs))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(palette.ink_primary)
+                                    .child(format!("[{source_label}] {}", entry.action)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(state.design.typography.xs))
+                                    .text_color(lvl_color)
+                                    .child(format!("{lvl_label} · {}", entry.timestamp)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(state.design.typography.xs))
+                            .text_color(palette.ink_secondary)
+                            .child(entry.message.clone()),
+                    )
+                    .when(!meta.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(state.design.typography.xs))
+                                .text_color(palette.ink_muted)
+                                .child(meta),
+                        )
+                    }),
+            );
+        }
+    }
+
+    stack = stack.child(logs_box);
+    stack.into_any_element()
 }
 
 pub fn render_command_palette(

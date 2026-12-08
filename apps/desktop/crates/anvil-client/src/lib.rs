@@ -399,6 +399,12 @@ impl AnvilClient {
         self.get_json("/api/v2/inbox").await
     }
 
+    pub async fn get_host_diagnostics(
+        &self,
+    ) -> Result<HostDiagnosticsResponseV2, AnvilClientError> {
+        self.get_json("/api/v2/host").await
+    }
+
     pub async fn get_repository_snapshot(
         &self,
         repository_id: &str,

@@ -1,8 +1,8 @@
 use anvil_client::{
     AnvilClientConfig, ClearableSettingFieldV2, CloseResolution, ExecutionPreviewOperation,
-    HarnessBillingModeV2, HarnessIdV2, InboxResponseV2, LlmProviderNameV2, LlmReasoningEffortV2,
-    LlmTierNameV2, PrdActionKind, ScoreJobStateV2, TaskActionKind, TaskInspectionResponseV2,
-    TaskPriority,
+    HarnessBillingModeV2, HarnessIdV2, HostLogSourceV2, InboxResponseV2, LlmProviderNameV2,
+    LlmReasoningEffortV2, LlmTierNameV2, PrdActionKind, ScoreJobStateV2, TaskActionKind,
+    TaskInspectionResponseV2, TaskPriority,
 };
 use anvil_desktop::agentic_strip::DraftProposal;
 use anvil_desktop::cas_modal::{CasModalFocusField, CasModalState, CasPreviewTarget, CasReadyModal};
@@ -2893,6 +2893,66 @@ async fn spawn_distinct_host_mock(spec: HostFixtureSpec) -> (String, Arc<HostMoc
                             }]
                         }),
                     ),
+                    ("GET", "/api/v2/host") => (
+                        200,
+                        json!({
+                            "api_version": "2.0",
+                            "observed_at": "2026-12-07T16:00:00Z",
+                            "machine": {
+                                "id": format!("machine-{}", spec_conn.prd_id),
+                                "label": spec_conn.repo_label,
+                                "kind": "local"
+                            },
+                            "host_label": format!("Host {}", spec_conn.repo_label),
+                            "anvil_version": "0.1.0",
+                            "schema_version": 28,
+                            "enrolled_repositories": 1,
+                            "write_policy": {
+                                "allow_writes": true,
+                                "actor": spec_conn.default_actor,
+                                "mode": "read_write",
+                                "writable_repositories": 1,
+                                "read_only_repositories": 0,
+                                "allowed_origins_count": 1
+                            },
+                            "logs": [
+                                {
+                                    "timestamp": "2026-12-07T16:00:00Z",
+                                    "source": "controller",
+                                    "level": "info",
+                                    "action": "controller.boot",
+                                    "repository_id": spec_conn.repo_id,
+                                    "repository_label": spec_conn.repo_label,
+                                    "actor": spec_conn.default_actor,
+                                    "target": spec_conn.prd_id,
+                                    "message": format!("Bootstrapped {}", spec_conn.repo_label)
+                                },
+                                {
+                                    "timestamp": "2026-12-07T16:00:01Z",
+                                    "source": "frontier",
+                                    "level": "info",
+                                    "action": "frontier.observed",
+                                    "repository_id": spec_conn.repo_id,
+                                    "repository_label": spec_conn.repo_label,
+                                    "actor": null,
+                                    "target": spec_conn.prd_id,
+                                    "message": format!("Frontier count {}", spec_conn.frontier_count)
+                                },
+                                {
+                                    "timestamp": "2026-12-07T16:00:02Z",
+                                    "source": "score_job",
+                                    "level": "warn",
+                                    "action": "score.queued",
+                                    "repository_id": spec_conn.repo_id,
+                                    "repository_label": spec_conn.repo_label,
+                                    "actor": spec_conn.default_actor,
+                                    "target": spec_conn.task_id,
+                                    "message": format!("Queued score for {}", spec_conn.task_id)
+                                }
+                            ],
+                            "logs_truncated": false
+                        }),
+                    ),
                     _ => (404, json!({ "ok": false, "error": { "code": "not_found", "message": "not found" } })),
                 };
                 let bytes = serde_json::to_vec(&body).unwrap();
@@ -3026,9 +3086,15 @@ async fn gpui_t007_2_host_switch_tears_down_sse_resets_state_and_reloads_from_ne
         shell_entity.update(app, |shell, cx| {
             shell.close_settings_modal(cx);
             shell.state.update(cx, |s, _| {
+                let diag = s.host_diagnostics.as_ref().expect("Host A diagnostics loaded");
+                assert_eq!(diag.host_label, "Host Alpha Host");
+                assert_eq!(diag.write_policy.actor.as_deref(), Some("actor-alpha"));
+                assert_eq!(diag.logs.len(), 3);
                 s.last_error = Some("stale host A error".to_string());
                 s.status_notice = Some("stale host A notice".to_string());
-                s.active_lens = ActiveLens::Inbox;
+                s.active_lens = ActiveLens::Host;
+                s.host_log_filter = Some(HostLogSourceV2::Controller);
+                assert_eq!(s.filtered_host_logs().len(), 1);
                 s.editing_prd = true;
                 s.decision_inputs.insert(
                     (
@@ -3063,6 +3129,8 @@ async fn gpui_t007_2_host_switch_tears_down_sse_resets_state_and_reloads_from_ne
         assert!(s.active_inspection.is_none());
         assert!(s.latest_frontier.is_none());
         assert!(s.settings.settings.is_none());
+        assert!(s.host_diagnostics.is_none());
+        assert!(s.host_log_filter.is_none());
         assert!(s.last_error.is_none());
         assert!(s.status_notice.is_none());
         assert!(s.decision_inputs.is_empty());
@@ -3089,10 +3157,29 @@ async fn gpui_t007_2_host_switch_tears_down_sse_resets_state_and_reloads_from_ne
                     .and_then(|r| r.event_count)
                     == Some(202)
                 && s.inbox.as_ref().map(|i| i.summary.needs_review_count) == Some(2)
+                && s.host_diagnostics
+                    .as_ref()
+                    .is_some_and(|d| d.host_label == "Host Beta Host")
         })
         .await,
         "Host B loaded completely"
     );
+    cx.update(|app| {
+        shell_entity.update(app, |shell, cx| {
+            shell.open_host_diagnostics(cx);
+            shell.set_host_log_filter(Some(HostLogSourceV2::ScoreJob), cx);
+        });
+    });
+    cx.read(|app| {
+        let s = shell_entity.read(app).state.read(app);
+        let diag = s.host_diagnostics.as_ref().unwrap();
+        assert_eq!(diag.host_label, "Host Beta Host");
+        assert_eq!(diag.write_policy.actor.as_deref(), Some("actor-beta"));
+        assert!(diag.logs.iter().all(|l| l.message != "Bootstrapped Alpha Host"));
+        let filtered = s.filtered_host_logs();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].target.as_deref(), Some("TB02"));
+    });
     assert_eq!(bridge.base_url(), url_b);
     assert_eq!(stats_b.sse_opened.load(Ordering::SeqCst), 1);
     assert_eq!(stats_b.sse_active.load(Ordering::SeqCst), 1);
