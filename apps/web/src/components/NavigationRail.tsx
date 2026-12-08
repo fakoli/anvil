@@ -17,6 +17,7 @@ export interface NavigationRailProps {
   theme: ThemeId;
   onSelectHost?: (hostId: string) => void;
   onOpenHostManager?: () => void;
+  onOpenHostDiagnostics?: () => void;
   onSelectInbox: () => void;
   onSelectRepository: (repositoryId: string) => void;
   onSelectLens: (lens: WorkbenchLens) => void;
@@ -43,6 +44,7 @@ export function NavigationRail({
   theme,
   onSelectHost,
   onOpenHostManager,
+  onOpenHostDiagnostics,
   onSelectInbox,
   onSelectRepository,
   onSelectLens,
@@ -108,6 +110,16 @@ export function NavigationRail({
                       aria-label="Manage host profiles"
                     >
                       Manage
+                    </button>
+                  )}
+                  {onOpenHostDiagnostics && (
+                    <button
+                      type="button"
+                      className="rail-inline-btn"
+                      onClick={onOpenHostDiagnostics}
+                      aria-label="Inspect host config and logs"
+                    >
+                      Logs
                     </button>
                   )}
                 </span>

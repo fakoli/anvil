@@ -332,4 +332,42 @@ describe("AnvilApiClient", () => {
       code: "invalid_identifier",
     });
   });
+
+  it("calls getHostDiagnostics on /api/v2/host", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          api_version: "2.0",
+          observed_at: "2026-12-07T16:00:00Z",
+          host_label: "local-box",
+          machine: { id: "local", kind: "local", label: "local-box" },
+          anvil_version: "0.2.0",
+          schema_version: 28,
+          enrolled_repositories: 2,
+          write_policy: {
+            allow_writes: true,
+            actor: "operator",
+            mode: "read_write",
+            writable_repositories: 2,
+            read_only_repositories: 0,
+            allowed_origins_count: 0,
+          },
+          logs: [],
+          logs_truncated: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const client = new AnvilApiClient({
+      baseUrl: "http://127.0.0.1:8780",
+      fetchImpl: fetchMock,
+    });
+    const host = await client.getHostDiagnostics();
+    expect(host.host_label).toBe("local-box");
+    expect(host.schema_version).toBe(28);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:8780/api/v2/host",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
 });

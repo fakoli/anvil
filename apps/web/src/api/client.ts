@@ -24,6 +24,7 @@ import type {
   ExecutionStatusResponseV2,
   GlobalSettingsResponseV2,
   HarnessesResponseV2,
+  HostDiagnosticsResponseV2,
   InboxResponseV2,
   MergeCheckResponseV2,
   MetadataPreviewRequest,
@@ -807,6 +808,10 @@ export class AnvilApiClient {
       body,
       options,
     );
+  }
+
+  async getHostDiagnostics(options?: RequestOptions): Promise<HostDiagnosticsResponseV2> {
+    return this.requestJson<HostDiagnosticsResponseV2>("GET", "/api/v2/host", undefined, options);
   }
 
   async getSettings(options?: RequestOptions): Promise<GlobalSettingsResponseV2> {

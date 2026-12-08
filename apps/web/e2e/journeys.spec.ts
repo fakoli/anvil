@@ -1,4 +1,93 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+
+const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(E2E_DIR, "..");
+
+function resolvePythonExecutable(): string {
+  if (process.env.ANVIL_E2E_PYTHON) {
+    return process.env.ANVIL_E2E_PYTHON;
+  }
+  const repoVenv = path.resolve(WEB_DIR, "../../bin/.venv/bin/python3");
+  if (fs.existsSync(repoVenv)) {
+    return repoVenv;
+  }
+  return "python3";
+}
+
+async function startHostBFixture(allowedOrigin: string): Promise<{
+  baseUrl: string;
+  stop: () => Promise<void>;
+}> {
+  const pythonExe = resolvePythonExecutable();
+  const scriptPath = path.join(E2E_DIR, "fixture_server.py");
+  const child = spawn(
+    pythonExe,
+    [scriptPath, "--port", "0", "--variant", "host-b", "--allow-origin", allowedOrigin],
+    {
+      cwd: WEB_DIR,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+
+  let stderrBuf = "";
+  child.stderr.on("data", (chunk) => {
+    stderrBuf += chunk.toString("utf-8");
+  });
+
+  const ready = await new Promise<{ base_url: string }>((resolve, reject) => {
+    let stdoutBuf = "";
+    const timer = setTimeout(() => {
+      reject(new Error(`Host B fixture timed out. stderr:\n${stderrBuf}`));
+    }, 30_000);
+
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Host B fixture exited early (${code}). stderr:\n${stderrBuf}`));
+    });
+
+    child.stdout.on("data", (chunk) => {
+      stdoutBuf += chunk.toString("utf-8");
+      for (const line of stdoutBuf.split(/\r?\n/)) {
+        const prefix = "ANVIL_E2E_READY ";
+        if (line.startsWith(prefix)) {
+          clearTimeout(timer);
+          try {
+            resolve(JSON.parse(line.slice(prefix.length)) as { base_url: string });
+          } catch (err) {
+            reject(err);
+          }
+          return;
+        }
+      }
+    });
+  });
+
+  return {
+    baseUrl: ready.base_url,
+    stop: async () => {
+      if (child.exitCode !== null) {
+        return;
+      }
+      child.kill("SIGTERM");
+      await new Promise<void>((resolve) => {
+        const killTimer = setTimeout(() => {
+          if (child.exitCode === null) {
+            child.kill("SIGKILL");
+          }
+          resolve();
+        }, 5_000);
+        child.once("exit", () => {
+          clearTimeout(killTimer);
+          resolve();
+        });
+      });
+    },
+  };
+}
 
 test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", () => {
   test("J01–J11 full workbench and overseer workflows over live schema-28 fixture", async ({
@@ -294,5 +383,113 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
     expect(unexpectedApiErrors).toEqual([]);
+  });
+
+  test("J12: Host Config & Logs diagnostics and dual-host switching across isolated fixture servers", async ({
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(60_000);
+    const originA = baseURL ?? "http://127.0.0.1:18781";
+    const hostB = await startHostBFixture(originA);
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      bypassCSP: true,
+    });
+    const page = await context.newPage();
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const unexpectedApiErrors: string[] = [];
+
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on("pageerror", (err) => pageErrors.push(String(err)));
+    page.on("response", (resp) => {
+      if (resp.url().includes("/api/") && resp.status() >= 400) {
+        unexpectedApiErrors.push(`${resp.status()} ${resp.url()}`);
+      }
+    });
+
+    try {
+      await page.goto("/", { waitUntil: "domcontentloaded" });
+      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.getByLabel("Select repository")).toContainText("Alpha App");
+      await expect(page.locator(".titlebar-actions")).toContainText("agent-sdk");
+      await expect(page.locator(".titlebar-actions")).toContainText("write: e2e-operator");
+
+      // Inspect Host A Config & Logs modal
+      await page.getByRole("button", { name: "Inspect host config and logs" }).click();
+      const diagA = page.getByRole("dialog", { name: "Host Config and Logs" });
+      await expect(diagA).toBeVisible();
+      await expect(diagA).toContainText("2 enrolled");
+      await expect(diagA).toContainText("Actor: e2e-operator");
+      await expect(diagA).toContainText("Host A primary controller ready");
+      await diagA.getByRole("button", { name: "Close host diagnostics" }).click();
+      await expect(diagA).toBeHidden();
+
+      // Add & connect to isolated Host B via HostManagerModal
+      await page.getByRole("button", { name: "Manage host profiles" }).click();
+      const hostModal = page.getByRole("dialog", { name: "Manage Workbench Host Profiles" });
+      await expect(hostModal).toBeVisible();
+      await hostModal.getByLabel("Host Label").fill("Host B Telemetry");
+      await hostModal.getByLabel("Controller URL").fill(hostB.baseUrl);
+      await hostModal.getByRole("button", { name: "Add & Connect" }).click();
+      await expect(hostModal).toBeHidden();
+
+      // Verify Host B loads cleanly with its own repo, settings, SSE frontier, and zero Host A state
+      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.getByLabel("Select repository")).toContainText("Gamma Worker");
+      await expect(page.getByLabel("Select repository")).not.toContainText("Alpha App");
+      await expect(page.getByText("Implement Host B telemetry pipeline")).toBeVisible();
+      await expect(page.locator(".titlebar-actions")).toContainText("codex");
+      await expect(page.locator(".titlebar-actions")).toContainText("write: host-b-operator");
+
+      // Verify Host B global settings
+      await page.getByRole("button", { name: "Open global settings" }).click();
+      const settingsB = page.getByRole("dialog", { name: /Global Settings/i });
+      await expect(settingsB).toBeVisible();
+      await expect(settingsB.getByLabel("Model Override (llm_model)")).toHaveValue("gpt-5.4-mini");
+      await expect(settingsB.getByLabel("Default Actor")).toHaveValue("host-b-operator");
+      await settingsB.getByRole("button", { name: "Close" }).click();
+      await expect(settingsB).toBeHidden();
+
+      // Verify Host B Config & Logs diagnostics + log filtering with zero Host A contamination
+      await page.getByRole("button", { name: "Inspect host config and logs" }).click();
+      const diagB = page.getByRole("dialog", { name: "Host Config and Logs" });
+      await expect(diagB).toBeVisible();
+      await expect(diagB).toContainText("1 enrolled");
+      await expect(diagB).toContainText("Actor: host-b-operator");
+      await expect(diagB).toContainText("Host B telemetry controller online");
+      await expect(diagB).not.toContainText("Host A primary controller ready");
+      await diagB.getByLabel("Search redacted logs").fill("telemetry controller");
+      await expect(diagB).toContainText("Host B telemetry controller online");
+      await diagB.getByRole("button", { name: "Close host diagnostics" }).click();
+      await expect(diagB).toBeHidden();
+
+      // Switch back to Host A via rail selector -> verifies full restoration with zero Host B state
+      await page.getByLabel("Select host controller").selectOption("local-controller");
+      await expect(page.locator('[data-status="connected"]')).toBeVisible();
+      await expect(page.getByLabel("Select repository")).toContainText("Alpha App");
+      await expect(page.getByLabel("Select repository")).not.toContainText("Gamma Worker");
+      await expect(page.locator(".titlebar-actions")).toContainText("agent-sdk");
+      await expect(page.locator(".titlebar-actions")).toContainText("write: e2e-operator");
+
+      await page.getByRole("button", { name: "Inspect host config and logs" }).click();
+      const diagBackA = page.getByRole("dialog", { name: "Host Config and Logs" });
+      await expect(diagBackA).toBeVisible();
+      await expect(diagBackA).toContainText("Host A primary controller ready");
+      await expect(diagBackA).not.toContainText("Host B telemetry controller online");
+      await diagBackA.getByRole("button", { name: "Close host diagnostics" }).click();
+
+      expect(consoleErrors).toEqual([]);
+      expect(pageErrors).toEqual([]);
+      expect(unexpectedApiErrors).toEqual([]);
+    } finally {
+      await context.close();
+      await hostB.stop();
+    }
   });
 });

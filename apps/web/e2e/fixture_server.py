@@ -17,7 +17,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+_LOOPBACK_ORIGIN_RE = re.compile(r"^http://127\.0\.0\.1:[1-9][0-9]{0,4}$")
 
 
 def _run(cmd: list[str], *, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -37,20 +40,175 @@ def _resolve_prd_path(init_stdout: str) -> Path:
     return Path(match.group(1))
 
 
-def seed_workspace(tmp_root: Path, python_exe: str, port: int) -> tuple[Path, list[dict[str, str]]]:
+def _wrap_handler_for_e2e_cors(
+    handler_cls: type[BaseHTTPRequestHandler],
+    allowed_origin: str,
+) -> type[BaseHTTPRequestHandler]:
+    class E2ECorsHandler(handler_cls):
+        def _authorized_origin(self, *, mutation: bool = False) -> bool:
+            if self.headers.get("Origin") == allowed_origin:
+                return True
+            return super()._authorized_origin(mutation=mutation)
+
+        def end_headers(self) -> None:
+            if self.headers.get("Origin") == allowed_origin:
+                self.send_header("Access-Control-Allow-Origin", allowed_origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header(
+                    "Access-Control-Allow-Headers",
+                    "Content-Type, Authorization, X-Anvil-CSRF",
+                )
+            super().end_headers()
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            if self.headers.get("Origin") != allowed_origin:
+                self.send_error(403)
+                return
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    return E2ECorsHandler
+
+
+def _seed_host_b(
+    tmp_root: Path,
+    fake_home: Path,
+    env: dict[str, str],
+    anvil_cmd: list[str],
+    python_exe: str,
+    port: int,
+) -> tuple[object, list[dict[str, str]]]:
+    cfg_dir = fake_home / ".config" / "anvil"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "config.yaml").write_text(
+        "llm_provider: codex\n"
+        "llm_model: gpt-5.4-mini\n"
+        "default_actor: host-b-operator\n",
+        encoding="utf-8",
+    )
+
+    gamma = tmp_root / "gamma-worker"
+    gamma.mkdir(parents=True)
+    (gamma / "README.md").write_text("# Gamma Worker\n", encoding="utf-8")
+    _run(["git", "init", "-b", "main"], cwd=gamma, env=env)
+    _run(["git", "config", "user.name", "Host B Operator"], cwd=gamma, env=env)
+    _run(["git", "config", "user.email", "hostb@example.test"], cwd=gamma, env=env)
+    _run(["git", "add", "."], cwd=gamma, env=env)
+    _run(["git", "commit", "-m", "chore: initial gamma fixture"], cwd=gamma, env=env)
+
+    gamma_init = _run([*anvil_cmd, "init"], cwd=gamma, env=env).stdout
+    gamma_prd = _resolve_prd_path(gamma_init)
+    gamma_prd.write_text(
+        """# Project: Gamma Telemetry Worker
+
+## Summary
+Isolated second controller host fixture repository.
+
+## Goals
+- Report Host B worker telemetry cleanly.
+
+## Requirements
+- R001: Stream metrics to Host B collector.
+
+## Features
+### F001: Telemetry Pipeline
+**Requirements:** R001
+
+## Tasks
+### T001: Implement Host B telemetry pipeline
+**Feature:** F001
+**Priority:** high
+**Likely files:** README.md
+
+Collect Host B telemetry metrics.
+
+**Acceptance criteria:**
+- Telemetry metrics emit cleanly
+
+**Verification:**
+- `true`
+""",
+        encoding="utf-8",
+    )
+    _run([*anvil_cmd, "prd", "parse"], cwd=gamma, env=env)
+    _run([*anvil_cmd, "prd", "review"], cwd=gamma, env=env)
+    _run([*anvil_cmd, "prd", "review", "--approve"], cwd=gamma, env=env)
+    _run([*anvil_cmd, "plan"], cwd=gamma, env=env)
+    _run([*anvil_cmd, "score"], cwd=gamma, env=env)
+    _run([*anvil_cmd, "review", "tasks"], cwd=gamma, env=env)
+
+    config_path = fake_home / ".anvil" / "web" / "config.json"
+    from anvil.web import enroll_repository, load_config, make_server, save_config
+
+    os.environ["HOME"] = str(fake_home)
+    os.environ["XDG_CONFIG_HOME"] = str(fake_home / ".config")
+    for k in ("ANVIL_ROOT", "ANVIL_PRD", "ANVIL_STATE_LAYOUT", "ANVIL_GLOBAL_CONFIG", "PYTHONPATH"):
+        os.environ.pop(k, None)
+    for k in [key for key in os.environ if key.startswith("GIT_")]:
+        os.environ.pop(k, None)
+
+    reader_argv = [python_exe, "-I", "-m", "anvil.cli", "project", "snapshot", "--json"]
+    repo_gamma = enroll_repository(
+        config_path,
+        gamma,
+        label="Gamma Worker",
+        reader_argv=reader_argv,
+        reader_label="E2E Host B CLI",
+    )
+    cfg = load_config(config_path)
+    server = make_server(
+        config_path,
+        port=port,
+        allow_writes=True,
+        actor="host-b-operator",
+        sse_poll_interval=0.1,
+    )
+    actual_port = server.server_port
+    save_config(config_path, cfg.model_copy(update={"port": actual_port}))
+    server.record_activity(
+        action="host.boot",
+        repository_label="Gamma Worker",
+        actor="host-b-operator",
+        message="Host B telemetry controller online",
+    )
+    return server, [repo_gamma.model_dump()]
+
+
+def seed_workspace(
+    tmp_root: Path,
+    python_exe: str,
+    port: int,
+    *,
+    variant: str = "default",
+) -> tuple[object, list[dict[str, str]]]:
     fake_home = tmp_root / "home"
     fake_home.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["HOME"] = str(fake_home)
+    env["XDG_CONFIG_HOME"] = str(fake_home / ".config")
     env.pop("ANVIL_ROOT", None)
     env.pop("ANVIL_PRD", None)
     env.pop("ANVIL_STATE_LAYOUT", None)
+    env.pop("ANVIL_GLOBAL_CONFIG", None)
     env.pop("PYTHONPATH", None)
     for key in list(env):
         if key.startswith("GIT_"):
             env.pop(key, None)
 
     anvil_cmd = [python_exe, "-I", "-m", "anvil.cli"]
+
+    if variant == "host-b":
+        return _seed_host_b(tmp_root, fake_home, env, anvil_cmd, python_exe, port)
+
+    cfg_dir = fake_home / ".config" / "anvil"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "config.yaml").write_text(
+        "llm_provider: agent-sdk\n"
+        "default_actor: e2e-operator\n",
+        encoding="utf-8",
+    )
 
     # 1. Seed alpha-app (multi-PRD, dependency edge T003->T001, T001 needs_review
     # w/ diff+evidence, T002 claimed, T003+T004 ready)
@@ -298,7 +456,8 @@ Return HTTP 200 on `/healthz`.
     from anvil.web import enroll_repository, load_config, make_server, save_config
 
     os.environ["HOME"] = str(fake_home)
-    for k in ("ANVIL_ROOT", "ANVIL_PRD", "ANVIL_STATE_LAYOUT", "PYTHONPATH"):
+    os.environ["XDG_CONFIG_HOME"] = str(fake_home / ".config")
+    for k in ("ANVIL_ROOT", "ANVIL_PRD", "ANVIL_STATE_LAYOUT", "ANVIL_GLOBAL_CONFIG", "PYTHONPATH"):
         os.environ.pop(k, None)
     for k in [key for key in os.environ if key.startswith("GIT_")]:
         os.environ.pop(k, None)
@@ -329,6 +488,12 @@ Return HTTP 200 on `/healthz`.
     actual_port = server.server_port
     cfg = cfg.model_copy(update={"port": actual_port})
     save_config(config_path, cfg)
+    server.record_activity(
+        action="host.boot",
+        repository_label="Alpha App",
+        actor="e2e-operator",
+        message="Host A primary controller ready",
+    )
 
     return server, [repo_alpha.model_dump(), repo_beta.model_dump()]
 
@@ -338,7 +503,20 @@ def main() -> int:
         description="Start ephemeral schema-28 Anvil Web v2 E2E server"
     )
     parser.add_argument("--port", type=int, default=18781, help="Loopback port (0 for ephemeral)")
+    parser.add_argument(
+        "--variant",
+        choices=("default", "host-b"),
+        default="default",
+        help="Seeded workspace variant for single- or dual-host E2E",
+    )
+    parser.add_argument(
+        "--allow-origin",
+        default=None,
+        help="Optional single loopback origin (http://127.0.0.1:<port>) for dual-host E2E",
+    )
     args = parser.parse_args()
+    if args.allow_origin is not None and not _LOOPBACK_ORIGIN_RE.fullmatch(args.allow_origin):
+        parser.error("--allow-origin must match http://127.0.0.1:<port>")
 
     tmp_root = Path(tempfile.mkdtemp(prefix="anvil-e2e-")).resolve()
     python_exe = os.path.abspath(sys.executable)
@@ -354,7 +532,11 @@ def main() -> int:
     signal.signal(signal.SIGINT, _stop)
 
     try:
-        server, repos = seed_workspace(tmp_root, python_exe, args.port)
+        server, repos = seed_workspace(tmp_root, python_exe, args.port, variant=args.variant)
+        if args.allow_origin is not None:
+            server.RequestHandlerClass = _wrap_handler_for_e2e_cors(
+                server.RequestHandlerClass, args.allow_origin
+            )
         ready_info = {
             "base_url": f"http://127.0.0.1:{server.server_port}",
             "port": server.server_port,
