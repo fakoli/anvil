@@ -1680,3 +1680,116 @@ def test_v2_host_diagnostics_redaction_policy_and_bounded_logs(
             entry["action"] == "frontier.unavailable" and entry["level"] == "warn"
             for entry in host_edge["logs"]
         )
+
+
+def test_build_inbox_batches_prd_reads_and_validates_event_log_at_most_once_per_repo(
+    multi_repo_v2_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import anvil.prd_content as prd_content_mod
+
+    repo_a = multi_repo_v2_env["repo_a"]
+    repo_a_dir = multi_repo_v2_env["repo_a_dir"]
+    state_a = multi_repo_v2_env["state_a"]
+
+    # Add two more PRDs to repo_a: one bound with decisions ('extra'), one legacy-unbound ('LegacyBatch')
+    _ingest_prd(
+        repo_a_dir,
+        state_a,
+        prd_id="extra",
+        title="Extra PRD",
+        markdown=(
+            "# Extra PRD\n\n## Summary\n"
+            "Extra uses [NEEDS DECISION: Batch extra decision?].\n\n"
+            "## Goals\n- Batch parity.\n\n## Requirements\n- R001: Parity.\n\n"
+            "## Features\n\n### F001: Batch\n**Requirements:** R001\nBatch.\n\n"
+            "## Tasks\n\n### T001: Extra task\n**Feature:** F001\nTask.\n\n"
+            "**Acceptance criteria:**\n- Works\n\n**Verification:**\n- `pytest -q`\n"
+        ),
+        monkeypatch=monkeypatch,
+    )
+    backend_a = _new_backend(
+        state_a,
+        repo_a_dir,
+        FrozenClock(datetime(2026, 12, 7, 13, 0, tzinfo=UTC)),
+    )
+    backend_a.append(
+        EventDraft(
+            timestamp=datetime(2026, 12, 7, 13, 0, tzinfo=UTC),
+            actor="human",
+            action="prd.parsed",
+            target_kind="prd",
+            target_id="LegacyBatch",
+            payload_json={
+                **_prd_payload("LegacyBatch", title="Legacy Batch PRD", source=None),
+                "project_id": "proj-a",
+            },
+        )
+    )
+    backend_a.close()
+    legacy_path = prd_source_path(state_a, "LegacyBatch")
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(
+        "# Legacy Batch PRD\n\n## Summary\n"
+        "Fallback uses [NEEDS DECISION: Keep legacy batch fallback?].\n\n"
+        "## Goals\n- Compat.\n\n## Requirements\n- R001: Compat.\n",
+        encoding="utf-8",
+    )
+
+    validate_calls = 0
+    verify_calls = 0
+    original_validate = prd_content_mod.validate_converged_event_log
+    original_verify = prd_content_mod.verify_event_log_identity
+
+    def counted_validate(conn: Any, events_fh: Any) -> tuple[int, int, int, int]:
+        nonlocal validate_calls
+        validate_calls += 1
+        return original_validate(conn, events_fh)
+
+    def counted_verify(events_fh: Any, identity: tuple[int, int, int, int]) -> None:
+        nonlocal verify_calls
+        verify_calls += 1
+        return original_verify(events_fh, identity)
+
+    monkeypatch.setattr(prd_content_mod, "validate_converged_event_log", counted_validate)
+    monkeypatch.setattr(prd_content_mod, "verify_event_log_identity", counted_verify)
+    monkeypatch.setattr(
+        api_reads,
+        "read_prd_content",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("build_inbox must not call per-PRD read_prd_content")
+        ),
+    )
+
+    config = web.load_config(multi_repo_v2_env["config_path"])
+    inbox = api_reads.build_inbox(config, actor="human")
+
+    # 2 healthy repos (repo_a has 4 PRDs, repo_b has 1 PRD) + 1 unavailable repo_c = at most 2 calls
+    assert validate_calls == 2
+    assert verify_calls == 2
+    assert inbox.summary.repositories_total == 3
+    assert inbox.summary.repositories_ok == 2
+    assert inbox.summary.repositories_failed == 1
+    assert {(t.repository_id, t.task_id) for t in inbox.tasks} == {
+        (repo_a.id, "T002"),
+        (multi_repo_v2_env["repo_b"].id, "T001"),
+    }
+    decision_pairs = {(d.prd_id, d.text) for d in inbox.decisions}
+    assert ("ui", "Choose dark slate contrast ratio?") in decision_pairs
+    assert ("extra", "Batch extra decision?") in decision_pairs
+    assert ("LegacyBatch", "Keep legacy batch fallback?") in decision_pairs
+
+    # Non-content_unavailable refusal (projection_not_converged) must NOT trigger fallback markdown read
+    monkeypatch.setattr(
+        prd_content_mod,
+        "validate_converged_event_log",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            ProjectSnapshotError(
+                ReadErrorV1(code=ReadErrorCode.projection_not_converged, field="projection")
+            )
+        ),
+    )
+    inbox_non_converged = api_reads.build_inbox(config, actor="human")
+    assert inbox_non_converged.summary.repositories_ok == 2
+    assert len(inbox_non_converged.tasks) == 2
+    assert inbox_non_converged.decisions == []

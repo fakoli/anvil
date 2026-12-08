@@ -6,6 +6,12 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.33] - 2026-12-07
+
+### Fixed
+
+- Batch PRD source reading inside `build_inbox()` via `read_prd_contents_in_transaction()` so `/api/v2/inbox` validates the converged event frontier and indexes PRD source bindings once per repository instead of once per PRD, reducing inbox latency from >300s to ~13s across multi-PRD repositories.
+
 ## [0.6.32] - 2026-12-07
 
 ### Added

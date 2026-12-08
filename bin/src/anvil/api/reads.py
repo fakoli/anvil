@@ -45,7 +45,12 @@ from anvil.config import (
 from anvil.git_ops.freshness import check_freshness, resolve_base
 from anvil.planning.decisions import find_unresolved_decisions
 from anvil.planning.template import parse_prd
-from anvil.prd_content import PrdContentRefusal, read_prd_content
+from anvil.prd_content import (
+    PrdContentRefusal,
+    PrdContentResponseV1,
+    read_prd_content,
+    read_prd_contents_in_transaction,
+)
 from anvil.project_snapshot import (
     ProjectSnapshotError,
     _local_entity_id,
@@ -377,6 +382,7 @@ def _collect_prd_projection(
     *,
     repository_id: str,
     raise_on_content_error: bool = True,
+    content_result: PrdContentResponseV1 | PrdContentRefusal | None = None,
 ) -> PrdDocumentResponseV2:
     prd_id = prd.id
     markdown: str | None = None
@@ -385,16 +391,13 @@ def _collect_prd_projection(
     content_digest: str | None = None
     source_size_bytes: int | None = None
     revision = int(getattr(prd, "revision", 1) or 1)
-    try:
-        content_resp = read_prd_content(state_dir, prd_id)
-        markdown = content_resp.content
-        content_available = True
-        source_digest = content_resp.source_digest
-        content_digest = content_resp.content_digest
-        source_size_bytes = content_resp.source_size_bytes
-        revision = content_resp.prd_revision
-    except PrdContentRefusal as exc:
-        code = exc.error.code.value
+    if content_result is None:
+        try:
+            content_result = read_prd_content(state_dir, prd_id)
+        except PrdContentRefusal as exc:
+            content_result = exc
+    if isinstance(content_result, PrdContentRefusal):
+        code = content_result.error.code.value
         if code == "content_unavailable":
             markdown = _read_prd_markdown_fallback(state_dir, prd_id)
             content_available = markdown is not None
@@ -403,7 +406,14 @@ def _collect_prd_projection(
                 code,
                 "PRD content is unavailable for reading.",
                 status_code=502,
-            ) from exc
+            ) from content_result
+    else:
+        markdown = content_result.content
+        content_available = True
+        source_digest = content_result.source_digest
+        content_digest = content_result.content_digest
+        source_size_bytes = content_result.source_size_bytes
+        revision = content_result.prd_revision
 
     decisions: list[PrdDecisionItemV2] = []
     counts_by_kind = {"needs_decision": 0, "open_question": 0, "missing_field": 0}
@@ -732,8 +742,13 @@ def build_inbox(
 
     for repo in config.repositories:
         try:
-            with _open_read_backend(repo) as (backend, _, __, state_dir):
-                for task in backend.list_tasks(status=TaskStatus.needs_review):
+            with _open_read_backend(repo) as (backend, connection, events_fh, state_dir):
+                all_tasks = backend.list_tasks()
+                tasks_by_prd: dict[str, list[Task]] = {}
+                for task in all_tasks:
+                    tasks_by_prd.setdefault(task.prd_id, []).append(task)
+                    if task.status != TaskStatus.needs_review:
+                        continue
                     latest = backend.get_latest_evidence(task.id)
                     repo_actions = (
                         _formatted_task_actions(backend, task, actor)
@@ -756,17 +771,23 @@ def build_inbox(
                             actions=repo_actions,
                         )
                     )
-                prd_inputs = [
-                    (prd, backend.list_tasks(prd_id=prd.id))
-                    for prd in backend.list_prds()
-                ]
-            for prd, prd_tasks in prd_inputs:
+                prds = backend.list_prds()
+                try:
+                    content_map = read_prd_contents_in_transaction(
+                        connection,
+                        events_fh,
+                        [prd.id for prd in prds],
+                    )
+                except PrdContentRefusal as exc:
+                    content_map = {prd.id: exc for prd in prds}
+            for prd in prds:
                 doc = _collect_prd_projection(
                     prd,
-                    prd_tasks,
+                    tasks_by_prd.get(prd.id, []),
                     state_dir,
                     repository_id=repo.id,
                     raise_on_content_error=False,
+                    content_result=content_map.get(prd.id),
                 )
                 for decision in doc.decisions:
                     decisions.append(

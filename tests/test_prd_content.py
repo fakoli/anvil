@@ -544,3 +544,85 @@ def test_prd_show_reads_source_bound_by_sample_planning_batch(tmp_path: Path) ->
     assert data["source_digest"] == hashlib.sha256(source).hexdigest()
     assert data["prd_revision"] == 1
     assert _manifest(state_dir) == before
+
+
+def test_read_prd_contents_in_transaction_batch_parity_and_refusals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from anvil.prd_content import read_prd_contents_in_transaction
+    from anvil.state.sqlite import query_only_transaction
+
+    state_dir = _project(tmp_path)
+    named_path = tmp_path / "named.md"
+    named_bytes = SOURCE.replace(b"Ship.\r\n", b"Ship named.\r\n")
+    named_path.write_bytes(named_bytes)
+    assert _invoke(
+        tmp_path,
+        ["prd", "parse", "--file", str(named_path), "--prd", "alpha", "--json"],
+    ).exit_code == 0
+
+    legacy_path = tmp_path / "legacy.md"
+    legacy_path.write_bytes(SOURCE)
+    assert _invoke(
+        tmp_path,
+        ["prd", "parse", "--file", str(legacy_path), "--prd", "legacy", "--json"],
+    ).exit_code == 0
+    assert _invoke(
+        tmp_path,
+        ["prd", "parse", "--file", str(legacy_path), "--prd", "drift", "--json"],
+    ).exit_code == 0
+
+    connection = sqlite3.connect(state_dir / "state.db")
+    try:
+        connection.execute(
+            "UPDATE prds SET source_bytes = NULL, source_sha256 = NULL, "
+            "source_size_bytes = NULL, source_encoding = NULL, "
+            "source_revision = NULL, provenance_state = 'legacy_unbound', "
+            "content_available = 0 WHERE id = 'legacy'"
+        )
+        connection.execute(
+            "UPDATE prds SET source_sha256 = ? WHERE id = 'drift'",
+            ("0" * 64,),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    validate_calls = 0
+    original_validate = content_module.validate_converged_event_log
+
+    def counted_validate(conn, events_fh):  # type: ignore[no-untyped-def]
+        nonlocal validate_calls
+        validate_calls += 1
+        return original_validate(conn, events_fh)
+
+    monkeypatch.setattr(content_module, "validate_converged_event_log", counted_validate)
+
+    with query_only_transaction(state_dir / "state.db", state_dir / "events.jsonl") as (
+        conn,
+        events_fh,
+    ):
+        assert read_prd_contents_in_transaction(conn, events_fh, []) == {}
+        assert validate_calls == 0
+
+        results = read_prd_contents_in_transaction(
+            conn,
+            events_fh,
+            ["default", "alpha", "legacy", "drift", "missing", "bad/id"],
+            max_bytes=len(SOURCE) + 2,
+        )
+
+    assert validate_calls == 1
+    assert isinstance(results["default"], content_module.PrdContentResponseV1)
+    assert results["default"] == read_prd_content(state_dir, "default", max_bytes=len(SOURCE) + 2)
+    assert isinstance(results["alpha"], PrdContentRefusal)
+    assert results["alpha"].error.code.value == "limit_exceeded"
+    assert isinstance(results["legacy"], PrdContentRefusal)
+    assert results["legacy"].error.code.value == "content_unavailable"
+    assert isinstance(results["drift"], PrdContentRefusal)
+    assert results["drift"].error.code.value == "source_drift"
+    assert isinstance(results["missing"], PrdContentRefusal)
+    assert results["missing"].error.code.value == "prd_not_found"
+    assert isinstance(results["bad/id"], PrdContentRefusal)
+    assert results["bad/id"].error.code.value == "invalid_identifier"
