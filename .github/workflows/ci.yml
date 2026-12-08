@@ -246,6 +246,109 @@ jobs:
       - name: Build docs site
         run: uvx --with-requirements docs/requirements.txt mkdocs build --strict
 
+  web-e2e:
+    name: web unit & playwright e2e
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Sync anvil CLI environment for hermetic fixture server
+        run: uv sync --project bin --locked --python 3.11
+
+      - name: Set up Node 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: apps/web
+        run: npx playwright install --with-deps chromium
+
+      - name: Check generated tokens and OpenAPI types
+        working-directory: apps/web
+        run: npm run generate:check
+
+      - name: Typecheck web app
+        working-directory: apps/web
+        run: npm run typecheck
+
+      - name: Run web unit tests
+        working-directory: apps/web
+        run: npm run test -- --run
+
+      - name: Run hermetic Playwright E2E suite
+        working-directory: apps/web
+        env:
+          ANVIL_E2E_PYTHON: ${{ github.workspace }}/bin/.venv/bin/python3
+        run: npm run test:e2e
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-playwright-test-results
+          path: apps/web/test-results
+          if-no-files-found: ignore
+
+  desktop-e2e:
+    name: desktop gpui clippy & e2e
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-suffix: ${{ github.job }}
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Sync anvil CLI environment for hermetic fixture server
+        run: uv sync --project bin --locked --python 3.11
+
+      - name: Set up Rust stable and clippy
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and desktop target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/desktop -> target
+
+      - name: Lint desktop workspace with clippy
+        working-directory: apps/desktop
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run headless GPUI desktop and E2E workspace tests
+        working-directory: apps/desktop
+        run: cargo test --workspace
+
   macos-config-checks:
     name: macos config checks
     runs-on: macos-latest

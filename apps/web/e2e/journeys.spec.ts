@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
+import type { Request } from "@playwright/test";
 
 const E2E_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.resolve(E2E_DIR, "..");
@@ -94,10 +95,46 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     browser,
     page,
   }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
     const unexpectedApiErrors: string[] = [];
+    const inFlightApiRequests = new Set<Request>();
+
+    page.on("request", (req) => {
+      const url = req.url();
+      if (url.includes("/api/") && !url.includes("/api/v2/events")) {
+        inFlightApiRequests.add(req);
+      }
+    });
+    const clearInFlight = (req: Request) => {
+      inFlightApiRequests.delete(req);
+    };
+    page.on("requestfinished", clearInFlight);
+    page.on("requestfailed", clearInFlight);
+
+    // Wait for mutation + SSE-triggered refresh bursts to finish so the
+    // server's bounded 8-slot request semaphore is clear before the next action.
+    async function waitForApiSettled(timeoutMs = 15_000): Promise<void> {
+      const deadline = Date.now() + timeoutMs;
+      let quietSince: number | null = null;
+      while (Date.now() < deadline) {
+        if (inFlightApiRequests.size === 0) {
+          if (quietSince === null) {
+            quietSince = Date.now();
+          }
+          if (Date.now() - quietSince >= 400) {
+            return;
+          }
+        } else {
+          quietSince = null;
+        }
+        await page.waitForTimeout(50);
+      }
+      throw new Error(
+        `Timed out waiting for API requests to settle (${inFlightApiRequests.size} still in flight)`,
+      );
+    }
 
     page.on("console", (msg) => {
       if (msg.type() === "error") {
@@ -169,6 +206,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await page.locator("#task-note-input").fill("E2E inline revision");
     await page.getByRole("button", { name: "Save New Version (v2)" }).click();
     await expect(page.locator(".right-preview-header").getByText("v2")).toBeVisible();
+    await waitForApiSettled();
 
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByText("Document public math API (updated)")).toBeVisible();
@@ -192,6 +230,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(dialog).toBeHidden();
     await expect(page.locator(".right-preview-header")).toContainText("drafted");
+    await waitForApiSettled();
 
     // J05 & J06: Board 220px layout, zero card overflow, Expand/Collapse Board + Escape, & Board Move transition
     await page.getByRole("tab", { name: "Board" }).click();
@@ -238,6 +277,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeHidden();
     await expect(backlogCol.getByTestId("kanban-card-T003")).toBeVisible();
+    await waitForApiSettled();
 
     // J07: Dependencies DAG multi-layer rendering & node selection
     await page.getByRole("tab", { name: "Dependencies" }).click();
@@ -259,6 +299,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeHidden();
     await expect(page.getByLabel("Resolution for OQ001")).toHaveCount(0);
+    await waitForApiSettled();
 
     // Switch back to default PRD
     await page.locator("#prd-selector").selectOption("default");
@@ -293,6 +334,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     } finally {
       await page2.close();
     }
+    await waitForApiSettled();
 
     // J11: Swarm Overseer Loop — Score Tasks, Promote Ready, Claims & Renew & Merge-Check, Create PRD, Plan, Bundle Create/Claim/Checkpoint
     await page.getByRole("button", { name: "Score", exact: true }).click();
@@ -304,6 +346,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await scoreConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(scoreConfirm).toBeHidden();
     await expect(page.getByTestId("score-job-banner")).toContainText("Score: succeeded");
+    await waitForApiSettled();
 
     await page.getByRole("button", { name: "Promote Ready", exact: true }).click();
     const promoteConfirm = page.getByRole("dialog");
@@ -311,18 +354,21 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await promoteConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(promoteConfirm).toBeHidden();
     await expect(page.locator(".notice-banner")).toContainText(/Promoted [1-9]\d* task\(s\) to ready/);
+    await waitForApiSettled();
 
     // Claims & Conflicts lens -> Renew lease & Check Merge on T002
     await page.getByRole("button", { name: "Claims & Conflicts" }).click();
     const claimsRegion = page.getByRole("region", { name: "Active Claims and Conflicts" });
     await expect(claimsRegion).toBeVisible();
     await expect(claimsRegion.getByText("default:T002")).toBeVisible();
+    await waitForApiSettled();
     await claimsRegion.getByRole("button", { name: "Renew claim lease" }).click();
     const renewConfirm = page.getByRole("dialog");
     await expect(renewConfirm).toBeVisible();
     await renewConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(renewConfirm).toBeHidden();
     await expect(claimsRegion.getByText("1x renewed")).toBeVisible();
+    await waitForApiSettled();
 
     await claimsRegion.getByRole("button", { name: "Check Merge" }).click();
     await expect(claimsRegion.getByTestId("merge-check-panel")).toContainText(
@@ -342,6 +388,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await createPrdConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(createPrdConfirm).toBeHidden();
     await expect(page.locator(".right-preview-header")).toContainText("PRD: e2e-campaign");
+    await waitForApiSettled();
 
     await page.locator("#prd-selector").selectOption("default");
     await page.getByRole("button", { name: "Plan", exact: true }).click();
@@ -350,6 +397,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await planConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(planConfirm).toBeHidden();
     await expect(page.locator(".notice-banner")).toContainText("Planned");
+    await waitForApiSettled();
 
     // Bundles lens -> Create Bundle -> Claim Bundle -> Checkpoint Bundle
     await page.getByRole("button", { name: "Bundles" }).click();
@@ -364,12 +412,14 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await createBundleConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(createBundleConfirm).toBeHidden();
     await expect(bundlesRegion.getByText("B-E2E", { exact: true })).toBeVisible();
+    await waitForApiSettled();
 
     await bundlesRegion.getByRole("button", { name: "Claim Bundle" }).click();
     const claimBundleConfirm = page.getByRole("dialog");
     await expect(claimBundleConfirm).toBeVisible();
     await claimBundleConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(claimBundleConfirm).toBeHidden();
+    await waitForApiSettled();
 
     await bundlesRegion.getByRole("button", { name: "Checkpoint B-E2E" }).click();
     await bundlesRegion.getByLabel(/PR URL/i).fill("https://example.test/pull/42");
@@ -379,6 +429,7 @@ test.describe.serial("Anvil Web v2 — CLI-Parity & UI-Native User Journeys", ()
     await checkpointConfirm.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(checkpointConfirm).toBeHidden();
     await expect(bundlesRegion.getByText(/Checkpoint:.*https:\/\/example\.test\/pull\/42/i)).toBeVisible();
+    await waitForApiSettled();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

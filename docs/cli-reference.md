@@ -153,7 +153,13 @@ highest:
    be copied into each project. The location honours `$XDG_CONFIG_HOME`
    (`$XDG_CONFIG_HOME/anvil/config.yaml`) and can be pinned outright
    with the `ANVIL_GLOBAL_CONFIG` environment variable. This file is
-   optional — most projects never need one.
+   optional — most projects never need one. When running `anvil web --allow-writes`,
+   global defaults (`llm_provider`, `llm_model`, `llm_tier`,
+   `llm_reasoning_effort`, `auto_expand`, `auto_expand_threshold`,
+   `score_ceiling`, `default_actor`, and explicit API settings) can also be
+   inspected via `GET /api/v2/settings`, checked against local subscription
+   CLIs via `GET /api/v2/harnesses` (`agent-sdk` / `codex` / `agy`), and
+   updated atomically via `POST /api/v2/settings/{preview,confirm}`.
 3. **Project config** — `<resolved-state-dir>/config.yaml`. Per-project overrides.
    Any key set here wins over the same key in the global config. The project
    config is the one that must carry the required `project_name` /
@@ -2687,18 +2693,66 @@ failed commands; it never chooses a successful prefix or trims the buffer.
 
 ## Web interface
 
-`anvil web` starts the native Kanban interface in read-only mode using owner-private persisted
-enrollment, independent of the launch directory. `anvil web enroll PATH` adds
-an existing project (`--label TEXT`, `--reader-argv JSON`, `--reader-label TEXT`);
-`anvil web list --json` lists enrollment;
-`anvil web remove ID` removes presentation enrollment only. All three
-subcommands accept `--json`.
+`anvil web` (and the standalone `anvil-web` console script) starts the native
+Kanban and Workbench Overseer server in read-only mode on loopback
+(`http://127.0.0.1:8780/` by default) using owner-private persisted enrollment
+(`~/.anvil/web/config.json`), independent of the launch directory. Because
+`anvil-web` packages the server and embedded assets as its own entrypoint, it
+can run from a scoped install alongside an older global `anvil` CLI without
+changing project state.
 
-Use `anvil web --allow-writes --actor human` to enable confirmed human workflow
-actions for repositories using the installation’s native reader. `--config PATH`
-selects the enrollment catalog; `--port NUMBER` overrides its loopback port.
-Separate readers remain read-only. Each browser move previews the exact task
-and requires confirmation; approval uses the existing strict `apply` gates.
+- `anvil web enroll PATH [--label TEXT] [--reader-argv JSON] [--reader-label TEXT]` —
+  enroll an existing initialized project (never initializes or migrates state).
+- `anvil web list [--json]` — list enrolled repositories without opening state.
+- `anvil web remove ID [--json]` — remove presentation enrollment only.
+- `--config PATH` — select an alternate enrollment catalog.
+- `--port NUMBER` — override the configured loopback port.
+- `--allow-writes --actor ACTOR` — enable confirmed human workflow and overseer
+  mutations for repositories using this installation’s native reader; separate
+  readers remain read-only.
+
+### API v2 & Workbench Overseer capabilities
+
+Both `apps/web` and the native GPUI desktop client (`anvil-desktop --base-url http://127.0.0.1:8780`,
+or `ANVIL_WEB_URL` / `ANVIL_WEB_TOKEN`) target the versioned API v2 contract
+(`contracts/api-v2.openapi.json`):
+
+- **Host profiles:** Switch between saved controller endpoints one host at a
+  time. Only `http://127.0.0.1:<port>` loopback URLs and explicit `https://`
+  origins (such as `https://board.example.test:8452`) are accepted; `localhost`
+  is refused. Desktop host profiles persist in `~/.config/anvil/workbench-hosts.json`
+  (mode `0600`); Web UI profiles persist in browser `localStorage` with optional
+  per-session bearer tokens kept in memory only.
+- **Global settings & subscription harness checks:** `GET /api/v2/settings` and
+  `POST /api/v2/settings/{preview,confirm}` inspect and atomically write
+  `~/.config/anvil/config.yaml` with `expected_config_digest` optimistic
+  concurrency and secret-literal rejection. `GET /api/v2/harnesses` checks
+  local subscription CLIs on `PATH` without reading credentials — `agent-sdk`
+  (`claude`), `codex` (`codex`), and `agy` (`agy`) — alongside API-token
+  providers (`anthropic`, `openai`, `bedrock`, `custom`, gated by
+  `llm_allow_api: true`). At CLI runtime, subscription checks use
+  `claude --setting-sources "" auth status`, `codex login status`, and
+  `agy usage --json` (refusing API-override model prefixes).
+- **Claim telemetry & lease counters:** `GET /api/v2/repositories/{id}/snapshot`
+  (`claim_telemetry`), `GET .../tasks/{prd_id}/{task_id}/inspection`, and
+  `GET .../conflicts` (`active_claims`) expose `claim_id`, `claimed_by`,
+  `session_id`, `created_at`, `lease_expires_at`, `last_heartbeat_at`,
+  `renewal_count` (including bundle claim renewals), `last_renewed_at`, and
+  `latest_progress_phase`. Confirmed `POST .../claim/renew/{preview,confirm}`
+  extends active leases, and `GET .../merge-check` inspects branch freshness
+  and sibling conflicts.
+- **Host diagnostics (`GET /api/v2/host`):** Returns read-only machine
+  identity, `anvil_version`, `schema_version`, `enrolled_repositories`,
+  `write_policy` (`allow_writes`, `actor`, `mode`, `writable_repositories`,
+  `read_only_repositories`, `allowed_origins_count`), and bounded,
+  path- and secret-redacted `logs` across `frontier`, `score_job`, and
+  `controller` sources.
+- **Overseer actions:** Confirmed preview/confirm endpoints cover `Score`
+  (`POST .../score/{preview,confirm}`, `GET .../score/jobs`), `Plan`
+  (`POST .../plan/{preview,confirm}`), `Promote Ready`
+  (`POST .../review-tasks/{preview,confirm}`), `Create PRD`
+  (`POST .../prds/create/{preview,confirm}`), and `Bundles`
+  (`POST .../bundles/create/{preview,confirm}`, `claim`, `checkpoint`).
 
 See [web setup, reader compatibility and access limits](how-to/web-interface.md).
 
