@@ -2012,6 +2012,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
         casConflict ||
         settingsOpen ||
         hostManagerOpen ||
+        hostDiagnosticsOpen ||
         scoreModalOpen ||
         createPrdModalOpen
       ) {
@@ -2077,6 +2078,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     paletteOpen,
     settingsOpen,
     hostManagerOpen,
+    hostDiagnosticsOpen,
     scoreModalOpen,
     createPrdModalOpen,
     activeLens,
@@ -2361,6 +2363,7 @@ export function App({ client: providedClient, createEventSource }: AppProps) {
     paletteOpen ||
     settingsOpen ||
     hostManagerOpen ||
+    hostDiagnosticsOpen ||
     scoreModalOpen ||
     createPrdModalOpen;
 

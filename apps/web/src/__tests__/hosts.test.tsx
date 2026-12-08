@@ -748,6 +748,9 @@ describe("Host Switcher & HostManagerModal integration in App", () => {
     expect(await within(diagA).findByText("local-box")).toBeTruthy();
     expect(within(diagA).getByText("Local Host A frontier healthy")).toBeTruthy();
     expect(within(diagA).queryByText("Companion Node controller ready (redacted)")).toBeNull();
+    // Cmd+K must not open CommandPalette underneath HostDiagnosticsModal
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    expect(screen.queryByRole("dialog", { name: /Command Palette/i })).toBeNull();
     fireEvent.click(within(diagA).getByRole("button", { name: "Close host diagnostics" }));
 
     // Latest Host A calls did NOT carry Host B's bearer token
