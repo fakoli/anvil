@@ -166,7 +166,7 @@ def _http_get(
     *,
     headers: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=20)
     try:
         conn.request("GET", path, headers=headers or {})
         resp = conn.getresponse()

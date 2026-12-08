@@ -1,6 +1,6 @@
 # anvil architecture
 
-> Condensed reference for the current **v0.6.34** standalone state.
+> Condensed reference for the current **v0.6.35** standalone state.
 > For what is planned but not yet shipped, see
 > [`roadmap.md`](roadmap.md).
 >

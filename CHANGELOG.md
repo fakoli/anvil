@@ -6,6 +6,13 @@ All notable changes to anvil are documented here. This project adheres to [Keep 
 
 ## [Unreleased]
 
+## [0.6.35] - 2026-12-08
+
+### Fixed
+
+- Resolve enrolled repository state directories directly via `resolve_enrolled_state_dir()` before invoking `git`, and run internal `anvil.web_actions` reader subprocesses from a clean scratch working directory inside `_bounded_reader_output()`, eliminating macOS TCC-protected `~/Documents` stalls and HTTP 502 `reader_timeout` failures on enrolled repositories.
+- Gracefully degrade `attempt_view` `ReadErrorCode.limit_exceeded` inside `build_task_inspection()` to HTTP 200 with live SQLite task, evidence, and review records plus an `attempt_view_limit_exceeded` preflight notice instead of failing with HTTP 502.
+
 ## [0.6.34] - 2026-12-07
 
 ### Added
