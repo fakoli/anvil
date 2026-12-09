@@ -420,3 +420,39 @@ html {
   border-color: var(--anvil-accent-text);
   color: var(--md-default-fg-color);
 }
+
+/* Workbench figures and embedded HTML5 walkthrough videos: keep full column
+   width, crisp surface framing across light and dark schemes, and zero
+   horizontal overflow on narrow viewports. */
+.md-typeset figure {
+  margin-block: 1.5rem;
+  margin-inline: 0;
+  max-inline-size: 100%;
+  text-align: start;
+}
+
+.md-typeset figure img,
+.md-typeset video {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  block-size: auto;
+  border: 1px solid var(--anvil-border-strong);
+  border-radius: var(--anvil-radius-md);
+  background-color: var(--anvil-surface-sunken);
+  box-shadow: var(--anvil-shadow);
+}
+
+.md-typeset figcaption {
+  margin-block-start: 0.6rem;
+  color: var(--anvil-text-muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  max-inline-size: 42em;
+  text-wrap: pretty;
+}
+
+.md-typeset table:not([class]) td code,
+.md-typeset table:not([class]) th code {
+  overflow-wrap: anywhere;
+}
