@@ -20,6 +20,15 @@ Open `http://127.0.0.1:8780/`. The dedicated `anvil-web` executable runs the sam
 anvil web --allow-writes --actor human
 ```
 
+## Product overview video
+
+<video controls playsinline preload="metadata" poster="../../media/anvil-state-promo-v2-poster.webp">
+  <source src="../../media/anvil-state-promo-v2.mp4" type="video/mp4">
+  Your browser cannot play the embedded MP4 overview; <a href="../../media/anvil-state-promo-v2.mp4">download the video</a>.
+</video>
+
+An 83-second narrated overview covers the coordination model, live PRD authoring in Claude Code with `auto_prd` enrollment, Web Workbench v2 views and cross-repository lenses, `WebReadIndex` warm caching, SSE `Event Frontier`, and multi-host switching.
+
 ## From coding agent to Web Workbench
 
 You can initialize a repository, draft a PRD, and move between a terminal coding agent such as Claude Code, Codex, or Pi and the browser workbench over the same State. Because `anvil prd parse` automatically registers non-temporary repositories into `~/.anvil/web/workspaces.json`, the project appears in the workbench sidebar as soon as the PRD is parsed:
