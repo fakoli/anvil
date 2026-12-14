@@ -157,6 +157,10 @@ Each guide is a complete path.
 ## Works where your agents work
 
 - **Native integration:** Claude Code, Codex, OpenClaw, Pi, Antigravity.
+  Pi and Antigravity install from a source checkout of this repository.
+  After a PyPI install (`uv tool install anvil-state`), set
+  `ANVIL_PI_PACKAGE` or `ANVIL_ANTIGRAVITY_PLUGIN` first. See
+  [Using Anvil State on any harness](https://anvilstate.com/how-to/using-anvil-on-any-harness/).
 - **MCP in one command** (`anvil install <name> --write`): Cursor, VS Code
   (Copilot), Windsurf, Zed, Amp, OpenCode, Roo. A settings file with comments
   in it (Zed's usually has them) is left alone; the command names
