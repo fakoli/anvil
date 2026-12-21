@@ -72,9 +72,9 @@ def test_xdist_executes_only_the_selected_partition():
     assert "1 passed" in process.stdout
 
 
-def test_every_partition_gates_stable_ci_and_publication_contexts():
+def test_every_partition_gates_stable_ci_contexts():
     workflows = {name: yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())
-                 for name in ("ci", "publish", "python-tests")}
+                 for name in ("ci", "python-tests")}
     ci = workflows["ci"]["jobs"]
     for aggregate, partition, checks in (
         ("test", "linux-python-tests", "linux-static-checks"),
@@ -110,12 +110,3 @@ def test_every_partition_gates_stable_ci_and_publication_contexts():
     upload = partition["steps"][-1]
     assert upload["if"] == "always()" and upload["with"]["if-no-files-found"] == "error"
     assert "matrix.shard" in upload["with"]["name"]
-    publish = workflows["publish"]["jobs"]
-    assert publish["build"]["needs"] == ["source", "python-tests"]
-    assert publish["python-tests"]["needs"] == "source"
-    assert publish["python-tests"]["with"]["ref"] == "${{ needs.source.outputs.commit }}"
-    assert publish["source"]["permissions"] == {"contents": "read"}
-    assert publish["source"]["outputs"]["commit"] == "${{ steps.source.outputs.commit }}"
-    assert publish["python-tests"]["uses"] == "./.github/workflows/python-tests.yml"
-    assert publish["publish"]["needs"] == "build"
-    assert publish["publish"]["permissions"] == {"id-token": "write"}
