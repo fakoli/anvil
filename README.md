@@ -1,3 +1,11 @@
+> **Deprecated — Replaced by Rust `anvil-rs` ([fakoli/anvil-state-rs](https://github.com/fakoli/anvil-state-rs)).**
+>
+> This legacy Python repository (`fakoli/anvil-state-python`, formerly `fakoli/anvil`) is retired and archived for historical reference.
+> Install the active single-binary Rust release (`anvil-rs`) via GitHub Releases (`install.sh` / `install.ps1`) at
+> [https://github.com/fakoli/anvil-state-rs/releases](https://github.com/fakoli/anvil-state-rs/releases),
+> use the versioned container image `ghcr.io/fakoli/anvil-state-rs:vX.Y.Z`, or read the current docs at
+> [https://anvilstate.com/](https://anvilstate.com/).
+
 <div align="center">
 
 <img src="docs/img/logo.svg" width="80" height="80" alt="Anvil State">
