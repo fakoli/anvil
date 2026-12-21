@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -12,8 +11,6 @@ import pytest
 import yaml
 from scripts import check_release_contract
 from scripts.check_skill_cli_contract import ContractError, contract_digest
-
-from anvil.cli.describe import API_VERSION
 
 
 def _manifest(version: str = "1.2.3") -> dict[str, Any]:
@@ -157,47 +154,9 @@ def test_exact_release_artifact_identity_is_required() -> None:
         )
 
 
-def test_publish_oidc_job_is_minimal_and_all_actions_are_immutable() -> None:
+def test_no_pypi_publish_workflow() -> None:
     repo = Path(__file__).resolve().parents[1]
-    workflow_path = repo / ".github" / "workflows" / "publish.yml"
-    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
-    build = workflow["jobs"]["build"]
-    publish = workflow["jobs"]["publish"]
-
-    assert "id-token" not in build["permissions"]
-    assert publish["permissions"] == {"id-token": "write"}
-    assert publish["needs"] == "build"
-    for job in (build, publish):
-        for step in job["steps"]:
-            action = step.get("uses")
-            if action is not None:
-                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), action
-
-    text = workflow_path.read_text(encoding="utf-8")
-    assert 'ANVIL_RELEASE_BUILD: "1"' in text
-    assert "uv build \"$sdist\" --wheel" in text
-    assert "--expected-release-tag" in text
-    assert "prd source-name --prd CON --json" in text
-    assert text.count("status --porcelain --untracked-files=all") >= 2
-    assert "run_benchmark.py --scenarios overlapping_files --quick" in text
-    assert '--out "$RUNNER_TEMP/anvil-benchmark-results.md"' in text
-    assert "mkdocs build --strict" in text
-    assert "(cd bin && uv run --locked ruff check ..)" in text
-    assert build["needs"] == ["source", "python-tests"]
-    assert workflow["jobs"]["python-tests"]["uses"] == "./.github/workflows/python-tests.yml"
-    assert workflow["jobs"]["python-tests"]["permissions"] == {"contents": "read"}
-    assert workflow["jobs"]["python-tests"]["needs"] == "source"
-    assert workflow["jobs"]["python-tests"]["with"]["ref"] == "${{ needs.source.outputs.commit }}"
-    assert build["steps"][0]["with"]["ref"] == "${{ needs.source.outputs.commit }}"
-    assert 'test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"' in text
-    assert f"--expected-api-version {API_VERSION}" in text
-    assert (
-        "printf '%s\\0' \"$wheel\" \"$sdist\" | sort -z | "
-        "xargs -0 sha256sum > SHA256SUMS"
-    ) in text
-    assert "find bin/dist -maxdepth 1 -type f -print0" not in text
-    assert "bin/dist/*.whl" in text
-    assert "bin/dist/*.tar.gz" in text
+    assert not (repo / ".github" / "workflows" / "publish.yml").exists()
 
 
 def test_ci_release_contract_jobs_fetch_tags() -> None:
