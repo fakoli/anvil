@@ -27,6 +27,13 @@ hide:
     Re-record with scripts/record-site-demo.sh rather than editing it.
 -->
 
+<div class="admonition warning">
+<p class="admonition-title">Deprecated — Legacy Python Anvil State</p>
+<p>This repository (<code>fakoli/anvil-state-python</code>, formerly <code>fakoli/anvil</code>) has been superseded by the Rust <code>anvil-rs</code> engine at
+<a href="https://github.com/fakoli/anvil-state-rs">fakoli/anvil-state-rs</a>.
+Visit <a href="https://anvilstate.com/">anvilstate.com</a> for current installation and documentation.</p>
+</div>
+
 <section class="hero anvil-ink" aria-labelledby="hero-title">
 <div class="wrap">
 <div class="hero__intro">

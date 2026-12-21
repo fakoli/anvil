@@ -1,12 +1,12 @@
 {
   "name": "anvil",
   "version": "0.6.38",
-  "description": "Local-first, runtime-neutral project state for humans and AI coding agents \u2014 turn PRDs into lockable, evidence-backed work packets.",
+  "description": "[DEPRECATED] Legacy Python Anvil State — replaced by Rust anvil-rs at https://github.com/fakoli/anvil-state-rs.",
   "author": {
     "name": "Fakoli",
     "url": "https://github.com/fakoli"
   },
-  "repository": "https://github.com/fakoli/anvil",
+  "repository": "https://github.com/fakoli/anvil-state-rs",
   "license": "MIT",
   "keywords": [
     "agent-coordination",
